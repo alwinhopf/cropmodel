@@ -1,0 +1,1296 @@
+calibrator:
+  name: focused_smoke_final
+  seed: 1348
+  workdir: results/_workdir_focused_smoke_final
+  results_dir: results/global_hemp_calibration
+  figures_dir: figures/global_hemp_calibration
+  dssat_exe: C:/Users/alwin/Documents/GitHub/DSSAT48Hemp/dscsm048_compiled_4.8.2.with_HM_code.exe
+  dssat_dir: C:/Users/alwin/Documents/GitHub/DSSAT48Hemp
+  num_cores: 0
+  cache_spawns: false
+  cache_evaluations: false
+  evaluation_cache_dir: ''
+  evaluation_cache_salt: ''
+  keep_run_dirs: false
+  batch_size: 20
+  spawn_timeout: 60
+method:
+  preset: custom
+  sample:
+    engine: lhs
+    n: 0
+    include_start: true
+  sensitivity:
+    engine: none
+    active: false
+  select:
+    engine: none
+    active: false
+  surrogate:
+    engine: none
+    active: false
+  bayesian:
+    engine: glue
+  optimizer:
+    engine: none
+  validation:
+    scheme: none
+  multiobjective:
+    engine: none
+objective:
+  weighting: unified
+  weights:
+    anthesis: 3.0
+    biomass: 1.0
+    grain: 1.0
+    LAI: 0.75
+    leaf: 0.5
+    stem: 0.5
+    root: 0.5
+    height: 0.5
+    width: 0.25
+    leaf_number: 0.25
+  error_model:
+    anthesis:
+      type: absolute
+      value: 3.0
+    biomass:
+      type: relative
+      value: 0.2
+    grain:
+      type: relative
+      value: 0.2
+    LAI:
+      type: relative
+      value: 0.2
+    leaf:
+      type: relative
+      value: 0.2
+    stem:
+      type: relative
+      value: 0.2
+    root:
+      type: relative
+      value: 0.25
+    height:
+      type: relative
+      value: 0.15
+    width:
+      type: relative
+      value: 0.15
+    leaf_number:
+      type: relative
+      value: 0.15
+  likelihood:
+    type: gaussian
+  model_discrepancy: {}
+  ignore_zero_observations:
+  - grain
+  missing_simulation_policy: reject
+  timeseries_after_simulation_policy: carry_forward
+  score_metric: rmse
+  obs_autocorr: true
+  max_bias_penalty:
+    variable: anthesis
+    lambda: 0.5
+    sigma: 3.0
+    power: 1.0
+    tolerance: 0.0
+parameters:
+  genetic_cultivar:
+    CSDL:
+      active: true
+      min: 11.6586644
+      max: 16.97465745
+      start: 16.17465745
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 14.84
+        IB0002: 13.37
+        IB0007: 16.1
+        IB0008: 12.83
+      min_by_cultivar:
+        IB0001: 14.76
+        IB0002: 13.29
+        IB0007: 16.036
+        IB0008: 12.75
+      max_by_cultivar:
+        IB0001: 14.84841030198522
+        IB0002: 13.45
+        IB0007: 16.164
+        IB0008: 12.91
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    PPSEN:
+      active: true
+      min: 0.001
+      max: 0.8
+      start: 0.05281406
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 0.4163
+        IB0002: 0.1798
+        IB0007: 0.0215
+        IB0008: 0.6643
+      min_by_cultivar:
+        IB0001: 0.40554438091686706
+        IB0002: 0.1712050348
+        IB0007: 0.019762646958347355
+        IB0008: 0.6546805944
+      max_by_cultivar:
+        IB0001: 0.4283
+        IB0002: 0.1883949652
+        IB0007: 0.026772562399999998
+        IB0008: 0.6739194056
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    EM-FL:
+      active: true
+      min: 6.974957
+      max: 57.08227227
+      start: 25.91596685
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 24.34
+        IB0002: 13.8
+        IB0007: 20.68
+        IB0008: 50.77
+      min_by_cultivar:
+        IB0001: 23.874627060030626
+        IB0002: 13.0
+        IB0007: 20.04
+        IB0008: 49.970000000000006
+      max_by_cultivar:
+        IB0001: 25.14
+        IB0002: 14.600000000000001
+        IB0007: 21.14493844921516
+        IB0008: 51.57
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    FL-SH:
+      active: true
+      min: 0.1
+      max: 30.0
+      start: 8.0
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 9.253
+        IB0002: 6.004
+        IB0007: 9.787
+        IB0008: 9.963
+      min_by_cultivar:
+        IB0001: 6.763
+        IB0002: 3.5789999999999993
+        IB0007: 7.297000000000001
+        IB0008: 7.472999999999999
+      max_by_cultivar:
+        IB0001: 11.743
+        IB0002: 8.429
+        IB0007: 12.277000000000001
+        IB0008: 12.453
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    FL-SD:
+      active: true
+      min: 0.1
+      max: 40.0
+      start: 12.0
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 11.93
+        IB0002: 3.093
+        IB0007: 19.31
+        IB0008: 12.5
+      min_by_cultivar:
+        IB0001: 8.44
+        IB0002: 1.2750000000000004
+        IB0007: 15.819999999999999
+        IB0008: 9.01
+      max_by_cultivar:
+        IB0001: 15.42
+        IB0002: 6.583
+        IB0007: 22.8
+        IB0008: 15.99
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    SD-PM:
+      active: true
+      min: 0.1
+      max: 90.0
+      start: 50.0
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 64.68
+        IB0002: 15.02
+        IB0007: 53.2
+        IB0008: 66.43
+      min_by_cultivar:
+        IB0001: 55.690000000000005
+        IB0002: 7.524999999999999
+        IB0007: 44.21
+        IB0008: 57.440000000000005
+      max_by_cultivar:
+        IB0001: 73.67
+        IB0002: 24.009999999999998
+        IB0007: 57.475
+        IB0008: 72.475
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    FL-LF:
+      active: true
+      min: 1.0
+      max: 80.0
+      start: 30.0
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 34.59
+        IB0002: 36.37
+        IB0007: 59.49
+        IB0008: 43.43
+      min_by_cultivar:
+        IB0001: 27.090000000000003
+        IB0002: 28.869999999999997
+        IB0007: 51.99
+        IB0008: 35.93
+      max_by_cultivar:
+        IB0001: 42.09
+        IB0002: 43.75
+        IB0007: 63.75
+        IB0008: 50.93
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    LFMAX:
+      active: true
+      role: candidate
+      min: 0.3
+      max: 2.5
+      start: 1.4
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 1.256
+        IB0002: 1.068
+        IB0007: 1.738
+        IB0008: 0.9249
+      min_by_cultivar:
+        IB0001: 1.036
+        IB0002: 0.8480000000000001
+        IB0007: 1.518
+        IB0008: 0.8499999999999999
+      max_by_cultivar:
+        IB0001: 1.476
+        IB0002: 1.288
+        IB0007: 1.95
+        IB0008: 1.1449
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    SLAVR:
+      active: true
+      role: candidate
+      min: 50.0
+      max: 550.0
+      start: 250.0
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 125.2
+        IB0002: 136.8
+        IB0007: 185.8
+        IB0008: 127.9
+      min_by_cultivar:
+        IB0001: 115.0
+        IB0002: 105.0
+        IB0007: 175.0
+        IB0008: 125.0
+      max_by_cultivar:
+        IB0001: 175.2
+        IB0002: 186.8
+        IB0007: 235.8
+        IB0008: 177.9
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    SIZLF:
+      active: true
+      role: candidate
+      min: 50.0
+      max: 550.0
+      start: 250.0
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 129.9
+        IB0002: 250.7
+        IB0007: 204.4
+        IB0008: 282.0
+      min_by_cultivar:
+        IB0001: 95.0
+        IB0002: 200.7
+        IB0007: 154.4
+        IB0008: 232.0
+      max_by_cultivar:
+        IB0001: 179.9
+        IB0002: 300.7
+        IB0007: 254.4
+        IB0008: 332.0
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    XFRT:
+      active: true
+      role: candidate
+      min: 0.05
+      max: 0.95
+      start: 0.6
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 0.2331
+        IB0002: 0.7732
+        IB0007: 0.2255
+        IB0008: 0.7199
+      min_by_cultivar:
+        IB0001: 0.17500000000000004
+        IB0002: 0.6832
+        IB0007: 0.1705
+        IB0008: 0.6299
+      max_by_cultivar:
+        IB0001: 0.3231
+        IB0002: 0.8632
+        IB0007: 0.28049999999999997
+        IB0008: 0.8099
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    WTPSD:
+      active: true
+      role: candidate
+      min: 0.01
+      max: 1.2
+      start: 0.035
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 0.1685
+        IB0002: 0.0976
+        IB0007: 0.1138
+        IB0008: 0.0709
+      min_by_cultivar:
+        IB0001: 0.10700000000000001
+        IB0002: 0.03610000000000001
+        IB0007: 0.04830000000000001
+        IB0008: 0.01
+      max_by_cultivar:
+        IB0001: 0.23
+        IB0002: 0.15910000000000002
+        IB0007: 0.1793
+        IB0008: 0.13540000000000002
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    SFDUR:
+      active: true
+      role: candidate
+      min: 5.0
+      max: 60.0
+      start: 20.0
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 23.1
+        IB0002: 26.03
+        IB0007: 8.082
+        IB0008: 27.68
+      min_by_cultivar:
+        IB0001: 17.6
+        IB0002: 20.53
+        IB0007: 5.0
+        IB0008: 22.18
+      max_by_cultivar:
+        IB0001: 28.6
+        IB0002: 31.53
+        IB0007: 12.832
+        IB0008: 33.18
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    SDPDV:
+      active: true
+      role: candidate
+      min: 1.0
+      max: 100.0
+      start: 1.0
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 25.06
+        IB0002: 6.707
+        IB0007: 4.762
+        IB0008: 21.87
+      min_by_cultivar:
+        IB0001: 20.11
+        IB0002: 1.7569999999999997
+        IB0007: 1.0
+        IB0008: 16.92
+      max_by_cultivar:
+        IB0001: 25.75
+        IB0002: 11.657
+        IB0007: 13.512
+        IB0008: 25.75
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    PODUR:
+      active: true
+      role: candidate
+      min: 1.0
+      max: 60.0
+      start: 30.0
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 34.23
+        IB0002: 22.42
+        IB0007: 18.41
+        IB0008: 37.77
+      min_by_cultivar:
+        IB0001: 28.33
+        IB0002: 16.520000000000003
+        IB0007: 13.66
+        IB0008: 31.870000000000005
+      max_by_cultivar:
+        IB0001: 40.129999999999995
+        IB0002: 28.32
+        IB0007: 23.16
+        IB0008: 43.67
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    THRSH:
+      active: true
+      role: candidate
+      min: 50.0
+      max: 95.0
+      start: 80.0
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 73.11
+        IB0002: 80.84
+        IB0007: 79.33
+        IB0008: 80.64
+      min_by_cultivar:
+        IB0001: 68.75
+        IB0002: 76.34
+        IB0007: 74.83
+        IB0008: 76.14
+      max_by_cultivar:
+        IB0001: 77.61
+        IB0002: 85.34
+        IB0007: 83.83
+        IB0008: 85.14
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+  genetic_ecotype:
+    THVAR:
+      active: true
+      min: 0.0
+      max: 0.46638929
+      start: 0.38638929
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 0.1558
+        IB0002: 0.1059
+        IB0007: 0.418
+        IB0008: 0.0088
+      min_by_cultivar:
+        IB0001: 0.1483759672
+        IB0002: 0.0969742996
+        IB0007: 0.41159999999999997
+        IB0008: 0.0017675877314329578
+      max_by_cultivar:
+        IB0001: 0.1616160897414327
+        IB0002: 0.1148257004
+        IB0007: 0.4244
+        IB0008: 0.015832412268567044
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    PL-EM:
+      active: true
+      min: 0.0
+      max: 15.80160928
+      start: 13.30160928
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 4.576
+        IB0002: 5.666
+        IB0007: 11.83
+        IB0008: 6.078
+      min_by_cultivar:
+        IB0001: 4.255999999999999
+        IB0002: 5.430894662992237
+        IB0007: 11.63
+        IB0008: 5.7937696312
+      max_by_cultivar:
+        IB0001: 4.896
+        IB0002: 5.901105337007763
+        IB0007: 12.03
+        IB0008: 6.362230368800001
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    EM-V1:
+      active: true
+      min: 0.0
+      max: 18.55902476
+      start: 8.52201729
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 11.82
+        IB0002: 0.9674
+        IB0007: 6.343
+        IB0008: 8.548
+      min_by_cultivar:
+        IB0001: 11.5
+        IB0002: 0.7351937256000001
+        IB0007: 6.152640055690753
+        IB0008: 8.228
+      max_by_cultivar:
+        IB0001: 12.14
+        IB0002: 1.1996062744
+        IB0007: 6.583
+        IB0008: 8.868
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    V1-JU:
+      active: true
+      min: 0.0
+      max: 32.3869007
+      start: 26.3869007
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 0.9316
+        IB0002: 4.949
+        IB0007: 25.07
+        IB0008: 9.891
+      min_by_cultivar:
+        IB0001: 0.6338129356140539
+        IB0002: 4.571217080799999
+        IB0007: 24.59
+        IB0008: 9.251
+      max_by_cultivar:
+        IB0001: 1.229387064385946
+        IB0002: 5.12106195622513
+        IB0007: 25.55
+        IB0008: 10.004422559355266
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    JU-R0:
+      active: true
+      min: 4.34597975
+      max: 36.3380109
+      start: 29.25027731
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 17.81
+        IB0002: 10.61
+        IB0007: 30.85
+        IB0008: 22.24
+      min_by_cultivar:
+        IB0001: 17.009999999999998
+        IB0002: 10.524232019508876
+        IB0007: 30.37
+        IB0008: 21.720076070283838
+      max_by_cultivar:
+        IB0001: 18.61
+        IB0002: 11.41
+        IB0007: 31.330000000000002
+        IB0008: 23.04
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    R1PPO:
+      active: true
+      min: 0.0
+      max: 1.2
+      start: 0.504
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 0.7083
+        IB0002: 0.6876
+        IB0007: 0.499
+        IB0008: 0.2607
+      min_by_cultivar:
+        IB0001: 0.5883
+        IB0002: 0.5676
+        IB0007: 0.379
+        IB0008: 0.20400000000000001
+      max_by_cultivar:
+        IB0001: 0.804
+        IB0002: 0.804
+        IB0007: 0.619
+        IB0008: 0.38070000000000004
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    R7-R8:
+      active: false
+      min: 0.1
+      max: 60.0
+      start: 25.0
+      prior:
+        dist: uniform
+      scope: cultivar
+      fixed: true
+    FL-VS:
+      active: true
+      min: 0.1
+      max: 80.0
+      start: 35.0
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 59.6
+        IB0002: 33.18
+        IB0007: 23.6
+        IB0008: 62.53
+      min_by_cultivar:
+        IB0001: 52.6
+        IB0002: 26.18
+        IB0007: 20.1
+        IB0008: 55.53
+      max_by_cultivar:
+        IB0001: 66.6
+        IB0002: 40.18
+        IB0007: 27.1
+        IB0008: 67.5
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    OPTBI:
+      active: true
+      min: 3.0
+      max: 15.88224173
+      start: 4.83659804
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 7.99
+        IB0002: 12.05
+        IB0007: 4.893
+        IB0008: 13.11
+      min_by_cultivar:
+        IB0001: 7.7501809576000005
+        IB0002: 11.81
+        IB0007: 4.7395360784
+        IB0008: 12.87
+      max_by_cultivar:
+        IB0001: 8.08096941241614
+        IB0002: 12.290000000000001
+        IB0007: 5.0464639216
+        IB0008: 13.306909225306196
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    SLOBI:
+      active: true
+      min: 0.0
+      max: 0.08
+      start: 0.01259011
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 0.0385
+        IB0002: 0.0468
+        IB0007: 0.0175
+        IB0008: 0.0621
+      min_by_cultivar:
+        IB0001: 0.037546365382033556
+        IB0002: 0.04528921
+        IB0007: 0.016396395600000002
+        IB0008: 0.061221989600000006
+      max_by_cultivar:
+        IB0001: 0.0401
+        IB0002: 0.04831079
+        IB0007: 0.0186036044
+        IB0008: 0.0629616567625459
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    PM09:
+      active: true
+      min: 0.2
+      max: 1.0
+      start: 0.8
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 0.7681
+        IB0002: 0.9004
+        IB0007: 0.596
+        IB0008: 0.8306
+      min_by_cultivar:
+        IB0001: 0.6881
+        IB0002: 0.8204
+        IB0007: 0.55
+        IB0008: 0.7506
+      max_by_cultivar:
+        IB0001: 0.8481
+        IB0002: 0.9803999999999999
+        IB0007: 0.6759999999999999
+        IB0008: 0.9106
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    LNGSH:
+      active: true
+      min: 1.0
+      max: 15.0
+      start: 5.0
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 6.904
+        IB0002: 8.345
+        IB0007: 12.55
+        IB0008: 5.438
+      min_by_cultivar:
+        IB0001: 5.504
+        IB0002: 6.945
+        IB0007: 11.15
+        IB0008: 4.037999999999999
+      max_by_cultivar:
+        IB0001: 8.304
+        IB0002: 8.5
+        IB0007: 13.5
+        IB0008: 6.838
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    TRIFL:
+      active: true
+      min: 0.1
+      max: 0.6
+      start: 0.25
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 0.3184
+        IB0002: 0.3423
+        IB0007: 0.2997
+        IB0008: 0.3509
+      min_by_cultivar:
+        IB0001: 0.2684
+        IB0002: 0.2923
+        IB0007: 0.24970000000000003
+        IB0008: 0.3009
+      max_by_cultivar:
+        IB0001: 0.3684
+        IB0002: 0.3923
+        IB0007: 0.3497
+        IB0008: 0.375
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    RWDTH:
+      active: true
+      min: 0.5
+      max: 2.0
+      start: 1.0
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 0.7164
+        IB0002: 0.9479
+        IB0007: 0.8358
+        IB0008: 1.338
+      min_by_cultivar:
+        IB0001: 0.625
+        IB0002: 0.7978999999999999
+        IB0007: 0.6858
+        IB0008: 1.1880000000000002
+      max_by_cultivar:
+        IB0001: 0.8664000000000001
+        IB0002: 1.0979
+        IB0007: 0.9858
+        IB0008: 1.375
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+    RHGHT:
+      active: true
+      min: 0.4
+      max: 3.0
+      start: 1.5
+      prior:
+        dist: uniform
+      scope: cultivar
+      start_by_cultivar:
+        IB0001: 1.365
+        IB0002: 0.6419
+        IB0007: 1.477
+        IB0008: 1.884
+      min_by_cultivar:
+        IB0001: 1.105
+        IB0002: 0.43189999999999995
+        IB0007: 1.217
+        IB0008: 1.6239999999999999
+      max_by_cultivar:
+        IB0001: 1.625
+        IB0002: 0.8519000000000001
+        IB0007: 1.737
+        IB0008: 2.1439999999999997
+      fixed: true
+      cultivars:
+      - IB0001
+      - IB0002
+      - IB0007
+      - IB0008
+      fixed_cultivars: []
+  genetic_species:
+    TB1:
+      active: true
+      step: 0.1
+      min: 1.3
+      max: 1.7
+      start: 1.5
+      prior:
+        dist: uniform
+      spe_key: VEGETATIVE DEVELOPMENT
+      spe_index: 0
+      fixed: true
+    TO1_1:
+      active: true
+      step: 0.1
+      min: 21.0
+      max: 21.4
+      start: 21.2
+      prior:
+        dist: uniform
+      spe_key: VEGETATIVE DEVELOPMENT
+      spe_index: 1
+      fixed: true
+    TO2_1:
+      active: true
+      step: 0.1
+      min: 21.5
+      max: 21.8
+      start: 21.6
+      prior:
+        dist: uniform
+      spe_key: VEGETATIVE DEVELOPMENT
+      spe_index: 2
+      fixed: true
+    TM1:
+      active: true
+      step: 0.1
+      min: 36.099999999999994
+      max: 36.5
+      start: 36.3
+      prior:
+        dist: uniform
+      spe_key: VEGETATIVE DEVELOPMENT
+      spe_index: 3
+      fixed: true
+    TB2:
+      active: true
+      step: 0.1
+      min: 1.5
+      max: 1.7
+      start: 1.7
+      prior:
+        dist: uniform
+      spe_key: EARLY REPRODUCTIVE DEVELOPMENT
+      spe_index: 0
+      fixed: true
+    TO1_2:
+      active: true
+      step: 0.1
+      min: 15.4
+      max: 15.799999999999999
+      start: 15.6
+      prior:
+        dist: uniform
+      spe_key: EARLY REPRODUCTIVE DEVELOPMENT
+      spe_index: 1
+      fixed: true
+    TO2_2:
+      active: true
+      step: 0.1
+      min: 23.3
+      max: 23.7
+      start: 23.5
+      prior:
+        dist: uniform
+      spe_key: EARLY REPRODUCTIVE DEVELOPMENT
+      spe_index: 2
+      fixed: true
+    TM2:
+      active: true
+      step: 0.1
+      min: 45.599999999999994
+      max: 46.0
+      start: 45.8
+      prior:
+        dist: uniform
+      spe_key: EARLY REPRODUCTIVE DEVELOPMENT
+      spe_index: 3
+      fixed: true
+    TB3:
+      active: true
+      step: 0.1
+      min: 2.0
+      max: 2.4000000000000004
+      start: 2.2
+      prior:
+        dist: uniform
+      spe_key: LATE REPRODUCTIVE DEVELOPMENT
+      spe_index: 0
+      fixed: true
+    TO1_3:
+      active: true
+      step: 0.1
+      min: 24.1
+      max: 24.5
+      start: 24.3
+      prior:
+        dist: uniform
+      spe_key: LATE REPRODUCTIVE DEVELOPMENT
+      spe_index: 1
+      fixed: true
+    TO2_3:
+      active: true
+      step: 0.1
+      min: 32.599999999999994
+      max: 33.0
+      start: 32.8
+      prior:
+        dist: uniform
+      spe_key: LATE REPRODUCTIVE DEVELOPMENT
+      spe_index: 2
+      fixed: true
+    TM3:
+      active: true
+      step: 0.1
+      min: 36.0
+      max: 36.400000000000006
+      start: 36.2
+      prior:
+        dist: uniform
+      spe_key: LATE REPRODUCTIVE DEVELOPMENT
+      spe_index: 3
+      fixed: true
+crops:
+- code: HM
+  model: CRGRO048
+  genotype_stem: HMGRO048
+  cultivar_anchor: IB0008
+  cultivar_anchors:
+  - IB0001
+  - IB0002
+  - IB0007
+  - IB0008
+  ecotype: HM0003
+  filex_ext: HMX
+  stage_scale: cropgro
+  cultivar_ecotypes:
+    IB0001: HM0001
+    IB0002: HM0002
+    IB0007: HM0005
+    IB0008: HM0003
+  calibration_cultivars:
+  - IB0001
+  - IB0002
+  - IB0007
+  - IB0008
+experiments:
+- UFJA2101
+- UFJA2201
+- UFCI2101
+- UFCI2201
+- ITPI2001
+- ITPI2101
+- UKAB2101
+- YUBA2101
+- YUFE2101
+- YUFE2201
+- YUKU2101
+- YUKU2201
+execution:
+  backend: native
+templates:
+  template_dir: ''
+gating:
+  cultivar: free
+  ecotype: gated
+  species: free
+management_options:
+  use_source_planting_date: false
+weather:
+  provider: file
+  gap_fill: none
+  horizon: 0
+  cache_dir: weather_cache
+soil:
+  provider: file
+  source: ssurgo
+  cache_dir: soil_cache
+forecast:
+  active: false
+  variables:
+  - LAID
+  n_ensemble: 0
+  anchor_continuity: true
+  decay_days: 21
+diagnostics:
+  active: false
+  keep_all_objectives: false
+observation_sources: {}
+fusion:
+  conflict_resolution: keep_all
+  source_priority: []
+assimilation:
+  active: false
+  mode: recalibration
+  allow_uncoupled: false
+  recalibration:
+    engine: glue
+    recal_sample_size: 100
+    warm_start: true
+    update_frequency: on_observation
+  enkf:
+    n_ensemble: 50
+    inflation: 1.05
+    state_variables:
+    - LAID
+    - CWAD
+  forcing:
+    min_confidence: 0.8
+    smoothing: true
+sparse:
+  delta_from_analog:
+    active: false
+  hierarchical_priors:
+    active: false
+  trait_priors:
+    active: false
+  identifiability_gate:
+    active: false
+  observation_design:
+    active: false
+source:
+  hemp_dir: C:/Users/alwin/Documents/GitHub/DSSAT48Hemp/Hemp
+  observations: dssat
+calibration_treatments_by_experiment:
+  UFJA2101:
+  - 2
+  - 4
+  UFJA2201:
+  - 2
+  - 4
+  UFCI2101:
+  - 1
+  - 3
+  UFCI2201:
+  - 2
+  - 4
+  ITPI2001:
+  - 1
+  ITPI2101:
+  - 1
+  UKAB2101:
+  - 1
+  YUBA2101:
+  - 1
+  YUFE2101:
+  - 1
+  YUFE2201:
+  - 1
+  YUKU2101:
+  - 1
+  YUKU2201:
+  - 1
+engine:
+  run_mode: experiment
+  timeseries_outputs:
+    biomass: CWAD
+    leaf: LWAD
+    stem: SWAD
+    root: RWAD
+    grain: GWAD
+    LAI: LAID
+    height: CHTD
+    width: CWID
+    leaf_number: L#SD
+  scalar_outputs:
+    anthesis: ADAP

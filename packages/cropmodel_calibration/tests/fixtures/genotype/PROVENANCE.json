@@ -1,0 +1,17 @@
+[
+  {
+    "source": "/Users/alwinhopf/Documents/GitHub/DSSAT48/Genotype/HMGRO048.CUL",
+    "destination": "packages/cropmodel_calibration/tests/fixtures/genotype/HMGRO048.CUL",
+    "sha256": "34aa113b6797d9e03da2eed445070d775d2d7077f815b4199f61617f59771e20"
+  },
+  {
+    "source": "/Users/alwinhopf/Documents/GitHub/DSSAT48/Genotype/HMGRO048.ECO",
+    "destination": "packages/cropmodel_calibration/tests/fixtures/genotype/HMGRO048.ECO",
+    "sha256": "13826df592a529fa8278a5fd44634c740235694028a8464801040b6f4075356f"
+  },
+  {
+    "source": "/Users/alwinhopf/Documents/GitHub/DSSAT48/Genotype/HMGRO048.SPE",
+    "destination": "packages/cropmodel_calibration/tests/fixtures/genotype/HMGRO048.SPE",
+    "sha256": "c11ced20c731a910242061d4eb920c949ffcd1af3fc3c71b5e786334520d3ec9"
+  }
+]

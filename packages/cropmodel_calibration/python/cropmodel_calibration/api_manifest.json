@@ -1,0 +1,296 @@
+{
+  "cropmodel_calibration.dssat_io": [
+    "yyddd_to_date",
+    "parse_plantgro",
+    "parse_evaluate",
+    "parse_summary",
+    "parse_dssat_output_tables",
+    "dssat_output_long",
+    "collect_run_outputs"
+  ],
+  "cropmodel_calibration.cache_inputs": [
+    "tree_digest",
+    "simulation_inputs"
+  ],
+  "cropmodel_calibration.objective": [
+    "variable_maps",
+    "unmatched_variables",
+    "metrics",
+    "build_residuals",
+    "ObjectiveResult",
+    "score"
+  ],
+  "cropmodel_calibration.runner": [
+    "resolve_cores",
+    "run_many"
+  ],
+  "cropmodel_calibration.eval_cache": [
+    "EvaluationCache"
+  ],
+  "cropmodel_calibration.forecast": [
+    "ensemble_percentiles",
+    "anchor_correction",
+    "lead_time_table",
+    "forecast_lai",
+    "forecast_curve"
+  ],
+  "cropmodel_calibration.config": [
+    "load_config",
+    "validate_config",
+    "active_parameters",
+    "fixed_parameters",
+    "all_parameters",
+    "crop_for",
+    "resolve_dssat_root",
+    "resolve_exe",
+    "resolve_dssat_paths",
+    "resolve_template_dir"
+  ],
+  "cropmodel_calibration.diagnostics": [
+    "identifiability",
+    "structural_adequacy"
+  ],
+  "cropmodel_calibration.observations": [
+    "read_filea",
+    "read_filet",
+    "read_csv",
+    "Observations"
+  ],
+  "cropmodel_calibration.weather": [
+    "write_wth",
+    "read_wth",
+    "fill_gap",
+    "WeatherProvider",
+    "FileWeatherProvider",
+    "NasaPowerProvider",
+    "DssatutilsWeatherProvider",
+    "build_provider",
+    "acquire_wth"
+  ],
+  "cropmodel_calibration.impact_cli": [
+    "main"
+  ],
+  "cropmodel_calibration.spaces": [
+    "expand_parameter_specs",
+    "ParameterSpace"
+  ],
+  "cropmodel_calibration.writers": [
+    "cultivar_field_map",
+    "edit_cultivar",
+    "read_cultivar_values",
+    "parse_header_boundaries",
+    "edit_filex",
+    "parse_fields",
+    "extract_soil_profile",
+    "edit_soil",
+    "edit_weather",
+    "ecotype_field_map",
+    "edit_ecotype",
+    "edit_species",
+    "read_cul_calibration_bounds",
+    "read_ecotype_values"
+  ],
+  "cropmodel_calibration.cli": [
+    "main"
+  ],
+  "cropmodel_calibration.orchestrator": [
+    "CalibrationResult",
+    "evaluate_thetas",
+    "evaluate_design",
+    "calibrate_fixed_design",
+    "calibrate",
+    "spawn_results_for",
+    "combine_runs",
+    "validate_cv",
+    "validate_loeo",
+    "nowcast",
+    "assimilate",
+    "combined_mode"
+  ],
+  "cropmodel_calibration.fusion": [
+    "ObservationFuser"
+  ],
+  "cropmodel_calibration.spawn": [
+    "theta_hash",
+    "parse_treatments",
+    "parse_cultivars",
+    "write_dssbatch",
+    "SpawnResult",
+    "spawn_and_run"
+  ],
+  "cropmodel_calibration.sparse": [
+    "apply_delta_from_analog",
+    "apply_hierarchical_priors",
+    "apply_trait_priors",
+    "apply_sparse_config",
+    "make_quick_dirty_config",
+    "calibrate_quick",
+    "default_stages",
+    "build_staged_configs",
+    "calibrate_staged",
+    "apply_identifiability_gate",
+    "ObservationRecommendation",
+    "recommend_observations"
+  ],
+  "cropmodel_calibration.cv": [
+    "FoldResult",
+    "CVResult",
+    "parse_cv_config",
+    "run_cross_validation",
+    "write_cv_report"
+  ],
+  "cropmodel_calibration.scaffold": [
+    "scaffold_crop"
+  ],
+  "cropmodel_calibration.priors": [
+    "sample_one",
+    "log_prior_one",
+    "sample_prior_design",
+    "log_prior_vec",
+    "has_informative_prior"
+  ],
+  "cropmodel_calibration.acquisition": [
+    "acquire_soil_profile"
+  ],
+  "cropmodel_calibration.viz": [
+    "plot_param_posteriors",
+    "plot_score_funnel",
+    "plot_ess_trajectory",
+    "plot_obs_vs_sim",
+    "plot_obs_vs_sim_by_category",
+    "plot_timeseries",
+    "plot_experiment_diagnostics",
+    "plot_fit_bars",
+    "plot_sensitivity",
+    "plot_mcmc_trace",
+    "summary_fit_table",
+    "objective_breakdown_table",
+    "phenology_report_table",
+    "sample_phenology_residuals_table",
+    "balanced_candidates_table",
+    "spawn_manifest_table",
+    "make_report"
+  ],
+  "cropmodel_calibration.samplers": [
+    "sample"
+  ],
+  "cropmodel_calibration.impact": [
+    "AtlasResult",
+    "discover_species_parameters",
+    "discover_cultivar_parameters",
+    "discover_ecotype_parameters",
+    "summarize_score_effects",
+    "summarize_output_effects",
+    "summarize_parameter_impacts",
+    "write_impact_summary_report",
+    "capability_map",
+    "write_capability_report",
+    "write_impact_plots",
+    "run_impact_atlas"
+  ],
+  "cropmodel_calibration.adapters": [
+    "model_platform",
+    "model_adapter"
+  ],
+  "cropmodel_calibration.engines.recalibration": [
+    "InSeasonRecalibrator"
+  ],
+  "cropmodel_calibration.engines.nsga2": [
+    "Nsga2Result",
+    "run_nsga2"
+  ],
+  "cropmodel_calibration.engines.es_mda": [
+    "run_es_mda"
+  ],
+  "cropmodel_calibration.engines.smc_pf": [
+    "SmcResult",
+    "run_smc_pf"
+  ],
+  "cropmodel_calibration.engines.dream": [
+    "run_dream"
+  ],
+  "cropmodel_calibration.engines.abc_smc": [
+    "AbcSmcResult",
+    "run_abc_smc"
+  ],
+  "cropmodel_calibration.engines.bayesopt": [
+    "BayesOptResult",
+    "run_bayesopt"
+  ],
+  "cropmodel_calibration.engines.sensitivity": [
+    "SensitivityResult",
+    "run_morris",
+    "run_sobol",
+    "run_sensitivity",
+    "influential_params",
+    "anova_variance_share"
+  ],
+  "cropmodel_calibration.engines.enkf": [
+    "EnsembleKalmanFilter"
+  ],
+  "cropmodel_calibration.engines.optimizers": [
+    "OptimizerResult",
+    "run_optimizer"
+  ],
+  "cropmodel_calibration.engines.glue": [
+    "GlueResult",
+    "run_glue",
+    "posterior_summary"
+  ],
+  "cropmodel_calibration.engines.mcmc": [
+    "McmcResult",
+    "chain_diagnostics",
+    "run_mcmc"
+  ],
+  "cropmodel_calibration.engines.forcing": [
+    "ForcingAssimilator"
+  ],
+  "cropmodel_calibration.engines.surrogate": [
+    "SurrogateResult",
+    "run_surrogate"
+  ],
+  "cropmodel_calibration.engines.selection": [
+    "SelectionResult",
+    "stepwise_select"
+  ],
+  "cropmodel_calibration.engines.history": [
+    "HistoryResult",
+    "run_history_matching"
+  ],
+  "cropmodel_calibration.sources.farm_software": [
+    "FarmPhenologySource",
+    "FarmManagementSource"
+  ],
+  "cropmodel_calibration.sources.field": [
+    "FieldMeasurementSource"
+  ],
+  "cropmodel_calibration.sources.registry": [
+    "build_sources"
+  ],
+  "cropmodel_calibration.sources.satellite": [
+    "SentinelLAISource",
+    "MODISLAISource"
+  ],
+  "cropmodel_calibration.sources.uav": [
+    "UAVMultispectralSource"
+  ],
+  "cropmodel_calibration.sources.iot": [
+    "SoilMoistureSensorSource",
+    "CanopyTemperatureSource"
+  ],
+  "cropmodel_calibration.sources.base": [
+    "ObservationSource"
+  ],
+  "cropmodel_calibration.adapters.apsim": [
+    "resolve_apsim_executable",
+    "render_commands",
+    "parse_reports",
+    "spawn_and_run_apsim",
+    "APSIMAdapter",
+    "neutral_output_tables"
+  ],
+  "cropmodel_calibration.adapters.base": [
+    "empty_simulated",
+    "AdapterSetup"
+  ]
+}

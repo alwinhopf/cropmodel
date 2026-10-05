@@ -1,0 +1,22 @@
+{
+  "dssatutils": {
+    "commit": "417659e6b9e3c529a691721925d520debffd641f",
+    "note": "Implementation migrated locally; original DSSAT repositories retained. cropmodelcalibrator is retired; its former checkout is archived outside the workspace."
+  },
+  "dssatengine": {
+    "commit": "8e078b0bdb5683ff832bfd6907dcfd46309ea94f",
+    "note": "Implementation migrated locally; original DSSAT repositories retained. cropmodelcalibrator is retired; its former checkout is archived outside the workspace."
+  },
+  "dssatcalibrator": {
+    "commit": "9683f3abdfb0e089977bd96221e927a337f6840b",
+    "note": "Implementation migrated locally; original DSSAT repositories retained. cropmodelcalibrator is retired; its former checkout is archived outside the workspace."
+  },
+  "cropmodelcalibrator": {
+    "commit": "12ed2a46a5d364a0b41ba72749ec1777502a9f11",
+    "note": "Implementation migrated locally; original DSSAT repositories retained. cropmodelcalibrator is retired; its former checkout is archived outside the workspace."
+  },
+  "DSSAT_Gridded_Run_Tutorial": {
+    "commit": "9bc309ea87fc1bbbfaf4e3f64a19295ee00dd68c",
+    "note": "Small model templates migrated byte for byte into cropmodel_runtime Python and R package data; original MIT license included."
+  }
+}

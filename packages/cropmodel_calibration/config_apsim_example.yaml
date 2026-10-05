@@ -1,0 +1,90 @@
+# APSIM Next Generation adapter example. Replace every VERIFY path, parameter
+# bound, unit, and error assumption with study-specific, sourced values.
+
+model:
+  platform: apsim_ng
+
+calibrator:
+  name: apsim_wheat_population
+  workdir: results/_workdir
+  results_dir: results
+  figures_dir: figures
+  num_cores: 4
+  cache_spawns: true
+  cache_evaluations: true
+  keep_run_dirs: false
+
+execution:
+  backend: native
+
+apsim:
+  # Uses CROPMODELCAL_APSIM_EXE or automatic macOS app discovery by default.
+  # macOS: export CROPMODELCAL_APSIM_EXE="/Applications/APSIM2026.9.8108.0.app/Contents/Resources/bin/Models"
+  # VERIFY: uncomment to select a different installation explicitly.
+  # executable: /path/to/APSIM/bin/Models
+  experiments:
+    WHEAT:
+      # VERIFY: use the exact version-controlled study model and weather input.
+      file: /path/to/Wheat.apsimx
+      units: [1]
+      overrides:
+        "[Weather].FileName": /path/to/weather.met
+  reports:
+    timeseries:
+      table: Daily
+      date_column: Date
+      variables:
+        LAI: Wheat.LAI
+      units:
+        LAI: m2/m2
+    scalar:
+      table: Report
+      row: last
+      variables:
+        Yield: Yield
+      units:
+        Yield: kg/ha
+
+source:
+  # Tidy schema: exp_id,treatment,variable,kind,date,value,sigma,weight
+  observations: observations_apsim.csv
+
+experiments: [WHEAT]
+
+engine:
+  timeseries_outputs:
+    LAI: LAI
+  scalar_outputs:
+    grain_yield: Yield
+
+parameters:
+  management:
+    population:
+      active: true
+      # VERIFY: illustrative bounds and starting value only.
+      min: 80
+      max: 160
+      start: 120
+      apsim_path: "[Sow using a variable rule].Script.Population"
+
+objective:
+  weighting: sigma
+  missing_simulation_policy: reject
+  likelihood:
+    type: gaussian
+
+method:
+  preset: C
+  sample:
+    engine: lhs
+    n: 100
+  bayesian:
+    engine: glue
+    behavioural_quantile: 0.1
+  validation:
+    scheme: none
+
+gating:
+  cultivar: free
+  ecotype: gated
+  species: blocked

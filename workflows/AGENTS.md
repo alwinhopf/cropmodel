@@ -1,0 +1,1 @@
+Read ../AGENTS.md and README.md. Install and test only packages/ sources from this repository. Keep public names and R/Python contracts stable. Model executables and validation output are external/ignored.

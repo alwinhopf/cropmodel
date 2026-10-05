@@ -1,0 +1,93 @@
+{
+  "model": "apsim",
+  "task_id": "dalby-wheat-2000",
+  "template_dir": ".",
+  "entrypoint": "Wheat.apsimx",
+  "command": [],
+  "mappings": [
+    {
+      "table": "Daily",
+      "column": "LAI",
+      "variable": "lai",
+      "kind": "daily",
+      "unit": "m2/m2",
+      "date_column": "Date",
+      "simulation_column": "SimulationID"
+    },
+    {
+      "table": "Daily",
+      "column": "Biomass",
+      "variable": "biomass",
+      "kind": "daily",
+      "unit": "kg/ha",
+      "date_column": "Date",
+      "simulation_column": "SimulationID"
+    },
+    {
+      "table": "Daily",
+      "column": "Zadok",
+      "variable": "zadok",
+      "kind": "daily",
+      "unit": "1",
+      "date_column": "Date",
+      "simulation_column": "SimulationID"
+    },
+    {
+      "table": "Seasonal",
+      "column": "Yield",
+      "variable": "yield",
+      "kind": "seasonal",
+      "unit": "kg/ha",
+      "simulation_column": "SimulationID"
+    },
+    {
+      "table": "Seasonal",
+      "column": "Biomass",
+      "variable": "biomass",
+      "kind": "seasonal",
+      "unit": "kg/ha",
+      "simulation_column": "SimulationID"
+    },
+    {
+      "table": "Seasonal",
+      "column": "Zadok",
+      "variable": "zadok",
+      "kind": "seasonal",
+      "unit": "1",
+      "simulation_column": "SimulationID"
+    },
+    {
+      "table": "Seasonal",
+      "column": "HarvestDOY",
+      "variable": "harvest_doy",
+      "kind": "seasonal",
+      "unit": "d",
+      "simulation_column": "SimulationID"
+    }
+  ],
+  "metadata": {
+    "site_id": "dalby",
+    "scenario_id": "wheat-2000"
+  },
+  "timeout": 60,
+  "parameters": [
+    {
+      "name": "rue",
+      "lower": 1.2,
+      "upper": 1.8,
+      "target": {
+        "node": "Simulations/Simulation/Field/Wheat/Leaf/Photosynthesis/RUE",
+        "property": "FixedValue"
+      }
+    },
+    {
+      "name": "grain_fill_tt",
+      "lower": 450,
+      "upper": 650,
+      "target": {
+        "node": "Simulations/Simulation/Field/Wheat/Phenology/GrainFilling/Target",
+        "property": "FixedValue"
+      }
+    }
+  ]
+}

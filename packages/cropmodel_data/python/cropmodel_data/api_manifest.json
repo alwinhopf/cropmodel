@@ -1,0 +1,209 @@
+{
+  "cropmodel_data.weather_prism": [
+    "process_weather_prism"
+  ],
+  "cropmodel_data.soil_febr": [
+    "process_soils_febr"
+  ],
+  "cropmodel_data.weather_mswx": [
+    "process_weather_mswx"
+  ],
+  "cropmodel_data.soil_esdb": [
+    "process_soils_esdb"
+  ],
+  "cropmodel_data.soil_hihydrosoil": [
+    "process_soils_hihydrosoil"
+  ],
+  "cropmodel_data.soil_ssurgo_alderman": [
+    "format_dssat_decimal",
+    "process_soils_ssurgo_alderman",
+    "pull_profile_by_name_alderman",
+    "pull_profile_by_coords_alderman"
+  ],
+  "cropmodel_data.weather_terraclimate": [
+    "process_weather_terraclimate"
+  ],
+  "cropmodel_data.weather_eobs": [
+    "process_weather_eobs"
+  ],
+  "cropmodel_data.weather_crujra": [
+    "process_weather_crujra"
+  ],
+  "cropmodel_data.soil_slga": [
+    "process_soils_slga"
+  ],
+  "cropmodel_data.weather_silo": [
+    "process_weather_silo"
+  ],
+  "cropmodel_data.weather_nasapower": [
+    "process_weather_nasapower"
+  ],
+  "cropmodel_data.config": [
+    "load_config",
+    "get_config_value",
+    "get_config_bool",
+    "get_config_number"
+  ],
+  "cropmodel_data.weather_gridmet": [
+    "process_weather_gridmet"
+  ],
+  "cropmodel_data.weather_rainfall_merge": [
+    "merge_rainfall_into_weather"
+  ],
+  "cropmodel_data.soil_lucas": [
+    "process_soils_lucas"
+  ],
+  "cropmodel_data.discovery": [
+    "find_rscript",
+    "find_dssat",
+    "find_mpi_runner"
+  ],
+  "cropmodel_data.credentials": [
+    "cdsapirc_candidates",
+    "read_cdsapirc",
+    "setup_cds_credentials",
+    "era5land_set_cds_key",
+    "ensure_cds_credentials",
+    "make_cds_client"
+  ],
+  "cropmodel_data.weather_ghcn": [
+    "process_weather_ghcn"
+  ],
+  "cropmodel_data.weather_validation": [
+    "is_wth_valid"
+  ],
+  "cropmodel_data.soil_raster_common": [
+    "write_mapping",
+    "write_profiles",
+    "add_physics_texture",
+    "normalize_bd"
+  ],
+  "cropmodel_data.weather_merra2": [
+    "process_weather_merra2"
+  ],
+  "cropmodel_data.weather_agmip": [
+    "process_weather_agmerra",
+    "process_weather_agcfsr"
+  ],
+  "cropmodel_data.weather_era5land": [
+    "process_weather_era5_land"
+  ],
+  "cropmodel_data.soil_china": [
+    "process_soils_china"
+  ],
+  "cropmodel_data.weather_daymet": [
+    "process_weather_daymet"
+  ],
+  "cropmodel_data.weather_tamsat": [
+    "process_weather_tamsat"
+  ],
+  "cropmodel_data.weather_anusplin": [
+    "process_weather_anusplin"
+  ],
+  "cropmodel_data.weather_dwd": [
+    "process_weather_dwd"
+  ],
+  "cropmodel_data.soil_isdasoil": [
+    "process_soils_isdasoil"
+  ],
+  "cropmodel_data.soil_gnatsgo": [
+    "process_soils_gnatsgo"
+  ],
+  "cropmodel_data.soil_ssurgo": [
+    "process_soils_ssurgo"
+  ],
+  "cropmodel_data.weather_xavier": [
+    "process_weather_xavier"
+  ],
+  "cropmodel_data.weather_agera5": [
+    "process_weather_agera5"
+  ],
+  "cropmodel_data.soil_polaris": [
+    "water_limits",
+    "process_soils_polaris"
+  ],
+  "cropmodel_data.soil_soilgrids": [
+    "process_soils_soilgrids"
+  ],
+  "cropmodel_data.weather_cmfd": [
+    "process_weather_cmfd"
+  ],
+  "cropmodel_data.soil_validation": [
+    "soil_file_issue",
+    "repair_soil_file_format",
+    "rebuild_soil_files_from_mapping"
+  ],
+  "cropmodel_data.soil_openlandmap": [
+    "process_soils_openlandmap"
+  ],
+  "cropmodel_data.soil_wosis": [
+    "process_soils_wosis"
+  ],
+  "cropmodel_data.soil_soilgrids_online": [
+    "process_soils_soilgrids_online"
+  ],
+  "cropmodel_data.provider_retry": [
+    "ProviderConnectivityError",
+    "provider_transient",
+    "provider_retry",
+    "bounded_map"
+  ],
+  "cropmodel_data.weather_pgf": [
+    "process_weather_pgf"
+  ],
+  "cropmodel_data.weather_chirps_v3": [
+    "extract_chirps_v3_rainfall",
+    "process_weather_nasapower_chirps_v3"
+  ],
+  "cropmodel_data.soil_agmip": [
+    "process_soils_agmip"
+  ],
+  "cropmodel_data.soil_gsde": [
+    "process_soils_gsde"
+  ],
+  "cropmodel_data.weather_repair": [
+    "repair_weather_file_missing_values",
+    "repair_weather_missing_values",
+    "repair_weather_file_temperature_inversions",
+    "repair_weather_temperature_inversions",
+    "repair_weather_file_date_gaps",
+    "repair_weather_date_gaps",
+    "audit_weather_file_quality",
+    "audit_weather_quality"
+  ],
+  "cropmodel_data.weather_nasapower_chirps": [
+    "process_weather_nasapower_chirps"
+  ],
+  "cropmodel_data.weather_gridded_common": [
+    "calc_tav",
+    "calc_amp",
+    "tdew_from_rh",
+    "write_wth",
+    "find_nc_files",
+    "find_nc_file",
+    "convert_units",
+    "extract_netcdf_series",
+    "process_local_netcdf_weather"
+  ],
+  "cropmodel_data.weather_aphrodite": [
+    "process_weather_aphrodite"
+  ],
+  "cropmodel_data.weather_openmeteo": [
+    "process_weather_openmeteo"
+  ],
+  "cropmodel_data.soil_wise30sec": [
+    "process_soils_wise30sec"
+  ],
+  "cropmodel_data.soil_hwsd": [
+    "process_soils_hwsd"
+  ],
+  "cropmodel_data.weather_chelsa_w5e5": [
+    "process_weather_chelsa_w5e5"
+  ],
+  "cropmodel_data.weather_mswep": [
+    "process_weather_mswep"
+  ],
+  "cropmodel_data.soil_slc": [
+    "process_soils_slc"
+  ]
+}

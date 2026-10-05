@@ -1,0 +1,25 @@
+Package: cropmodelruntime
+Type: Package
+Title: Canonical Gridded Crop Modeling Engine for DSSAT
+Version: 0.1.0
+Authors@R: person("Alwin", "Hopf", email = "alwinhopf@gmail.com", role = c("aut", "cre"))
+Author: Alwin Hopf
+Maintainer: Alwin Hopf <alwinhopf@gmail.com>
+Description: Modular soil and weather download, folder building, and execution logic
+    for running the DSSAT crop model spatially/on a grid. Shared across multiple projects.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Imports:
+    jsonlite,
+    sf,
+    dplyr,
+    tidyr,
+    stringr,
+    lubridate,
+    foreach,
+    doParallel,
+    pbapply,
+    DSSAT,
+    readr,
+    cropmodeldata
+RoxygenNote: 7.3.1

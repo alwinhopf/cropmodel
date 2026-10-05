@@ -1,0 +1,14 @@
+{
+  "power": {"properties": {"parameter": {
+    "T2M_MAX": {"20000101": "20", "20000102": "21"},
+    "T2M_MIN": {"20000101": "9", "20000102": "10"},
+    "ALLSKY_SFC_SW_DWN": {"20000101": "15", "20000102": "16"},
+    "PRECTOTCORR": {"20000101": "0", "20000102": "2"}
+  }}},
+  "soilgrids": {"properties": {"layers": [
+    {"name": "sand", "depths": [{"range": {"top_depth": "0", "bottom_depth": "5", "unit_depth": "cm"}, "values": {"mean": "400"}}]},
+    {"name": "clay", "depths": [{"range": {"top_depth": "0", "bottom_depth": "5", "unit_depth": "cm"}, "values": {"mean": "200"}}]},
+    {"name": "soc", "depths": [{"range": {"top_depth": "0", "bottom_depth": "5", "unit_depth": "cm"}, "values": {"mean": "100"}}]},
+    {"name": "bdod", "depths": [{"range": {"top_depth": "0", "bottom_depth": "5", "unit_depth": "cm"}, "values": {"mean": "130"}}]}
+  ]}}
+}

@@ -1,0 +1,14 @@
+{
+  "source": {
+    "repository": "https://github.com/APSIMInitiative/ApsimX",
+    "commit": "074d15f51889a386d3667acfed184d03e4e8f65f",
+    "url": "https://codeload.github.com/APSIMInitiative/ApsimX/tar.gz/074d15f51889a386d3667acfed184d03e4e8f65f",
+    "sha512": "15f0d59cf7adf8aa62299643a88dd9c70207c11553f9429878c617f996b82017eaedc5efd7cd8ffe2d845605995ce588c7f65e7e2637b5e28bcd04dad9a05fac"
+  },
+  "sdk": {
+    "version": "8.0.425",
+    "url": "https://dotnetcli.blob.core.windows.net/dotnet/Sdk/8.0.425/dotnet-sdk-8.0.425-osx-arm64.tar.gz",
+    "sha512": "d42156be70b489236479a415536013a89a9fd6eaca57d5716a7017612fcc65bdb459068973d7cffd6fe710f2799af8bee95b2046ba032762d47df176f5c4a7d6",
+    "verification_metadata": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/8.0/releases.json"
+  }
+}

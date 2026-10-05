@@ -1,0 +1,73 @@
+name: Provider and model integration
+on:
+  schedule:
+    - cron: '20 8 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live-providers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+      - name: Install local packages
+        run: python -m pip install -r requirements.txt
+      - run: python -m pip check
+      - name: Live providers
+        shell: bash
+        working-directory: packages/cropmodel_data
+        run: python -m pytest -m live -q --junit-xml=test-results.xml 2>&1 | tee provider-tests.log
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: ${{ github.job }}-${{ runner.os }}
+          path: |
+            packages/*/test-results.xml
+            packages/*/*.log
+            workflows/test-results.xml
+            workflows/*.log
+            validation/**/*.json
+          if-no-files-found: ignore
+  real-apsim:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+      - name: Install local packages
+        run: python -m pip install -r requirements.txt
+      - run: python -m pip check
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05
+        with:
+          r-version: '4.3'
+          use-public-rspm: true
+      - uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05
+        with:
+          working-directory: packages/cropmodel_data/R/cropmodeldata
+          extra-packages: any::remotes, any::testthat, any::sensitivity, any::posterior, any::DBI, any::RSQLite, any::processx
+          dependencies: 'true'
+          install-pandoc: false
+      - name: Install native R packages
+        shell: bash
+        run: '"$(command -v Rscript)" --vanilla workflows/scripts/install_local.R .'
+      - name: Real APSIM suite
+        shell: bash
+        run: |
+          export CROPMODEL_PYTHON="$(command -v python)"
+          python workflows/scripts/install_apsim.py runtime_cache/apsim
+          python workflows/scripts/validate_all_apsim.py runtime_cache/apsim validation/apsim --rscript "$(command -v Rscript)" 2>&1 | tee workflows/model-tests.log
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: ${{ github.job }}-${{ runner.os }}
+          path: |
+            packages/*/test-results.xml
+            packages/*/*.log
+            workflows/test-results.xml
+            workflows/*.log
+            validation/**/*.json
+          if-no-files-found: ignore

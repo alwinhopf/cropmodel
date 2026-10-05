@@ -1,0 +1,328 @@
+{
+  "date": "2026-10-05",
+  "source": "cropmodelcalibrator",
+  "destination": "cropmodel_calibration",
+  "study_files": [
+    {
+      "path": "calibration_china_hemp/stage1_emergence_anthesis_cultivar.yaml",
+      "source_sha256": "717e28034780426d5d20e5e2b5bc4c50946b7b484299cd90eff8b2841eac53e5",
+      "destination_sha256": "17a7790420fb1f91148e00a05270b9942b19c6cb93f25e16ac092e24a802e652"
+    },
+    {
+      "path": "calibration_china_hemp/management_inputs_from_filex.csv",
+      "source_sha256": "76f976dae5ca3f6f10560dc1abe8d0d9a73b3ed8daf4457e2e433bd1c1f77650",
+      "destination_sha256": "76f976dae5ca3f6f10560dc1abe8d0d9a73b3ed8daf4457e2e433bd1c1f77650"
+    },
+    {
+      "path": "calibration_china_hemp/stage1_anthesis_flowering_expanded.yaml",
+      "source_sha256": "28e0db0ff5d2ad216c3e9d4f51ea96735e2b540dd7a81428a4f7adba0f1b3b9d",
+      "destination_sha256": "d741d547cf1a575625a8d0ddefb0d042907a3a7fb984a4ea3af85b35fbd2f79c"
+    },
+    {
+      "path": "calibration_china_hemp/stage3_all_observed.yaml",
+      "source_sha256": "f3b2d30dc6446a662033d8b65cacaf8b5c99b42b97be1d55b7efaf894697e99b",
+      "destination_sha256": "2f42be2c5014ea7b7df8d502ee29b59aa9fdd86be6b264443c8efd6b7199be3a"
+    },
+    {
+      "path": "calibration_china_hemp/parameter_and_management_audit.md",
+      "source_sha256": "aac16fbb3cbbf54d6a520bf56bcb08fa68452fdf08d74a6bd01b4706fbdde716",
+      "destination_sha256": "aac16fbb3cbbf54d6a520bf56bcb08fa68452fdf08d74a6bd01b4706fbdde716"
+    },
+    {
+      "path": "calibration_china_hemp/stage1_phenology.yaml",
+      "source_sha256": "d99d729abfb995fa072446ef0fdf30f84a43c49f2794a3915247152fa9cb8125",
+      "destination_sha256": "9c53df445ecfbfb7353455dd61ad400daa8e881a0720257e396807b906d1eae2"
+    },
+    {
+      "path": "calibration_china_hemp/stage1_anthesis_cmaes.yaml",
+      "source_sha256": "619b626e4a1a6cbe1168c49812de91a460d6d709cdc23031c93df1d3f43d437e",
+      "destination_sha256": "13e10d92818a4026efce0f84fd06fc9bef5dae85b5b9d2bb13804acb09286c2c"
+    },
+    {
+      "path": "calibration_china_hemp/observation_coverage.csv",
+      "source_sha256": "741951c25c5239499947f27eee57bcde9dab904f421486a1c93376c6f92ab300",
+      "destination_sha256": "741951c25c5239499947f27eee57bcde9dab904f421486a1c93376c6f92ab300"
+    },
+    {
+      "path": "calibration_china_hemp/stage2_biomass.yaml",
+      "source_sha256": "80bdc58dcb29e752650614eac6dcacd4396de40518090fed78828b26c2800adb",
+      "destination_sha256": "1552d1f271c1a40687ef1a2f660ef6eef9fa0dda48a7d431f7bb74635aedac12"
+    },
+    {
+      "path": "calibration_china_hemp/experimental_translation_audit.csv",
+      "source_sha256": "0d1e28ee7aea259f648f5345796edcacbb754383a336c018096d40fbc2431849",
+      "destination_sha256": "0d1e28ee7aea259f648f5345796edcacbb754383a336c018096d40fbc2431849"
+    },
+    {
+      "path": "calibration_china_hemp/stage2_biomass_after_phenology_cultivar.yaml",
+      "source_sha256": "2b35bbeed8be03d5e1eaf7876ad638b7ff52a558fd5f72f1805c0a57cd670b03",
+      "destination_sha256": "5e0d687c9a6d76e2c20e80b02b06ebf6eb05b04ad0e72b25043a2680fcdb2a47"
+    },
+    {
+      "path": "calibration_china_hemp/experimental_translation_audit.md",
+      "source_sha256": "1c9ff3d25590fe5e4b6d7a9d84ba66c2ef3827454651dc99dff5d09728c6450b",
+      "destination_sha256": "1c9ff3d25590fe5e4b6d7a9d84ba66c2ef3827454651dc99dff5d09728c6450b"
+    },
+    {
+      "path": "calibration_china_hemp/stage1_anthesis_only.yaml",
+      "source_sha256": "64b0250f85dd9f4a645b997ecd4dfb7402649f32a7f1b0995d2807603e096036",
+      "destination_sha256": "cc39d5071efd56a9064167eb538295ae5569466defb2030cba373be95d3ec1d8"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_anthesis_threshold_optbi_quick.yaml",
+      "source_sha256": "aa079bc8ec09572a981d5f097ca61ad110707363cd41b47f996804c269944290",
+      "destination_sha256": "4202f0a8e8e1617cd80cf0efcad05a44e915c021ba4b176225fc24e67fd1537c"
+    },
+    {
+      "path": "calibration_europe_hemp/europe_calibration_audit.md",
+      "source_sha256": "cc8bfc55752ddd9397dab07128a1a4904c2c208b7fa194b9127e7847955af8a0",
+      "destination_sha256": "cc8bfc55752ddd9397dab07128a1a4904c2c208b7fa194b9127e7847955af8a0"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_anthesis_full_factorial_5lvl.yaml",
+      "source_sha256": "09e8b280646571f7eacd973aca552217c7726380b26ef01702a8784b8c4bfae1",
+      "destination_sha256": "3e887da2fdb22e1253ab0b1c6400ddcbaabf6c8e3bc4d9278c33668d38367426"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_anthesis_lhs_csdl1485_quick10.yaml",
+      "source_sha256": "6f6a7deefd6e4b63ad795fcdcd734b64e988ec76c6617371eac4a5b262085dfb",
+      "destination_sha256": "3dcd72f9b7850c2a585822acba03525838619f3a77e29041baa16cf7d4be53d5"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_anthesis_fixed_writer_500lhs.yaml",
+      "source_sha256": "40ff53706468b697fa7bf0172a8b506bbe394a58e0d857de7cf6406baf44bc8d",
+      "destination_sha256": "6b2b897ee30b692fc161bd649e13e0b30b0d842e6072dcf4d40c3ca4b0dd4623"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_anthesis_species_temp_lhs_240.yaml",
+      "source_sha256": "5e511af386749257a9d131385492d8c57e41bd08bf38f1354a4fae67838e510f",
+      "destination_sha256": "5e511af386749257a9d131385492d8c57e41bd08bf38f1354a4fae67838e510f"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_phenology_emergence_temp_lhs_anthesis_priority.yaml",
+      "source_sha256": "73f0a6195c21d15006e0425a46d3d1d49688a48adff41f1c45999c8348b3df76",
+      "destination_sha256": "d8bb3f08467bd00630ed0594f03126c791be1bf131e28f7f97bb12af9f7b6899"
+    },
+    {
+      "path": "calibration_europe_hemp/1_s2.0_S0926669023001243_main.pdf",
+      "source_sha256": "e43cd563c83cd80671c5722ae72d8615f755642ea09c4d4478f99ed22eee52e7",
+      "destination_sha256": "e43cd563c83cd80671c5722ae72d8615f755642ea09c4d4478f99ed22eee52e7"
+    },
+    {
+      "path": "calibration_europe_hemp/stage2_biomass_after_phenology.yaml",
+      "source_sha256": "0d6013b724ffbb185846c882883a159b92f507cb2038f775b29a31e473df58fb",
+      "destination_sha256": "8d1a644d2530836cc72e16331347e681fbe79e9a6285969c6ad896f0df0ee3f5"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_anthesis_lhs.yaml",
+      "source_sha256": "e7f8800ad91b22389c5af064a5314e181b93396b363a29d8492f2b4c9418d46e",
+      "destination_sha256": "5015db207a70eb9811f4caf7dba7b881458fcdab936f28ad366f53742d20a55d"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_phenology.yaml",
+      "source_sha256": "56be02b4a620d7b65e87cf3e8a4fa8dfddef2f4c2c064dc7fe3134145615801a",
+      "destination_sha256": "3839637ef8c8551d0174bcc2221e15c785d1553eff32d4993be0249b4671c8fd"
+    },
+    {
+      "path": "calibration_europe_hemp/1_s2.0_S0926669023001243_main.extracted.txt",
+      "source_sha256": "9785869bb6a0c4014c0d61cd33d65720ec2173f4db2a28d75c8d444dc1bb6bb8",
+      "destination_sha256": "9785869bb6a0c4014c0d61cd33d65720ec2173f4db2a28d75c8d444dc1bb6bb8"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_anthesis_threshold_optbi_slobi03_quick.yaml",
+      "source_sha256": "dbac5f09dbf7f11285dd34417011c04bbc480ec7f4576248f26bfec6a8bcc94a",
+      "destination_sha256": "4718079006e8cca002a55207bea8bd962c5e83ab45b0819ced0bc1c486ec606e"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_anthesis_threshold_only_quick5.yaml",
+      "source_sha256": "1d03173b910d2fa6f791aa4c6096de74b2972f7a66b2710be2131b7b58a6d0c6",
+      "destination_sha256": "bfd234ee2501db85f8e43f0556b54f5bc1bbdd462329d22d599008f8fe9cf83d"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_anthesis_lhs_wide_no_photo.yaml",
+      "source_sha256": "040bd597033f989ce1cf9eb4804444b024b35ca631919073379d52be86a02495",
+      "destination_sha256": "094a4037e68cd3862591d7b6bc357a90555f4af374634cfaa7c618402adbaf0a"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_phenology_emergence_temp_lhs_1h.yaml",
+      "source_sha256": "eeac0de5e96335d6f7e1402de00d556b243b6725b2e074059bc7145cd1afcb48",
+      "destination_sha256": "c8a45c853a3366162a43ec497ff3e4314af2f78caac65fd538b69dc5da0bd2df"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_anthesis_lhs_csdl1485_sharp.yaml",
+      "source_sha256": "578babd33bb8b637f497a6f5d3ec3da07224bacaf25db79119b34b40af9d8a84",
+      "destination_sha256": "4e17a682c239ed352855b922c71c2d39e61b97d26eba46c551034e5621c00042"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_anthesis_lhs_wide.yaml",
+      "source_sha256": "3a954435466080c4a8bbb361d102956b21acfad664c7cf2b76321c4cae993b97",
+      "destination_sha256": "8ed8808b74d3b90fbe794987a9a2c0a588fb7ba9d2d2465ef06922d60a7ee63e"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_anthesis_threshold_optbi_no_water_n_quick.yaml",
+      "source_sha256": "11e5d1a01a916c4150633372d14477f1b9df095a290a161b1696f8753493efe6",
+      "destination_sha256": "e32cbe54c04d4df1840fce2b3cd7ddd33429c4c2a1af44265e9a1964daba6bde"
+    },
+    {
+      "path": "calibration_europe_hemp/stage1_anthesis_lhs_csdl1485.yaml",
+      "source_sha256": "d1e42897698f26b714ff73919c93e557951c9469aa8aa2160adfec8cd926b2f1",
+      "destination_sha256": "8731f14e0ba2730c65cf3051c8e1be470fecf0fe4849a030fc94d95c1c9f59bd"
+    },
+    {
+      "path": "calibration_germany_hemp/stage2_biomass_lai_expanded_from_stage1_no_waterstress.yaml",
+      "source_sha256": "8dfc0e1c98b78725ce68f815ae49d6c428d6ea29a21e313aa6cac2717f242e95",
+      "destination_sha256": "6a310624e8210fac2ae5d6a6871715e6b4f96e219689566337ae8b1e548ace7b"
+    },
+    {
+      "path": "calibration_germany_hemp/stage2_biomass_lai_expanded_template.yaml",
+      "source_sha256": "ef20d500aacead74f21a1aec640a860cb885704299ae6dc4926b6cdf5296506e",
+      "destination_sha256": "7c91285a487313194882c03914bddd882f40ed2ab92a7e70852fce92c1f634e2"
+    },
+    {
+      "path": "calibration_germany_hemp/build_germany_hemp_dataset.py",
+      "source_sha256": "74b75af78fb87977f7c7dc8b7189c8cf739c928cfa4b119ff6eed2cd84dfe3e0",
+      "destination_sha256": "8db149ecbdd68558032afc58a4ae0c0508ea65d41fa4d34e900b460b8fa18afe"
+    },
+    {
+      "path": "calibration_germany_hemp/stage1_phenology_lai_shape_deep.yaml",
+      "source_sha256": "6ce6c838696b1e513da91b52356109ce1f9cd7fe86b3e48ca23709c4c3a028ae",
+      "destination_sha256": "dcc8881de9562be68dfbc0157971ee33f3a5b7cbf78ddf60f11faf6d047bb0e9"
+    },
+    {
+      "path": "calibration_germany_hemp/setup_germany_dssat_inputs.py",
+      "source_sha256": "8741a9a9e7d88060c48c3c111d1542d3d2ef7a321967852a868721811ac676cf",
+      "destination_sha256": "8741a9a9e7d88060c48c3c111d1542d3d2ef7a321967852a868721811ac676cf"
+    },
+    {
+      "path": "calibration_germany_hemp/RUN_NOTES.md",
+      "source_sha256": "8c2219c1e5524705d45af9ac1e0de9d5599d8276623e8b63d4fa921f95282d87",
+      "destination_sha256": "8c2219c1e5524705d45af9ac1e0de9d5599d8276623e8b63d4fa921f95282d87"
+    },
+    {
+      "path": "calibration_germany_hemp/stage2_biomass_lai_high_initial_water_smoke.yaml",
+      "source_sha256": "9846006631163da27482067692702458320050edd502fd32d3449a253da3b33b",
+      "destination_sha256": "be705109c73b4f4ae2d27e5ffc3d09a58707e87e4ddab02d63d365335288015a"
+    },
+    {
+      "path": "calibration_germany_hemp/stage2_biomass_lai_high_initial_water_long.yaml",
+      "source_sha256": "09419bb600e1c5b5a8681289db0661918ae5b147162d5ffe279b5267d97817af",
+      "destination_sha256": "6ed554c919cd651079dd2710826fc08352913381be04dbe82751e90f7536bb96"
+    },
+    {
+      "path": "calibration_germany_hemp/water_12_02982_v2.pdf",
+      "source_sha256": "6c06bb183716c064e182d1a53508e709ac4378831713354eb1562c4c801262ad",
+      "destination_sha256": "6c06bb183716c064e182d1a53508e709ac4378831713354eb1562c4c801262ad"
+    },
+    {
+      "path": "calibration_germany_hemp/agronomy_10_01361_v2.pdf",
+      "source_sha256": "03a77298b5e6b4623ead638ede674aa9d359267e1f14f93a81f8e08cd7053425",
+      "destination_sha256": "03a77298b5e6b4623ead638ede674aa9d359267e1f14f93a81f8e08cd7053425"
+    },
+    {
+      "path": "calibration_germany_hemp/stage2_biomass_lai_expanded_from_stage1.yaml",
+      "source_sha256": "c807dcf5b182d9749786eaaf451da77be6a058dbd0cd4ae9223132d39f3b1b86",
+      "destination_sha256": "2ea87dfa79f70190556b7334d0a1d21813d85fbac9fde3a2c32f06d8b3a00997"
+    },
+    {
+      "path": "calibration_germany_hemp/stage1_phenology_lai_shape_smoke.yaml",
+      "source_sha256": "60cc5f35a20f6794227f1c712657403f134ac3d3ff5a6c21e0058d3f950d258a",
+      "destination_sha256": "4463afdce350766a2d0488f8e5f41170087f7763e389201246b7ab95defc9b28"
+    },
+    {
+      "path": "calibration_germany_hemp/stage2_biomass_lai_followup.yaml",
+      "source_sha256": "473ac4fd6631f5b3b45c0d34c7050ea4c1eae239a0f3d05fd30f2141d9eabfb4",
+      "destination_sha256": "cac6494f46a0de3a8300102413ff169733f272f4cd3f2aa51cd96dbdb607ad59"
+    },
+    {
+      "path": "calibration_global_hemp/stage2_global_16_joint_growth_from_phen_de_lhs5000.yaml",
+      "source_sha256": "3044863ad0e8f0a8fce1859ec53f25d1f345aa69a97eeea38ad42ea93eabed46",
+      "destination_sha256": "3044863ad0e8f0a8fce1859ec53f25d1f345aa69a97eeea38ad42ea93eabed46"
+    },
+    {
+      "path": "calibration_global_hemp/stage1_global_16_from_1348_rmse_maxbias_de.yaml",
+      "source_sha256": "79b81cd16a553bfe1ef498c838c8b12d8ac0a86a1a7cf377568920d7888a1b54",
+      "destination_sha256": "79b81cd16a553bfe1ef498c838c8b12d8ac0a86a1a7cf377568920d7888a1b54"
+    },
+    {
+      "path": "calibration_global_hemp/stage1_phenology_local_refine_around_n600_best.yaml",
+      "source_sha256": "2efe3a5a594636590f4538b97527b1e802970c4796276965c8f17b073b966d2d",
+      "destination_sha256": "2efe3a5a594636590f4538b97527b1e802970c4796276965c8f17b073b966d2d"
+    },
+    {
+      "path": "calibration_global_hemp/stage1_futura75_soft_lowtemp_followup.yaml",
+      "source_sha256": "708a80d788163bdb04484bbb47a25f70297b7b1dec4becbe33f286894ea1d592",
+      "destination_sha256": "708a80d788163bdb04484bbb47a25f70297b7b1dec4becbe33f286894ea1d592"
+    },
+    {
+      "path": "calibration_global_hemp/stage1_futura75_hybrid_balanced_wide.yaml",
+      "source_sha256": "309fbad7451748a7f0d5934620419cd3fdca64198b2d4b610ba83ff0d2de82a9",
+      "destination_sha256": "309fbad7451748a7f0d5934620419cd3fdca64198b2d4b610ba83ff0d2de82a9"
+    },
+    {
+      "path": "calibration_global_hemp/_joint_growth_builder_smoke.yaml",
+      "source_sha256": "1709346c5bb4d4d209f2b22fb7b9ed581a1d28e1e123d6100423818ad039e208",
+      "destination_sha256": "1709346c5bb4d4d209f2b22fb7b9ed581a1d28e1e123d6100423818ad039e208"
+    },
+    {
+      "path": "calibration_global_hemp/stage1_global_16_from_1348_maxbias_lhs5000.yaml",
+      "source_sha256": "91bdc7646e1b6389cb3f082262e1399e2379697e7999bff1408316dd4054ee76",
+      "destination_sha256": "91bdc7646e1b6389cb3f082262e1399e2379697e7999bff1408316dd4054ee76"
+    },
+    {
+      "path": "calibration_global_hemp/targeted_growth_v2_parameters.csv",
+      "source_sha256": "c0c0fae26ab4ae8ba1b874984d8690d7bd4d2bcc34990e01104fbb268a55e7ea",
+      "destination_sha256": "c0c0fae26ab4ae8ba1b874984d8690d7bd4d2bcc34990e01104fbb268a55e7ea"
+    },
+    {
+      "path": "calibration_global_hemp/stage2_global_16_joint_growth_de.yaml",
+      "source_sha256": "969bc6da2bf68432d009b574f072de4420112bfa10513322f6978aa5968823cf",
+      "destination_sha256": "969bc6da2bf68432d009b574f072de4420112bfa10513322f6978aa5968823cf"
+    },
+    {
+      "path": "calibration_global_hemp/stage1_phenology_global_local_harness.yaml",
+      "source_sha256": "960430a2f22161d1fe3cff22323f4c61a8739e23a197e3ecd4b2a3c8b48030e2",
+      "destination_sha256": "960430a2f22161d1fe3cff22323f4c61a8739e23a197e3ecd4b2a3c8b48030e2"
+    },
+    {
+      "path": "calibration_global_hemp/stage1_futura75_strategy_photoperiod_temp.yaml",
+      "source_sha256": "b1692c8a4130e7c2f55d9c80f62307ea98850dc2f9873f0336e4e1621657ddb6",
+      "destination_sha256": "b1692c8a4130e7c2f55d9c80f62307ea98850dc2f9873f0336e4e1621657ddb6"
+    },
+    {
+      "path": "calibration_global_hemp/stage1_futura75_moderate_temp_followup.yaml",
+      "source_sha256": "354d99fe55e1a3e5e488549d539e47715be1264914ebb7f92b93c29b722574dd",
+      "destination_sha256": "354d99fe55e1a3e5e488549d539e47715be1264914ebb7f92b93c29b722574dd"
+    },
+    {
+      "path": "calibration_global_hemp/_growth_v2_smoke/search.yaml",
+      "source_sha256": "b57ee584baf0d66da34f6395deafffd4f7eb70b94d7e37fbe940292614f1741b",
+      "destination_sha256": "b57ee584baf0d66da34f6395deafffd4f7eb70b94d7e37fbe940292614f1741b"
+    },
+    {
+      "path": "calibration_global_hemp/_focused_smoke/growth.yaml",
+      "source_sha256": "e2dc7801ac3ef10050a36fc6af672b0f12aa33b21c44f8acb6ca88efdabd6393",
+      "destination_sha256": "e2dc7801ac3ef10050a36fc6af672b0f12aa33b21c44f8acb6ca88efdabd6393"
+    },
+    {
+      "path": "calibration_global_hemp/_focused_smoke/phen.yaml",
+      "source_sha256": "76bcaf67d726a760d05ff381d34695a7e81b8677d05b9ab6b849c85d3e3276b0",
+      "destination_sha256": "76bcaf67d726a760d05ff381d34695a7e81b8677d05b9ab6b849c85d3e3276b0"
+    },
+    {
+      "path": "calibration_global_hemp/_focused_smoke/growth_after_phen_de.yaml",
+      "source_sha256": "01f602c24a912d1696298a953c0897e4282bea0f0bf7447c5ab592703fa9d683",
+      "destination_sha256": "01f602c24a912d1696298a953c0897e4282bea0f0bf7447c5ab592703fa9d683"
+    },
+    {
+      "path": "calibration_global_hemp/_focused_smoke/final.yaml",
+      "source_sha256": "9a7da02ba7f7e0a83707394647c11c04a79e99371554d80da841fc2f72de7775",
+      "destination_sha256": "9a7da02ba7f7e0a83707394647c11c04a79e99371554d80da841fc2f72de7775"
+    }
+  ],
+  "added": [
+    "config_apsim_example.yaml"
+  ],
+  "excluded": "Deprecated namespace shims, obsolete DSSAT-core forwarding checks, generated builds/logs; original checkout preserved outside the workspace.",
+  "recovery_archive": "/Users/alwinhopf/Documents/GitHub-retired/cropmodelcalibrator-20261005",
+  "source_commit": "bc76f38e33d7a9ca0f68c53a20f963b2452dcf35"
+}

@@ -1,0 +1,75 @@
+{
+  "model": "dssat",
+  "task_id": "maize-gainesville",
+  "template_dir": ".",
+  "entrypoint": "UFGA8201.MZX",
+  "command": [],
+  "mappings": [
+    {
+      "table": "plantgro",
+      "column": "LAID",
+      "variable": "lai",
+      "unit": "m2/m2",
+      "kind": "daily",
+      "date_column": "date",
+      "simulation_column": "run",
+      "treatment_column": "treatment",
+      "cycle_column": "rotation"
+    },
+    {
+      "table": "plantgro",
+      "column": "CWAD",
+      "variable": "biomass",
+      "unit": "kg/ha",
+      "kind": "daily",
+      "date_column": "date",
+      "simulation_column": "run",
+      "treatment_column": "treatment",
+      "cycle_column": "rotation"
+    },
+    {
+      "table": "summary",
+      "column": "HWAM",
+      "variable": "yield",
+      "unit": "kg/ha",
+      "kind": "seasonal",
+      "simulation_column": "RUNNO",
+      "treatment_column": "TRNO"
+    },
+    {
+      "table": "summary",
+      "column": "CWAM",
+      "variable": "biomass",
+      "unit": "kg/ha",
+      "kind": "seasonal",
+      "simulation_column": "RUNNO",
+      "treatment_column": "TRNO"
+    },
+    {
+      "table": "summary",
+      "column": "NDCH",
+      "variable": "maturity_days",
+      "unit": "d",
+      "kind": "seasonal",
+      "simulation_column": "RUNNO",
+      "treatment_column": "TRNO"
+    }
+  ],
+  "parameters": [],
+  "theta": {},
+  "options": {
+    "treatments": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ]
+  },
+  "runtime_files": [],
+  "metadata": {
+    "site_id": "UFGA"
+  },
+  "timeout": 300
+}

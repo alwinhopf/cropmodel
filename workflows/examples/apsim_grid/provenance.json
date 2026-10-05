@@ -1,0 +1,23 @@
+{
+  "retrieved_utc_date": "2026-09-06",
+  "weather_source": "NASA POWER AG daily API",
+  "soil_source": "APSIM supplied example; explicitly varied hydraulic capacity and organic carbon for test scenarios",
+  "soilgrids_probe": {
+    "coordinates": [
+      151.26,
+      -27.18
+    ],
+    "result": "missing mean values; rejected, no automatic substitution"
+  },
+  "files": {
+    "r0c0-soil.csv": "d6c85aa534da9e21df2b98c2bc157aa8559fcf16209af365d6541c5b7e9fe29f",
+    "r0c1-soil.csv": "0a6395ccc33114cead2cbfd5506db9a4599978dda797217e738993ff6778ee0b",
+    "r1c1-soil.csv": "547ce02a136efd24229c41a0fde94c88297a3f9d2f4aff61f9f88e608f58957d",
+    "r1c1-power.json": "09cf6d5dd5d03ebf3d8a0f9b8db14dd0fbf61cc01173525c5c46d2d90b916e34",
+    "r0c1-power.json": "ccf258b19fc87b18121c8d5496cb4675a949e89a41052a005c4e8b609c85a5c6",
+    "r1c0-soil.csv": "297f872a642fa3c0384367f7700c8d214b27c92243da11d422a493e53b3e9c04",
+    "r0c0-power.json": "71fdd35bcc870eaf0c1e369df06bdd71377b610eaa767b288fd7909f45092950",
+    "r1c0-power.json": "ef67286246994b9b1f5f4550f06dccd7d06b501c741de6a0574ef70da1efe099",
+    "soilgrids-missing-profile.json": "9123b219f2bda57bc6520ea7f918ad4492825b8a824e20a773411690829aefb5"
+  }
+}
