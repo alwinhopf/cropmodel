@@ -39,6 +39,7 @@ The combined installed bridge is tested by workflows/scripts/validate_r_contract
 
 ## Testing and CI
 
+Checks run on pushes to every branch, pull requests and manual dispatch.
 The required Linux gate runs the exact root pre-push script: deterministic offline
 Python tests from all three packages and workflow tools. Separate jobs cover
 macOS/Windows and native R/Python contracts. Clean wheels and inherited public API
