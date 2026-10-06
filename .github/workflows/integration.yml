@@ -19,6 +19,8 @@ jobs:
       - name: Live providers
         shell: bash
         working-directory: packages/cropmodel_data
+        env:
+          DSSATUTILS_RUN_LIVE_CHIRPS: '1'
         run: python -m pytest -m live -q --junit-xml=test-results.xml 2>&1 | tee provider-tests.log
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
@@ -29,7 +31,10 @@ jobs:
             packages/*/*.log
             workflows/test-results.xml
             workflows/*.log
+            workflows/gridded/test-results.xml
+            workflows/gridded/*.log
             validation/**/*.json
+            validation/**/*.log
           if-no-files-found: ignore
   real-apsim:
     runs-on: ubuntu-latest
@@ -69,5 +74,8 @@ jobs:
             packages/*/*.log
             workflows/test-results.xml
             workflows/*.log
+            workflows/gridded/test-results.xml
+            workflows/gridded/*.log
             validation/**/*.json
+            validation/**/*.log
           if-no-files-found: ignore

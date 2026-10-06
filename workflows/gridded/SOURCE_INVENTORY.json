@@ -1,0 +1,231 @@
+{
+  "source": "DSSAT_Gridded_Run_Tutorial",
+  "commit": "9bc309ea87fc1bbbfaf4e3f64a19295ee00dd68c",
+  "files": [
+    {
+      "source": "LICENSE",
+      "sha256": "70d1a74af02e933f9488b5d4559fcb608bc111c35de99804969ccd895f582c61",
+      "destination": "workflows/gridded/LICENSE"
+    },
+    {
+      "source": "analyze_experiment.R",
+      "sha256": "c25532b199507c45f119c19ce7b39bbad4ad5ecf6f913bbdc36a784ecbaaa110",
+      "destination": "workflows/gridded/analyze_experiment.R"
+    },
+    {
+      "source": "carinata_my_25km.yml",
+      "sha256": "d5bd30792c7c22f3d320208d549e3734c0b767c23db98cd2f76eb813da22bf2a",
+      "destination": "workflows/gridded/carinata_my_25km.yml"
+    },
+    {
+      "source": "config.yml",
+      "sha256": "743271fd3bb253572701db8d1db059b4582bb002dc4c50c3730195c2f73691dc",
+      "destination": "workflows/gridded/config.yml"
+    },
+    {
+      "source": "config_loader.R",
+      "sha256": "a331bacd220b62a1435e46d1f1d0df7ae3a85daad65ae2014227cbc930de6fa9",
+      "destination": "workflows/gridded/config_loader.R"
+    },
+    {
+      "source": "config_loader.py",
+      "sha256": "9a0ef401ebec7a21957b80db3a7d7e03458e4390fc130ed783240159817485a7",
+      "destination": "workflows/gridded/config_loader.py"
+    },
+    {
+      "source": "cropland_gridpoints.R",
+      "sha256": "d48281989a37e90c28d87b9253fc868a51e59ee3b38a1d7d84af60cc9305b144",
+      "destination": "workflows/gridded/cropland_gridpoints.R"
+    },
+    {
+      "source": "cropland_gridpoints_25km.R",
+      "sha256": "2f7660ed12bc3143eb2fa82f520b0b18a818a921a91892534d1dc7b287c492ba",
+      "destination": "workflows/gridded/cropland_gridpoints_25km.R"
+    },
+    {
+      "source": "dssat_main_pipeline.R",
+      "sha256": "234228d5ff7532ff9e4233673568dbc06f2ca7b22974bbf026fb4f075998f24a",
+      "destination": "workflows/gridded/dssat_main_pipeline.R"
+    },
+    {
+      "source": "dssat_main_pipeline.py",
+      "sha256": "a02e85ea43c22ec4f158fccface35ce9523ecdb852ab6694d7788d19a917d61e",
+      "destination": "workflows/gridded/dssat_main_pipeline.py"
+    },
+    {
+      "source": "experiment.yml",
+      "sha256": "983f556f8c59b27ea2ba513749e25f5cc560bfe7703c16312aa9df9dcf309b9a",
+      "destination": "workflows/gridded/experiment.yml"
+    },
+    {
+      "source": "hpc/dssat_mpi_runner.py",
+      "sha256": "bf1501a4cffddccab7a44f1257712487b1bc7d09dad43733ace3f9c28d89b62c",
+      "destination": "workflows/gridded/hpc/dssat_mpi_runner.py"
+    },
+    {
+      "source": "hpc/run_dssat_python.slurm",
+      "sha256": "6e39b31af8285b91d54949e8c7d507f48708e0428f5a21d25b78e8d2878f4872",
+      "destination": "workflows/gridded/hpc/run_dssat_python.slurm"
+    },
+    {
+      "source": "pytest.ini",
+      "sha256": "ad6711c1603da75564d0e92d64c9a90c01a386081dad27afb5337bde05335f00",
+      "destination": "workflows/gridded/pytest.ini"
+    },
+    {
+      "source": "python_scripts/landcover_raster.py",
+      "sha256": "a4eff91ad6d1f583b0bd6d4b57a284056b3d2c73cd0fbb567901e94977f5068f",
+      "destination": "workflows/gridded/python_scripts/landcover_raster.py"
+    },
+    {
+      "source": "python_scripts/landcover_raster_to_gridpoints.py",
+      "sha256": "88ba4eedf049b1fa0802f34e4dd582df6e990f4b1212e26cf18fc6267ab86d2c",
+      "destination": "workflows/gridded/python_scripts/landcover_raster_to_gridpoints.py"
+    },
+    {
+      "source": "r_scripts/landcover_raster.R",
+      "sha256": "e163ca86a6109b3c8e46032e0860449d647ba1927d29601cd00c508bd197a798",
+      "destination": "workflows/gridded/r_scripts/landcover_raster.R"
+    },
+    {
+      "source": "r_scripts/landcover_raster_to_gridpoints.R",
+      "sha256": "4ee3aecd1e219f3e04bbca82c7287a4fd0fd26de320b9197c841c70a5b43d502",
+      "destination": "workflows/gridded/r_scripts/landcover_raster_to_gridpoints.R"
+    },
+    {
+      "source": "run_all.R",
+      "sha256": "0a705eab8a03d4010c3738bb877889893c9be62db4333285e4605862bf3f180e",
+      "destination": "workflows/gridded/run_all.R"
+    },
+    {
+      "source": "run_experiment.R",
+      "sha256": "964b1cf1542f25bd049b1c9e270bc42b3e47cb58e5072066beeca5b19e6b4c87",
+      "destination": "workflows/gridded/run_experiment.R"
+    },
+    {
+      "source": "tests/conftest.py",
+      "sha256": "334c69aa30d9d839c9cf7669c85abbfaf8e1187277e3b5fa84b05599cb35f7f0",
+      "destination": "workflows/gridded/tests/conftest.py"
+    },
+    {
+      "source": "tests/fixtures/dssat_model_smoke/00000001.MZX",
+      "sha256": "a94633e85784633fee38325922d3975faf3d997f8ea31dd854391ca64d9e738b",
+      "destination": "workflows/gridded/tests/fixtures/dssat_model_smoke/00000001.MZX"
+    },
+    {
+      "source": "tests/fixtures/dssat_model_smoke/00000001.WTH",
+      "sha256": "dd19adbe7c80fc8fe6cd972105724b55f3f23f27e3df404c1fd16e2a2c0dcc6a",
+      "destination": "workflows/gridded/tests/fixtures/dssat_model_smoke/00000001.WTH"
+    },
+    {
+      "source": "tests/fixtures/dssat_model_smoke/DSSBatch.V48",
+      "sha256": "eafb8a246bf5ef3db529c1b73897e84f46f62c30657cd7be27273ae99c7adcdd",
+      "destination": "workflows/gridded/tests/fixtures/dssat_model_smoke/DSSBatch.V48"
+    },
+    {
+      "source": "tests/fixtures/dssat_model_smoke/README.md",
+      "sha256": "00ede3c368caacb39837fd70f0b67f8069b5962f5d486406493e13426ea617df",
+      "destination": "workflows/gridded/tests/fixtures/dssat_model_smoke/README.md"
+    },
+    {
+      "source": "tests/fixtures/dssat_model_smoke/SOIL.SOL",
+      "sha256": "363e32a6a8a952697d2cc4f903a26b41019b8b711ec5e14338471e443716a864",
+      "destination": "workflows/gridded/tests/fixtures/dssat_model_smoke/SOIL.SOL"
+    },
+    {
+      "source": "tests/helpers/__init__.py",
+      "sha256": "5e61bceaae6fe4bc7e3faba366c0c3cb3f28e5050c56aa15eff749b5e51526c8",
+      "destination": "workflows/gridded/tests/helpers/__init__.py"
+    },
+    {
+      "source": "tests/helpers/discovery.py",
+      "sha256": "5910dd35e918ed8d8d0b152e036833cdfdffdb82fcfdfe8b2b186a4830017475",
+      "destination": "workflows/gridded/tests/helpers/discovery.py"
+    },
+    {
+      "source": "tests/test_agera5_config.py",
+      "sha256": "8eaf4d3d81c95f01e743cab5ab0bc760cc54afa4827a7040f683f45a1546720f",
+      "destination": "workflows/gridded/tests/test_agera5_config.py"
+    },
+    {
+      "source": "tests/test_clear_run_diagnostics.py",
+      "sha256": "2a095224a508f84863d925567c183394ee8383810380fd691aea92bbb9250b80",
+      "destination": "workflows/gridded/tests/test_clear_run_diagnostics.py"
+    },
+    {
+      "source": "tests/test_cropland_mask_geometry.py",
+      "sha256": "151f2817624cb8f23a420b1fec9509eec79709b99f4af3dd7fb95abbb880c9e8",
+      "destination": "workflows/gridded/tests/test_cropland_mask_geometry.py"
+    },
+    {
+      "source": "tests/test_dssat_model_e2e.R",
+      "sha256": "b322455c4ac3fc1a9ea05546b51f92cd06729dac38a49401cb66d16e290bedb1",
+      "destination": "workflows/gridded/tests/test_dssat_model_e2e.R"
+    },
+    {
+      "source": "tests/test_dssat_model_e2e.py",
+      "sha256": "466def3b7038be09c86e4c8afbc7a94b57b4c5b54963de7e02b9d2c0f6d1329f",
+      "destination": "workflows/gridded/tests/test_dssat_model_e2e.py"
+    },
+    {
+      "source": "tests/test_e2e.R",
+      "sha256": "ab1eb69fb8c5c14e05375aea3792bb07c2d171faa8628ae68cb01ceead473235",
+      "destination": "workflows/gridded/tests/test_e2e.R"
+    },
+    {
+      "source": "tests/test_e2e_comprehensive.R",
+      "sha256": "3c6bd27bd8e0fda7d5369ff7cfd8caf6765d738a2aef194847d01fd02e23c3e4",
+      "destination": "workflows/gridded/tests/test_e2e_comprehensive.R"
+    },
+    {
+      "source": "tests/test_e2e_comprehensive.py",
+      "sha256": "90393bc2caaf509cd9a29f848a1567533abbea58778ee9dfab3dbc21c22b3a2b",
+      "destination": "workflows/gridded/tests/test_e2e_comprehensive.py"
+    },
+    {
+      "source": "tests/test_failed_run_archive.py",
+      "sha256": "56c331a31babef3a497e20a623d297322ca6fad1d9a559debd9e423c49c77faf",
+      "destination": "workflows/gridded/tests/test_failed_run_archive.py"
+    },
+    {
+      "source": "tests/test_global_sources.py",
+      "sha256": "1e03fbcb0b46300f20d7eab5436baecf2426177f2d872a68db9f565fc27ce985",
+      "destination": "workflows/gridded/tests/test_global_sources.py"
+    },
+    {
+      "source": "tests/test_hpc_missing_metrics.py",
+      "sha256": "1e927fc582d18e37ef6690377f81833878ffc6696db64ba999e59a530eab8c97",
+      "destination": "workflows/gridded/tests/test_hpc_missing_metrics.py"
+    },
+    {
+      "source": "tests/test_plotting_reused_grid.py",
+      "sha256": "254a6c9a59b896357d2d20dcc792de44be1421e8708842aefbc47aa66a317d78",
+      "destination": "workflows/gridded/tests/test_plotting_reused_grid.py"
+    },
+    {
+      "source": "tests/test_provider_cache_and_fields.py",
+      "sha256": "4cbdd3a72d746d5d8fa55a3094c5d2ad7841d45fb0e955662a7f4a1de7194a2f",
+      "destination": "workflows/gridded/tests/test_provider_cache_and_fields.py"
+    },
+    {
+      "source": "tests/test_smoke.py",
+      "sha256": "4ecc69ec8b5c5c04d71e9b894d1cf2c378bd43edecc0ac8386f97af580ea42f9",
+      "destination": "workflows/gridded/tests/test_smoke.py"
+    },
+    {
+      "source": "tests/test_soil_input_preflight.py",
+      "sha256": "9943490a27c1e7781afaed3314732f1d75b2a86780188018857ac0e2096aa171",
+      "destination": "workflows/gridded/tests/test_soil_input_preflight.py"
+    },
+    {
+      "source": "tests/test_weather_recovery.py",
+      "sha256": "acc3c1fad49ffb6a9b71b772ecc0d5b40e9b9e3479acc94f02289a56bc10bb16",
+      "destination": "workflows/gridded/tests/test_weather_recovery.py"
+    },
+    {
+      "source": "validate_against_observed.R",
+      "sha256": "2f2803c89ce88c799b396fc96d644a1688dcf2a794ce220f04c2497d7b9bb56b",
+      "destination": "workflows/gridded/validate_against_observed.R"
+    }
+  ]
+}

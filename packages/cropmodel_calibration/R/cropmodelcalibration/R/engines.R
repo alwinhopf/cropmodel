@@ -585,20 +585,32 @@ systematic_resample <- function(weights) {
 #' @export
 enkf_assimilate <- function(cfg, ensemble_states, obs_var, obs_value, obs_sigma) {
   ecfg <- .cfg_get(.cfg_get(cfg, "assimilation", list()), "enkf", list())
-  n_ensemble <- as.integer(.cfg_get(ecfg, "n_ensemble", 50L))
   inflation <- as.numeric(.cfg_get(ecfg, "inflation", 1.05))
   state_vars <- unlist(.cfg_get(ecfg, "state_variables", list("LAID", "CWAD")))
+  if (length(inflation) != 1L || !is.finite(inflation) || inflation <= 0)
+    stop("EnKF inflation must be finite and positive")
+  if (!length(state_vars) || anyDuplicated(state_vars))
+    stop("EnKF state_variables must be nonempty and unique")
+  if (!is.matrix(ensemble_states) || !is.numeric(ensemble_states) ||
+      nrow(ensemble_states) < 2L || ncol(ensemble_states) != length(state_vars) ||
+      any(!is.finite(ensemble_states)))
+    stop("EnKF requires at least two finite ensemble rows and one column per state variable")
   if (!(obs_var %in% state_vars)) return(ensemble_states)
+  if (length(obs_value) != 1L || length(obs_sigma) != 1L ||
+      !is.finite(obs_value) || !is.finite(obs_sigma) || obs_sigma < 0)
+    stop("EnKF observation must be finite and sigma finite and nonnegative")
+  n_ensemble <- nrow(ensemble_states)
   j <- match(obs_var, state_vars)
   x_mean <- colMeans(ensemble_states)
   X <- sweep(ensemble_states, 2, x_mean, `-`) * inflation
-  H_x <- ensemble_states[, j]; HP <- X[, j]
-  HPHt <- sd_pop(H_x)^2 + obs_sigma^2
+  forecast <- sweep(X, 2, x_mean, `+`)
+  H_x <- forecast[, j]; HP <- X[, j]
+  HPHt <- sum(HP^2) / (n_ensemble - 1) + obs_sigma^2
   if (HPHt == 0) return(ensemble_states)
   K <- as.numeric(t(X) %*% HP) / ((n_ensemble - 1) * HPHt)
   obs_perturbed <- obs_value + obs_sigma * rnorm(nrow(ensemble_states))
   innovation <- obs_perturbed - H_x
-  ensemble_states + outer(innovation, K)
+  forecast + outer(innovation, K)
 }
 
 #' Direct state replacement (UNCOUPLED PROTOTYPE). Mirrors engines/forcing.py.
@@ -607,12 +619,23 @@ forcing_apply <- function(cfg, model_state, observation) {
   fcfg <- .cfg_get(.cfg_get(cfg, "assimilation", list()), "forcing", list())
   min_conf <- as.numeric(.cfg_get(fcfg, "min_confidence", 0.8))
   smoothing <- isTRUE(.cfg_get(fcfg, "smoothing", TRUE))
+  if (length(min_conf) != 1L || !is.finite(min_conf) || min_conf < 0 || min_conf > 1)
+    stop("Forcing min_confidence must be finite and between 0 and 1")
   updated <- model_state
   var <- observation$variable; val <- observation$value
-  conf <- observation$confidence %||% 1.0
+  conf <- if (is.null(observation$confidence)) 1.0 else observation$confidence
+  if (!is.character(var) || length(var) != 1L || is.na(var) || !nzchar(var))
+    stop("Forcing observation requires a nonempty variable name")
+  val <- as.numeric(val); conf <- as.numeric(conf)
+  if (length(val) != 1L || length(conf) != 1L || !is.finite(val) ||
+      !is.finite(conf) || conf < 0 || conf > 1)
+    stop("Forcing value must be finite and confidence between 0 and 1")
   if (conf >= min_conf) {
-    if (smoothing && !is.null(updated[[var]])) updated[[var]] <- conf * val + (1.0 - conf) * updated[[var]]
-    else updated[[var]] <- val
+    if (smoothing && !is.null(updated[[var]])) {
+      prior <- as.numeric(updated[[var]])
+      if (length(prior) != 1L || !is.finite(prior)) stop("Forcing prior state must be finite")
+      updated[[var]] <- conf * val + (1.0 - conf) * prior
+    } else updated[[var]] <- val
   }
   updated
 }

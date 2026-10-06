@@ -260,3 +260,19 @@ Python and R reject ensembles smaller than two, nonpositive iteration counts, an
 nonfinite observations or nonpositive/nonfinite observation uncertainty before
 matrix operations. Optional hemp reference tests use `DSSAT_TEST_HEMP_DIR`, falling
 back to `tests/fixtures/hemp`; a general DSSAT installation is not this dataset.
+
+## Tested scope of EnKF and forcing prototypes
+
+The update kernels and their dated-observation orchestration have analytical and
+edge-case regression tests in both Python and R. EnKF uses one consistent sample
+covariance, inflates the forecast anomalies before the update, and derives the
+ensemble size from the supplied matrix. Exact observations (sigma=0) no longer
+overshoot; noisy observations match the scalar analytical posterior moments.
+Invalid ensembles, observation errors and forcing confidence values are rejected.
+Forcing confidence and min_confidence must be finite and in [0,1].
+
+These remain uncoupled for both DSSAT and APSIM: no adapter advances the model
+between state updates or writes the updated internal state into a model restart.
+Their tests verify mathematical/software behavior, not a coupled crop forecast.
+The allow_uncoupled opt-in remains required. For an existing coupled in-season
+workflow, use parameter recalibration. See ../../MPI_ASSIMILATION_VALIDATION.md.

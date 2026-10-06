@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 
-REPOS = ("packages/cropmodel_data", "packages/cropmodel_runtime", "packages/cropmodel_calibration", "workflows")
+REPOS = ("packages/cropmodel_data", "packages/cropmodel_runtime", "packages/cropmodel_calibration", "workflows", "workflows/gridded")
 
 
 def main():

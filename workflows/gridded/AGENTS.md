@@ -1,0 +1,1 @@
+Read ../../AGENTS.md and README.md. These are the owned R/Python gridded pipeline twins. Keep both languages aligned, use installed cropmodel packages, and use the runtime package templates. Never import or source former sibling repositories. Preserve fixed-width fixtures byte for byte. Generated study outputs remain external or ignored.

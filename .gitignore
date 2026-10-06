@@ -21,3 +21,10 @@ test-results.xml
 *.db-wal
 *.lck
 *.lock/
+
+# Generated gridded study inputs and outputs
+workflows/gridded/gridpoints/
+workflows/gridded/weather/
+workflows/gridded/soil/
+workflows/gridded/provider_cache/
+workflows/gridded/*.zip

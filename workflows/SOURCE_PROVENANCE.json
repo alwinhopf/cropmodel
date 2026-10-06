@@ -17,6 +17,7 @@
   },
   "DSSAT_Gridded_Run_Tutorial": {
     "commit": "9bc309ea87fc1bbbfaf4e3f64a19295ee00dd68c",
-    "note": "Small model templates migrated byte for byte into cropmodel_runtime Python and R package data; original MIT license included."
+    "note": "Templates, management workbook and complete gridded R/Python workflows are owned by this monorepo. See gridded/SOURCE_INVENTORY.json and ../FEATURE_AUDIT.md.",
+    "driver_commit": "9bc309ea87fc1bbbfaf4e3f64a19295ee00dd68c"
   }
 }

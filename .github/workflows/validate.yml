@@ -34,6 +34,8 @@ jobs:
             packages/*/*.log
             workflows/test-results.xml
             workflows/*.log
+            workflows/gridded/test-results.xml
+            workflows/gridded/*.log
             validation/**/*.json
           if-no-files-found: ignore
   platform-compat:
@@ -62,6 +64,8 @@ jobs:
             packages/*/*.log
             workflows/test-results.xml
             workflows/*.log
+            workflows/gridded/test-results.xml
+            workflows/gridded/*.log
             validation/**/*.json
           if-no-files-found: ignore
   language-parity:
@@ -95,6 +99,7 @@ jobs:
             (cd "packages/$package" && "$(command -v Rscript)" --vanilla run_r_tests.R) 2>&1 | tee "packages/$package/r-tests.log"
           done
           "$(command -v Rscript)" --vanilla workflows/scripts/validate_r_contracts.R . validation/r-contracts
+          bash workflows/gridded/scripts/pre-push.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
@@ -104,5 +109,7 @@ jobs:
             packages/*/*.log
             workflows/test-results.xml
             workflows/*.log
+            workflows/gridded/test-results.xml
+            workflows/gridded/*.log
             validation/**/*.json
           if-no-files-found: ignore

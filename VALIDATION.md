@@ -36,3 +36,10 @@ Reproduce the offline gate after installing with workflows/scripts/install_local
 --dev and activating its environment: bash scripts/pre-push.sh. Native R suites use
 each package's run_r_tests.R; the workflows scripts reproduce installed bridges,
 clean wheels and model checks with explicit model paths.
+
+## Follow-up feature audit
+
+The direct legacy comparison identified and restored the full gridded drivers and
+helpers. The expanded gate now passes 573 Python tests; both complete DSSAT twins
+match across all 38 result columns. See [FEATURE_AUDIT.md](FEATURE_AUDIT.md) for
+the latest checks, scope and limits.

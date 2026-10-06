@@ -2,6 +2,7 @@
 import importlib.util
 import io
 from pathlib import Path
+import sys
 import tarfile
 
 import pytest
@@ -36,7 +37,8 @@ def test_links_are_not_followed_and_executables_keep_mode(tmp_path):
         tar.addfile(link)
     installer.extract_files(archive, tmp_path / 'cache')
     assert (tmp_path / 'cache/dotnet').read_bytes() == b'tool'
-    assert (tmp_path / 'cache/dotnet').stat().st_mode & 0o111
+    if sys.platform != 'win32':
+        assert (tmp_path / 'cache/dotnet').stat().st_mode & 0o111
     assert not (tmp_path / 'cache/external').exists()
 
 
