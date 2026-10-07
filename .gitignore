@@ -21,8 +21,6 @@ test-results.xml
 *.db-wal
 *.lck
 *.lock/
-<<<<<<< Updated upstream
-=======
 
 # Generated gridded study inputs and outputs
 workflows/gridded/gridpoints/
@@ -32,4 +30,3 @@ workflows/gridded/provider_cache/
 workflows/gridded/*.zip
 
 r-test-results.xml
->>>>>>> Stashed changes

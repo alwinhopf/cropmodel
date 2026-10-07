@@ -55,7 +55,7 @@ jobs:
         with:
           working-directory: packages/cropmodel_data/R/cropmodeldata
           extra-packages: any::remotes, any::testthat, any::sensitivity, any::posterior, any::DBI, any::RSQLite, any::processx
-          dependencies: 'true'
+          dependencies: 'TRUE'
           install-pandoc: false
       - name: Install native R packages
         shell: bash

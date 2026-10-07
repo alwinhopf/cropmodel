@@ -63,8 +63,6 @@ Python JSON bridge from R. Stochastic parity is statistical. Existing documented
 plot differences and uncoupled EnKF/forcing prototypes remain; migration does not
 change their scientific capabilities. Model integration uses synthetic observations,
 not field validation. See each package's detailed feature guide.
-<<<<<<< Updated upstream
-=======
 
 Local MPI scheduler and EnKF/forcing numerical checks are documented in
 [MPI_ASSIMILATION_VALIDATION.md](MPI_ASSIMILATION_VALIDATION.md).
@@ -89,4 +87,3 @@ identity includes coordinates and request metadata, and incomplete daily forcing
 is rejected before publication. The gridded twins accept `prism_backend: "acis"`
 (default) or `"nacse"` for CONUS rasters. See the data package's
 [PRISM cache guidance](packages/cropmodel_data/README.md#prism-point-downloads-and-cache-integrity).
->>>>>>> Stashed changes
