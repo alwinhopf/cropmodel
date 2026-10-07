@@ -91,9 +91,21 @@ jobs:
       - uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05
         with:
           working-directory: packages/cropmodel_data/R/cropmodeldata
-          extra-packages: any::remotes, any::testthat, any::sensitivity, any::posterior, any::DBI, any::RSQLite, any::processx
+          # R 4.3's archived macOS dtwclust binary requires the pre-6 TBB ABI.
+          extra-packages: |
+            any::remotes
+            any::testthat
+            any::sensitivity
+            any::posterior
+            any::DBI
+            any::RSQLite
+            any::processx
+            ${{ runner.os == 'macOS' && 'any::RcppParallel@5.1.10' || '' }}
           dependencies: 'TRUE'
           install-pandoc: false
+      - name: Verify R dependency loading
+        shell: bash
+        run: '"$(command -v Rscript)" --vanilla workflows/scripts/check_r_dependencies.R'
       - name: Install native R packages
         shell: bash
         run: '"$(command -v Rscript)" --vanilla workflows/scripts/install_local.R .'

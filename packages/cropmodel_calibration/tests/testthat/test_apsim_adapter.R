@@ -40,12 +40,14 @@ make_apsim_cfg <- function(root) {
   model <- file.path(root, "base.apsimx")
   writeLines('{"Name":"fake"}', model)
   executable <- make_fake_models(file.path(root, "Models"))
+  # R ships Rscript.exe on Windows; resolve the actual interpreter before launch.
+  rscript <- normalizePath(Sys.which("Rscript"), mustWork = TRUE)
   list(
     `_config_path` = file.path(root, "config.yaml"),
     model = list(platform = "apsim_ng"),
     apsim = list(
-      executable = file.path(R.home("bin"), "Rscript"),
-      command = list(file.path(R.home("bin"), "Rscript"), "--vanilla", executable),
+      executable = rscript,
+      command = list(rscript, "--vanilla", executable),
       experiments = list(E1 = list(file = model, units = list(1L))),
       reports = list(
         timeseries = list(table = "Daily", date_column = "Date"),
