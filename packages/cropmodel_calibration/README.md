@@ -63,7 +63,17 @@ checks from the repository root using workflows/scripts/install_local.py and
 scripts/pre-push.sh. Root .github/workflows uses one checkout and local packages;
 no cross-repository read token is needed. The source-history/migration record is
 ../../MIGRATION.md. Package public APIs and detailed feature guides are retained.
+<<<<<<< Updated upstream
+=======
 
 EnKF/forcing numerical and orchestration checks are documented in the
 [local MPI/assimilation validation](../../MPI_ASSIMILATION_VALIDATION.md).
 They remain uncoupled prototypes for both DSSAT and APSIM.
+
+Native R parity tests now run separately on Linux, Windows and macOS, alongside
+the Python platform jobs. CI passes the interpreter's native absolute path from
+Python into R (including Windows) and uploads R JUnit XML and logs on failures.
+Pytest package gates prioritize their own checkout's source to avoid testing a
+different editable installation. Hosted results must be checked after publishing
+changes; local macOS validation does not establish hosted Windows/Linux success.
+>>>>>>> Stashed changes

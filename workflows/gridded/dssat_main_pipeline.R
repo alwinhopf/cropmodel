@@ -354,6 +354,7 @@ AGMERRA_NC_DIR     <- cfg_get("agmerra_nc_dir", file.path(INPUT_ROOT_DIR, "agmer
 AGCFSR_NC_DIR      <- cfg_get("agcfsr_nc_dir", file.path(INPUT_ROOT_DIR, "agcfsr_netcdf"))
 SILO_NC_DIR        <- cfg_get("silo_nc_dir", file.path(INPUT_ROOT_DIR, "silo_netcdf"))
 PRISM_CACHE_DIR    <- cfg_get("prism_cache_dir", file.path(INPUT_ROOT_DIR, "prism_cache"))
+PRISM_BACKEND      <- cfg_get("prism_backend", "acis")
 MSWX_NC_DIR        <- cfg_get("mswx_nc_dir", file.path(INPUT_ROOT_DIR, "mswx_netcdf"))
 MSWEP_NC_DIR       <- cfg_get("mswep_nc_dir", file.path(INPUT_ROOT_DIR, "mswep_netcdf"))
 CRUJRA_NC_DIR      <- cfg_get("crujra_nc_dir", file.path(INPUT_ROOT_DIR, "crujra_netcdf"))
@@ -2100,7 +2101,8 @@ if (RUN_STEP_2_WEATHER) {
       else if (WEATHER_SOURCE == "SILO")
         do.call(process_weather_silo, c(common_args, list(silo_nc_dir = SILO_NC_DIR)))
       else if (WEATHER_SOURCE == "PRISM")
-        do.call(process_weather_prism, c(common_args, list(prism_cache_dir = PRISM_CACHE_DIR)))
+        do.call(process_weather_prism, c(common_args, list(prism_cache_dir = PRISM_CACHE_DIR,
+                                                         backend = PRISM_BACKEND)))
       else if (WEATHER_SOURCE == "MSWX")
         do.call(process_weather_mswx, c(common_args, list(mswx_nc_dir = MSWX_NC_DIR)))
       else if (WEATHER_SOURCE == "MSWEP")

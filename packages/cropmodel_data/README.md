@@ -59,3 +59,66 @@ checks from the repository root using workflows/scripts/install_local.py and
 scripts/pre-push.sh. Root .github/workflows uses one checkout and local packages;
 no cross-repository read token is needed. The source-history/migration record is
 ../../MIGRATION.md. Package public APIs and detailed feature guides are retained.
+
+## DSSAT serialization and platform corrections (6 October 2026)
+
+Daily numeric fields preserve one separator and a five-character token, matching
+DSSAT's header-based column reader. Writers prefer one decimal (two for the
+existing near-freezing safeguard), reducing precision when rounding would consume
+the separator: 999.96 becomes 1000 and 1062.7 becomes 1063. Negative temperatures
+and dewpoints remain valid. Nonfinite values use -99; unrepresentable values raise
+instead of clipping or shifting columns. The neutral writer also retains the
+four-digit-year `$WEATHER` marker and seven-character date header.
+
+Provider data and unit/height conversion helpers retain m/s internally. All
+native DSSAT writers with available wind convert finite nonnegative m/s to
+km/day exactly once (multiply by 86.4); missing wind remains -99. This includes
+Open-Meteo, ERA5-Land, CMFD, DWD, E-OBS, Xavier, the common gridded writer and
+NASA POWER rainfall hybrids. Height adjustments retain matching WNDHT metadata;
+ERA5-Land explicitly declares its 10 m wind measurement height. Existing provider
+caches are not rescaled automatically: verify their writer provenance before
+regenerating outputs, so correctly converted wind is never converted twice.
+
+QA and repairs recover adjacent legacy six-character fields without dropping
+days. Rewritten files reserve the separator expected by the native reader;
+large values consequently have integer precision. Existing adjacent-field WTH
+files require reserialization before native model use; parsing alone does not
+correct the file consumed by DSSAT. iSDAsoil, LUCAS, SSURGO, gNATSGO and Alderman
+conductivity writers also handle the rounding boundary at 100 and character-valued
+numeric responses. Existing provider conductivity caps are unchanged.
+
+The R SSURGO/gNATSGO/Alderman adapters use sequential work on macOS, socket
+workers on Windows and the existing fork path on Linux. This R-specific platform
+policy preserves the R/Python output contract. Offline regressions exercise
+native header columns, legacy row recovery, missing markers, conductivity and
+socket workers with shared fixtures in both languages.
+
+## PRISM point downloads and cache integrity
+
+`process_weather_prism(..., backend="acis")` is the default in both languages.
+It requests PRISM daily maximum/minimum temperature in degrees C and precipitation
+in mm from RCC ACIS GridData (grid 21). `backend="nacse"` retains the CONUS raster
+reader and requires `prism_cache_dir`. ACIS does not retrieve dewpoint, humidity
+or wind; those optional columns remain -99. Solar radiation retains the existing
+Bristow-Campbell estimate; `srad_method="none"` disables that estimate.
+
+ACIS cache entries under `<prism_cache_dir>/acis/` use the actual four-decimal
+request coordinates, grid, dates and version, with matching elements/units recorded
+inside the JSON. Changing point IDs can reuse the same location; moving a point
+cannot reuse its former forcing. Legacy ID-only caches without request metadata
+are preserved but not trusted: this version requests fresh data rather than
+assuming their coordinates or units. Complete validated entries are reusable
+offline; incomplete, empty, mismatched or malformed entries are retried.
+
+Exact ordered daily coverage and finite observed TMAX/TMIN/RAIN are required.
+Trace precipitation (`T`) becomes zero; missing temperatures or precipitation
+block caching/publication rather than dropping days or publishing missing core
+forcing. Requests end on December 31 or today minus two days, whichever is earlier.
+Cache and weather files are staged and atomically published; unsuccessful points
+are logged and existing weather files are preserved. Existing invalid WTH files
+are not automatically repaired; validate/rebuild them before a model run.
+
+R/Python parity note: cache schema, acceptance checks, units and WTH behavior are
+mirrored and tested with shared offline fixtures and cross-language cache replay.
+R processes points sequentially; Python uses up to four threads when `n_cores > 1`.
+The native cropmodel implementation has no dependency on the DSSAT-named packages.

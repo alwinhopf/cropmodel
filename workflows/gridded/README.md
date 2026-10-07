@@ -94,3 +94,13 @@ returns a nonzero status when any point/treatment fails, and retains successful
 rows for diagnosis. Old worker parts are removed before each invocation. Use
 `--timeout SECONDS` to bound individual treatments; the default remains unlimited.
 Use distinct output/scratch directories for concurrent MPI jobs.
+
+## PRISM backend
+
+Set `weather_source: "PRISM"` and `prism_backend: "acis"` (default) for native
+ACIS point-history downloads in both R and Python. `prism_backend: "nacse"`
+selects the legacy whole-CONUS raster reader. `prism_cache_dir` controls the
+cache destination. ACIS requires complete daily temperature and precipitation
+through the requested endpoint, capped at today minus two days, before publishing
+weather files. Legacy ID-only caches are not reused; see the
+[data-package cache guidance](../../packages/cropmodel_data/README.md#prism-point-downloads-and-cache-integrity).

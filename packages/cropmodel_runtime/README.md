@@ -63,3 +63,16 @@ checks from the repository root using workflows/scripts/install_local.py and
 scripts/pre-push.sh. Root .github/workflows uses one checkout and local packages;
 no cross-repository read token is needed. The source-history/migration record is
 ../../MIGRATION.md. Package public APIs and detailed feature guides are retained.
+
+Native R parity tests now run separately on Linux, Windows and macOS, alongside
+the Python platform jobs. CI passes the interpreter's native absolute path from
+Python into R (including Windows) and uploads R JUnit XML and logs on failures.
+Pytest package gates prioritize their own checkout's source to avoid testing a
+different editable installation. Hosted results must be checked after publishing
+changes; local macOS validation does not establish hosted Windows/Linux success.
+
+DayCent RunSpec execution stages declared schedules, patches scoped parameter
+records, verifies native completion and binary state, and parses declared ASCII
+reports. Version, crop entries, report units and initialization remain explicit
+caller inputs. R uses the same Python JSON bridge. Offline fixtures test valid
+zero yield, failed native completion, calendar dates and successful cache reuse.
