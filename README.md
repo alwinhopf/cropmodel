@@ -88,8 +88,14 @@ is rejected before publication. The gridded twins accept `prism_backend: "acis"`
 (default) or `"nacse"` for CONUS rasters. See the data package's
 [PRISM cache guidance](packages/cropmodel_data/README.md#prism-point-downloads-and-cache-integrity).
 
-R 4.3 macOS CI pins `RcppParallel` to 5.1.10 because the archived `dtwclust`
+R 4.3 macOS CI explicitly installs and checks `RcppParallel` 5.1.10 after
+dependency resolution because the archived `dtwclust`
 binary used by `sensitivity` requires its TBB ABI. Both R workflows verify that
 test dependencies load before installing local packages. Calibration parity
-fixtures retain their committed bytes on Windows so provenance hashes agree;
+fixtures use a package-local Git attribute to retain their committed bytes on
+Windows so provenance hashes agree;
 APSIM subprocess tests resolve the actual Rscript interpreter, including `.exe`.
+
+The R CI jobs also run the platform-setting regressions after R setup. See the
+[October 7 CI audit](VALIDATION.md#ci-behavior-audit--7-october-2026) for checked
+behavior, clean-environment results and hosted validation limits.

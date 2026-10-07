@@ -43,3 +43,31 @@ The direct legacy comparison identified and restored the full gridded drivers an
 helpers. The expanded gate now passes 573 Python tests; both complete DSSAT twins
 match across all 38 result columns. See [FEATURE_AUDIT.md](FEATURE_AUDIT.md) for
 the latest checks, scope and limits.
+
+## CI behavior audit — 7 October 2026
+
+Audited the pending changes against `b934720` from a clean source snapshot and a
+fresh Python 3.11.15 environment. Local R is 4.5.3; hosted jobs use R 4.3.
+
+- Exact root CI gate: **654 passed**, 14 skipped, 21 deselected across all five suites.
+- Fresh local R installations: all three native suites and the installed R/Python
+  execution, cache, scoring, calibration and error contracts passed.
+- All three isolated wheels passed; all 110 public modules loaded without optional
+  import skips. `pip check` found no dependency conflicts.
+- `actionlint` 1.7.12 accepted both workflows, including their expressions and shells.
+- Seven CI regressions passed: nested Git attribute precedence, enforced installed
+  RcppParallel version, and five actual workflow commands with injected failures.
+  The command checks verified nonzero exit status, preserved logs and artifact coverage.
+- The R matrix now runs those regressions explicitly after R setup so the R check
+  cannot silently skip because the Python-only lane lacks R.
+- The actual macOS 6.2.1 binary was replaced by the CI dependency script with 5.1.10;
+  the archived sensitivity/dtwclust binaries then loaded. This reproduction used
+  local R 4.5.3 with the R 4.3 branch selected, not a hosted R 4.3 runner.
+
+The live-provider lane selects three CHIRPS/NASA POWER tests; Earth Engine needs
+its optional package and authentication. Live downloads and the real APSIM suite
+were inspected but not executed in this audit. No integration workflow appeared
+in the latest 100 hosted runs. Latest hosted main at `b934720` still has the two
+known platform failures; pending changes need a new hosted run after publication.
+Local logs, JUnit reports and the audit summary are under
+`validation/ci-audit-20261007/` (ignored generated artifacts).

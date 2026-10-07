@@ -1,2 +1,0 @@
-# Byte-hashed parity fixtures must retain their committed bytes on Windows.
-packages/cropmodel_calibration/tests/fixtures/** -text

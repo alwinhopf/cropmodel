@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# These byte-hashed fixtures must bypass Windows checkout conversion.
+tests/fixtures/** -text
