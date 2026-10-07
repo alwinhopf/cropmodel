@@ -71,7 +71,7 @@ class RuntimeAdapter:
                            effective_theta=values)
 
     def residuals(self, results, observations, cfg):
-        from cropmodel_calibration.objective import _adapter_residuals
+        from cropmodel_calibration.neutral_objective import _adapter_residuals
         return _adapter_residuals(results, observations, cfg)
 
     def fingerprint(self, cfg, setup):

@@ -1,4 +1,4 @@
-# Shared DSSAT/APSIM API. Python owns execution; jsonlite is the R bridge dependency.
+# Shared DSSAT/APSIM/DayCent API. Python owns execution; jsonlite is the R bridge dependency.
 # Existing native DSSAT functions and signatures remain unchanged.
 cropmodel_request <- function(action, args, python=getOption("cropmodel.python",
     Sys.getenv("CROPMODEL_PYTHON", unset=Sys.which(if (.Platform$OS.type == "windows") "python" else "python3")))) {

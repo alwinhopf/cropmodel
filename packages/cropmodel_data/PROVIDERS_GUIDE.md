@@ -231,6 +231,10 @@ the current R session does not automatically reload edited package source.
   `.WTH` files; the engine records exhausted attempts as retryable failures. Callers can enable `cache_only = True` for offline sweeps.
 - **GridMET** RH2M and TDEW are *estimated* (`TDEW ≈ TMIN − 2.5`, RH from the
   diurnal temperature range), not measured.
+- **PRISM** provides precipitation, maximum temperature, minimum temperature, and mean dewpoint on a 4 km CONUS grid. Daily solar radiation is not measured by PRISM; `process_weather_prism` provides `srad_method` (default `"bristow_campbell"`, or `"none"`):
+  - When `srad_method = "bristow_campbell"`, daily solar radiation is estimated using the diurnal temperature range formulation of Bristow & Campbell (1984):
+    transmittance $T_t = A [1 - \exp(-B \cdot \Delta T^C)]$ with $A = 0.75$, $C = 2.4$, and $B = 0.036 \exp(-0.154 \overline{\Delta T}_m)$, where $\overline{\Delta T}_m$ is the monthly mean diurnal temperature range. Daily range $\Delta T(t) = T_{\max}(t) - [T_{\min}(t) + T_{\min}(t+1)] / 2$ (accounting for night-time cooling into the following morning; terminal/gap days use same-day range). Extraterrestrial radiation $R_a$ follows FAO-56 Eq. 21 (Allen et al. 1998), and $R_s = \min(T_t \cdot R_a, 0.80 R_a)$. The output `.WTH` header records `$WEATHER DATA: PRISM 4km (SRAD estimated: Bristow-Campbell 1984)`.
+  - When `srad_method = "none"`, `SRAD` is written as DSSAT missing sentinel (`-99.0`) and the header records `$WEATHER DATA: PRISM 4km`.
 - **Open-Meteo** uses the API's `dew_point_2m_mean` and
   `relative_humidity_2m_mean` for DSSAT `TDEW` and `RH2M`. The default
   `era5_seamless` model combines ERA5-Land temperature/humidity with ERA5
@@ -340,3 +344,33 @@ matching Daymet, POWER and AgERA5. DSSAT `SPAM/STEMP.for` divides TAMP by two
 internally; the former `DSSAT::calc_AMP` convention halved it a second time.
 Python and R share the corrected convention and an offline seasonal regression.
 Previously cached headers require explicit regeneration.
+
+## PRISM point downloads and cache integrity
+
+`process_weather_prism(..., backend="acis")` is the default in both languages.
+It requests PRISM daily maximum/minimum temperature in degrees C and precipitation
+in mm from RCC ACIS GridData (grid 21). `backend="nacse"` retains the CONUS raster
+reader and requires `prism_cache_dir`. ACIS does not retrieve dewpoint, humidity
+or wind; those optional columns remain -99. Solar radiation retains the existing
+Bristow-Campbell estimate; `srad_method="none"` disables that estimate.
+
+ACIS cache entries under `<prism_cache_dir>/acis/` use the actual four-decimal
+request coordinates, grid, dates and version, with matching elements/units recorded
+inside the JSON. Changing point IDs can reuse the same location; moving a point
+cannot reuse its former forcing. Legacy ID-only caches without request metadata
+are preserved but not trusted: this version requests fresh data rather than
+assuming their coordinates or units. Complete validated entries are reusable
+offline; incomplete, empty, mismatched or malformed entries are retried.
+
+Exact ordered daily coverage and finite observed TMAX/TMIN/RAIN are required.
+Trace precipitation (`T`) becomes zero; missing temperatures or precipitation
+block caching/publication rather than dropping days or publishing missing core
+forcing. Requests end on December 31 or today minus two days, whichever is earlier.
+Cache and weather files are staged and atomically published; unsuccessful points
+are logged and existing weather files are preserved. Existing invalid WTH files
+are not automatically repaired; validate/rebuild them before a model run.
+
+R/Python parity note: cache schema, acceptance checks, units and WTH behavior are
+mirrored and tested with shared offline fixtures and cross-language cache replay.
+R processes points sequentially; Python uses up to four threads when `n_cores > 1`.
+The native cropmodel implementation has no dependency on the DSSAT-named packages.

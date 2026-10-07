@@ -31,6 +31,7 @@ jobs:
           name: ${{ github.job }}-${{ runner.os }}
           path: |
             packages/*/test-results.xml
+            packages/*/r-test-results.xml
             packages/*/*.log
             workflows/test-results.xml
             workflows/*.log
@@ -59,13 +60,18 @@ jobs:
           name: ${{ github.job }}-${{ runner.os }}
           path: |
             packages/*/test-results.xml
+            packages/*/r-test-results.xml
             packages/*/*.log
             workflows/test-results.xml
             workflows/*.log
             validation/**/*.json
           if-no-files-found: ignore
   language-parity:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
@@ -90,7 +96,7 @@ jobs:
       - name: Native R suites and Python bridge
         shell: bash
         run: |
-          export CROPMODEL_PYTHON="$(command -v python)"
+          export CROPMODEL_PYTHON="$(python -c 'import sys; print(sys.executable)')"
           for package in cropmodel_data cropmodel_runtime cropmodel_calibration; do
             (cd "packages/$package" && "$(command -v Rscript)" --vanilla run_r_tests.R) 2>&1 | tee "packages/$package/r-tests.log"
           done
@@ -101,6 +107,7 @@ jobs:
           name: ${{ github.job }}-${{ runner.os }}
           path: |
             packages/*/test-results.xml
+            packages/*/r-test-results.xml
             packages/*/*.log
             workflows/test-results.xml
             workflows/*.log

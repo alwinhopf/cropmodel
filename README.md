@@ -1,6 +1,6 @@
 # cropmodel
 
-One repository for independent DSSAT and APSIM crop-model data, execution and calibration.
+One repository for independent DSSAT, APSIM and DayCent crop-model data, execution and calibration.
 Python imports and R package names are unchanged; shared implementations live together.
 CI checks out this repository once and installs its local packages. It needs no
 cross-repository token, former cropmodel repository or DSSAT-named code repository.
@@ -63,3 +63,30 @@ Python JSON bridge from R. Stochastic parity is statistical. Existing documented
 plot differences and uncoupled EnKF/forcing prototypes remain; migration does not
 change their scientific capabilities. Model integration uses synthetic observations,
 not field validation. See each package's detailed feature guide.
+<<<<<<< Updated upstream
+=======
+
+Local MPI scheduler and EnKF/forcing numerical checks are documented in
+[MPI_ASSIMILATION_VALIDATION.md](MPI_ASSIMILATION_VALIDATION.md).
+
+Native R parity tests now run separately on Linux, Windows and macOS, alongside
+the Python platform jobs. CI passes the interpreter's native absolute path from
+Python into R (including Windows) and uploads R JUnit XML and logs on failures.
+Pytest package gates prioritize their own checkout's source to avoid testing a
+different editable installation. Hosted results must be checked after publishing
+changes; local macOS validation does not establish hosted Windows/Linux success.
+
+The October 6 synchronization includes the final data serialization/repair fixes,
+the native DayCent execution adapter and its R bridge regressions, and the neutral
+missing-output penalty fix. Monorepo EnKF/forcing validation and self-contained
+genotype fixtures are retained; older sibling versions do not overwrite them.
+
+See [WEATHER_SOIL_PORTABILITY_VALIDATION.md](WEATHER_SOIL_PORTABILITY_VALIDATION.md)
+for the October 6 corrections, local results and hosted-CI limits.
+
+PRISM uses the native ACIS point backend in both data-package languages. Cache
+identity includes coordinates and request metadata, and incomplete daily forcing
+is rejected before publication. The gridded twins accept `prism_backend: "acis"`
+(default) or `"nacse"` for CONUS rasters. See the data package's
+[PRISM cache guidance](packages/cropmodel_data/README.md#prism-point-downloads-and-cache-integrity).
+>>>>>>> Stashed changes

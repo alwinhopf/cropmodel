@@ -26,6 +26,7 @@ jobs:
           name: ${{ github.job }}-${{ runner.os }}
           path: |
             packages/*/test-results.xml
+            packages/*/r-test-results.xml
             packages/*/*.log
             workflows/test-results.xml
             workflows/*.log
@@ -57,7 +58,7 @@ jobs:
       - name: Real APSIM suite
         shell: bash
         run: |
-          export CROPMODEL_PYTHON="$(command -v python)"
+          export CROPMODEL_PYTHON="$(python -c 'import sys; print(sys.executable)')"
           python workflows/scripts/install_apsim.py runtime_cache/apsim
           python workflows/scripts/validate_all_apsim.py runtime_cache/apsim validation/apsim --rscript "$(command -v Rscript)" 2>&1 | tee workflows/model-tests.log
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -66,6 +67,7 @@ jobs:
           name: ${{ github.job }}-${{ runner.os }}
           path: |
             packages/*/test-results.xml
+            packages/*/r-test-results.xml
             packages/*/*.log
             workflows/test-results.xml
             workflows/*.log

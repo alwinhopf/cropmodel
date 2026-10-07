@@ -83,8 +83,8 @@ class RunSpec:
         self.model = 'apsim' if platform == 'apsim_ng' else platform
 
     def validate(self):
-        if self.model not in ('dssat', 'apsim'):
-            raise ValueError('model must be dssat or apsim (Next Generation)')
+        if self.model not in ('dssat', 'apsim', 'daycent'):
+            raise ValueError('model must be dssat, apsim (Next Generation), or daycent')
         if not self.task_id or not self.command or not math.isfinite(self.timeout) or self.timeout <= 0:
             raise ValueError('task_id, command and positive timeout are required')
         if not Path(self.command[0]).is_absolute() or not Path(self.command[0]).is_file():
@@ -185,6 +185,7 @@ def _cache_lock(path, timeout):
 def run(spec: RunSpec, cache_dir, *, lock_timeout=60) -> RunResult:
     """Cache only validated successes; retry failures in fresh isolated workspaces."""
     from .adapters import DSSATAdapter, APSIMAdapter
+    from .daycent import DayCentAdapter
     try:
         spec.validate()
         if Path(cache_dir).resolve().is_relative_to(Path(spec.template_dir).resolve()):
@@ -232,7 +233,8 @@ def run(spec: RunSpec, cache_dir, *, lock_timeout=60) -> RunResult:
         target.mkdir(exist_ok=(os.name == 'nt'))
         work = Path(tempfile.mkdtemp(prefix='work-', dir=target)) if os.name == 'nt' else target / 'work'
         shutil.copytree(spec.template_dir, work, dirs_exist_ok=(os.name == 'nt'))
-        adapter = DSSATAdapter() if spec.model == 'dssat' else APSIMAdapter()
+        adapter = {'dssat': DSSATAdapter, 'apsim': APSIMAdapter,
+                   'daycent': DayCentAdapter}[spec.model]()
         try:
             adapter.prepare(spec, work)
             command = adapter.command(spec, work)
