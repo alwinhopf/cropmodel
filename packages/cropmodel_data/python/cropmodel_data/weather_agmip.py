@@ -32,6 +32,8 @@ def process_weather_agmerra(
     agmerra_nc_dir: str,
 ) -> None:
     """Write DSSAT .WTH files from local AgMERRA NetCDF files (1980-2010)."""
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_agmerra")
     _process(shapefile, start_year, end_year, output_dir, id_col, lat_col,
              lon_col, log_file, agmerra_nc_dir, "AgMERRA", "AGMR")
 
@@ -42,5 +44,7 @@ def process_weather_agcfsr(
     agcfsr_nc_dir: str,
 ) -> None:
     """Write DSSAT .WTH files from local AgCFSR NetCDF files (1980-2010)."""
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_agcfsr")
     _process(shapefile, start_year, end_year, output_dir, id_col, lat_col,
              lon_col, log_file, agcfsr_nc_dir, "AgCFSR", "AGCF")

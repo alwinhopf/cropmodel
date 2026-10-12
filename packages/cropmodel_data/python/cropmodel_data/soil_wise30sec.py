@@ -33,14 +33,18 @@ def process_soils_wise30sec(
     lat_col: str = "LAT",
     long_col: str = "LONG",
     depth_specs=None,
+    soc_units="percent", bulk_density_units="g/cm3",
 ) -> None:
     """Build DSSAT .SOL files from local WISE30sec per-property/per-depth rasters.
 
     Filenames must carry a property token and a depth token (d1..d7). Pass
     *depth_specs* to override the default WISE30sec depth table.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_sol_dir, "process_soils_wise30sec")
     return process_soils_slga(
         grid_points, wise30sec_raster_dir, output_csv_path, output_sol_dir,
         id_col=id_col, lat_col=lat_col, long_col=long_col,
+        soc_units=soc_units, bulk_density_units=bulk_density_units,
         depth_specs=depth_specs or _WISE_DEPTHS,
         source_name="ISRIC WISE30sec", source_tag="WISE30sec local rasters")

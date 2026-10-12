@@ -136,6 +136,8 @@ def process_soils_soilgrids(
     pd.DataFrame
         Mapping table with columns: ID, SOIL_ID, SOURCE_SOIL_ID, SOIL_LAT, SOIL_LON.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_sol_dir, "process_soils_soilgrids")
     print(f"Parsing external soil file: {source_sol_file}")
 
     if not os.path.exists(source_sol_file):

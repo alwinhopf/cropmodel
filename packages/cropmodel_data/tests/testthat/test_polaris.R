@@ -4,6 +4,22 @@ test_that("POLARIS tile addressing is stable", {
   expect_equal(cropmodeldata:::polaris_tile(40.0, -100.0), "lat4041_lon-100-99")
 })
 
+test_that("nominal POLARIS integer coordinates survive projection roundoff", {
+  expect_equal(polaris_tile(35 - 1e-14, -96.000000000000014), "lat3536_lon-96-95")
+  expect_equal(polaris_tile(34.99999, -96.00001), "lat3435_lon-97-96")
+  r <- terra::rast(ncols=2, nrows=2, xmin=-97, xmax=-96.0000000000094,
+                   ymin=35, ymax=36, crs="EPSG:4326")
+  terra::values(r) <- c(10,20,30,40)
+  f <- tempfile(fileext=".tif"); on.exit(unlink(f), add=TRUE)
+  terra::writeRaster(r, f, overwrite=TRUE)
+  pts <- rbind(c(-96.000000000000014,35.75), c(-96.5,35.75), c(-95.9,35.75))
+  adjusted <- polaris_sample_points(r, pts)
+  expect_equal(adjusted[2:3,], pts[2:3,])
+  sampled <- polaris_extract_values(f, pts, 3L, retries=1L)
+  expect_equal(sampled[1],20)
+  expect_true(is.na(sampled[3]))
+})
+
 test_that("POLARIS back-transform and water-limit guards are correct", {
   expect_equal(cropmodeldata:::polaris_backtransform("om", 0), 1)
   expect_equal(cropmodeldata:::polaris_backtransform("alpha", -2), 0.01)
@@ -77,6 +93,9 @@ test_that("POLARIS DSSAT writer produces ordered water columns", {
     clay = c(26, 28), silt = c(41, 40), ph = c(6.2, 6.4)
   )
   d <- tempfile(); dir.create(d); on.exit(unlink(d, recursive = TRUE), add = TRUE)
+  prof <- prof[c(1,2,2,2,2,2),]
+  prof$depth_bottom <- c(5,15,30,60,100,200)
+  prof$depth_center <- c(2.5,10,22.5,45,80,150)
   cropmodeldata:::format_dssat_sol_file_polaris(prof, d)
   txt <- readLines(file.path(d, "00000001.SOL"))
   layer <- strsplit(trimws(txt[grepl("^\\s*5\\s", txt)][1]), "\\s+")[[1]]

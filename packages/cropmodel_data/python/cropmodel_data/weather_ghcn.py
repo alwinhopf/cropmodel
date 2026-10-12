@@ -19,7 +19,8 @@ import numpy as np
 import pandas as pd
 import requests
 
-from .weather_gridded_common import write_wth
+from .weather_gridded_common import write_wth, validate_daily_forcing
+from .weather_solar import estimate_srad_bristow_campbell
 
 _STATIONS_URL = "https://www.ncei.noaa.gov/pub/data/ghcn/daily/ghcnd-stations.txt"
 _DATA_SERVICE = "https://www.ncei.noaa.gov/access/services/data/v1"
@@ -97,12 +98,15 @@ def process_weather_ghcn(
     id_col, lat_col, lon_col, n_cores, log_file,
     ghcn_cache_dir: str,
     max_candidates: int = 8,
+    srad_method: str = "bristow_campbell",
 ) -> None:
     """Write DSSAT .WTH from the nearest GHCN-Daily station with valid Tmax/Tmin.
 
     For each grid point the nearest stations are tried in order until one returns
     Tmax/Tmin for the requested years. *ghcn_cache_dir* caches the station list.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_ghcn")
     os.makedirs(output_dir, exist_ok=True)
     stations = _load_stations(ghcn_cache_dir)
     pts = shapefile.copy()
@@ -124,11 +128,20 @@ def process_weather_ghcn(
                 sid = stations["sid"].iloc[int(k)]
                 frame = _fetch_station(sid, int(start_year), int(end_year))
                 if not frame.empty:
+                    try:
+                        validate_daily_forcing(frame, f"{start_year}-01-01", min(pd.Timestamp(end_year, 12, 31), pd.Timestamp.today().normalize()), allow_missing_srad=True)
+                    except ValueError:
+                        frame = pd.DataFrame()
+                        continue
+                    if srad_method == "bristow_campbell":
+                        frame["SRAD"] = estimate_srad_bristow_campbell(frame["DATE"], frame["TMAX"], frame["TMIN"], stations["lat"].iloc[int(k)])
+                    elif srad_method != "none":
+                        raise ValueError("srad_method must be bristow_campbell or none")
                     chosen = sid
                     break
             if frame.empty:
                 raise ValueError(f"no GHCN station with Tmax/Tmin near ({lat:.3f},{lon:.3f}) in {start_year}-{end_year}")
-            write_wth(frame, pid, lat, lon, output_dir, f"GHCN-Daily {chosen}", "GHCN")
+            write_wth(frame, pid, lat, lon, output_dir, f"GHCN-Daily {chosen} (SRAD: {srad_method})", "GHCN", allow_missing_srad=srad_method == "none")
             written += 1
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\nGHCN point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"

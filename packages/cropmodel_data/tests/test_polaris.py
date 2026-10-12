@@ -35,6 +35,34 @@ def test_tile_addressing():
     assert p._polaris_tile(40.0, -100.0) == "lat4041_lon-100-99"
 
 
+def test_nominal_integer_edges_have_consistent_tile_ownership():
+    from cropmodel_data import soil_polaris as p
+    for lat in [35., np.nextafter(35., -np.inf), np.nextafter(35., np.inf)]:
+        for lon in [-96., -96.000000000000014, np.nextafter(-96., np.inf)]:
+            assert p._polaris_tile(lat, lon) == "lat3536_lon-96-95"
+    assert p._polaris_tile(34.99999, -96.00001) == "lat3435_lon-97-96"
+
+
+def test_extraction_recovers_extent_roundoff_and_preserves_real_outside(tmp_path):
+    from cropmodel_data import soil_polaris as p
+    import rasterio
+    from rasterio.transform import from_bounds
+    path = tmp_path / "edge.tif"
+    # Reproduce the east extent of the archived -96-degree failed tile.
+    right = -96.0000000000094
+    with rasterio.open(path, "w", driver="GTiff", width=2, height=2,
+                       count=1, dtype="float32", crs="EPSG:4326", nodata=-9999,
+                       transform=from_bounds(-97, 35, right, 36, 2, 2)) as dst:
+        dst.write(np.array([[10, 20], [30, 40]], dtype="float32"), 1)
+    with rasterio.open(path) as src:
+        points = [(-96.000000000000014, 35.75), (-96.5, 35.75), (-95.9, 35.75)]
+        adjusted = p._polaris_sample_points(src, points)
+        sampled = list(src.sample(adjusted, masked=True))
+        assert sampled[0][0] == 20
+        assert adjusted[1] == points[1] and adjusted[2] == points[2]
+        assert np.ma.is_masked(sampled[2][0])
+
+
 def test_log_back_transform():
     from cropmodel_data import soil_polaris as p
     assert abs(p._backtransform("om", 0.0) - 1.0) < 1e-12
@@ -84,6 +112,9 @@ def test_sol_writer_roundtrip():
         "SSKS": [1.2, 0.9], "bd": [1.35, 1.38], "oc_pct": [2.10, 1.80],
         "clay": [26.0, 28.0], "silt": [41.0, 40.0], "ph": [6.2, 6.4],
     })
+    prof = prof.iloc[[0,1,1,1,1,1]].reset_index(drop=True)
+    prof["depth_bottom"] = [5,15,30,60,100,200]
+    prof["depth_center"] = [2.5,10,22.5,45,80,150]
     with tempfile.TemporaryDirectory() as work:
         p._format_dssat_sol_file(prof, work, source_tag="p50")
         txt = open(os.path.join(work, "00000001.SOL")).read()

@@ -57,6 +57,7 @@
 
 process_weather_openmeteo <- function(shapefile, start_year, end_year, output_dir,
                                       id_col, lat_col, lon_col, n_cores, log_file) {
+  provider_prepare_output(output_dir, "process_weather_openmeteo")
 
   start_date_str <- paste0(start_year, "-01-01")
   current_year <- lubridate::year(Sys.Date())
@@ -186,6 +187,7 @@ process_weather_openmeteo <- function(shapefile, start_year, end_year, output_di
 
       weather_data <- .openmeteo_daily_to_weather(daily)
 
+      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str)
       weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
       tav <- mean(weather_data$TAVG, na.rm = TRUE)
       monthly <- weather_data %>% dplyr::group_by(YEAR, MM) %>%
@@ -206,7 +208,7 @@ process_weather_openmeteo <- function(shapefile, start_year, end_year, output_di
         .format_wth_value(RAIN), .format_wth_value(TDEW), .format_wth_value(RH2M), .format_wth_value(.weather_wind_run(WIND))))
       weather_lines <- gsub("-99.0", "  -99", weather_lines, fixed = TRUE)
 
-      writeLines(c(wth_header, weather_lines), con = output_file)
+      weather_atomic_write(c(wth_header, weather_lines), output_file)
 
     }, error = function(e) {
       error_message <- sprintf(

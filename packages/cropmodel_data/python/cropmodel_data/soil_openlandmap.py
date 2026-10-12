@@ -90,8 +90,10 @@ def process_soils_openlandmap(
 
     No local data required; resolves COG URLs from the OpenLandMap STAC catalog
     and samples each point. Bulk density is scaled to g/cm3 and organic carbon
-    (stored as x5 g/kg) to percent before the Saxton-Rawls water-limit step.
+    (stored as 5 g/kg per unit) to percent before the Saxton-Rawls water-limit step.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_sol_dir, "process_soils_openlandmap")
     ids, lats, lons = coords(grid_points, id_col, lat_col, long_col)
     print("--- Starting OpenLandMap COG Extraction (live) ---")
     assets = {p: _resolve_assets(c) for p, c in _COLLECTIONS.items()}
@@ -102,9 +104,9 @@ def process_soils_openlandmap(
         clay = _sample_cog(_nearest_asset(assets["clay"], dctr), lats, lons)
         sand = _sample_cog(_nearest_asset(assets["sand"], dctr), lats, lons)
         silt = _sample_cog(_nearest_asset(assets["silt"], dctr), lats, lons)
-        bd = normalize_bd(_sample_cog(_nearest_asset(assets["bdod"], dctr), lats, lons))
+        bd = normalize_bd(_sample_cog(_nearest_asset(assets["bdod"], dctr), lats, lons), units="cg/cm3")
         oc = _sample_cog(_nearest_asset(assets["oc"], dctr), lats, lons)
-        soc_pct = oc / 50.0  # x5 g/kg -> g/kg (/5) -> percent (/10)
+        soc_pct = oc / 2.0  # Provider encoding: divide stored carbon by 2 for percent.
         for i, pid in enumerate(ids):
             sa, si, cl = sand[i], silt[i], clay[i]
             if np.isfinite(sa) and np.isfinite(cl) and not np.isfinite(si):

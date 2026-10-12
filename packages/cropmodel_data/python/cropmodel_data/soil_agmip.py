@@ -30,6 +30,8 @@ def process_soils_agmip(
     operation for a gridded run is to select the nearest source profile for each
     simulation point, rewrite its soil ID, and emit the standard mapping CSV.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_sol_dir, "process_soils_agmip")
     print("--- Starting AgMIP/Han DSSAT Soil Profile Extraction ---")
     return process_soils_soilgrids(
         grid_points=grid_points,

@@ -52,6 +52,7 @@ TERRACLIMATE_WEATHER_VARS <- list(
 process_weather_terraclimate <- function(shapefile, start_year, end_year, output_dir,
                                          id_col, lat_col, lon_col, n_cores, log_file,
                                          terraclimate_nc_dir) {
+  provider_prepare_output(output_dir, "process_weather_terraclimate")
   if (!nzchar(terraclimate_nc_dir) || !dir.exists(terraclimate_nc_dir))
     stop(sprintf("TerraClimate needs a local NetCDF directory: %s", terraclimate_nc_dir))
   dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
@@ -66,9 +67,9 @@ process_weather_terraclimate <- function(shapefile, start_year, end_year, output
   per_var <- list()
   for (v in names(TERRACLIMATE_WEATHER_VARS)) {
     spec <- TERRACLIMATE_WEATHER_VARS[[v]]
-    path <- weather_find_nc_file(terraclimate_nc_dir, spec$tokens)
-    if (is.na(path)) {
-      if (isTRUE(spec$required))
+    path <- weather_find_nc_files(terraclimate_nc_dir, spec$tokens)
+    if (!length(path)) {
+      if (isTRUE(spec$required) || v == "SRAD")
         stop(sprintf("TerraClimate required variable %s not found in %s", v, terraclimate_nc_dir))
       next
     }
@@ -82,6 +83,7 @@ process_weather_terraclimate <- function(shapefile, start_year, end_year, output
     tryCatch({
       df <- .terraclimate_expand_daily(per_var, pid)
       if (is.null(df) || !nrow(df)) stop("No overlapping monthly TMAX/TMIN extracted for this point.")
+      weather_validate_daily_forcing(df, sprintf("%d-01-01", start_year), sprintf("%d-12-31", end_year))
       weather_write_wth(df, pid, lats[k], lons[k], output_dir, "TerraClimate monthly->daily", "TCLM")
       written <- written + 1
     }, error = function(e) {

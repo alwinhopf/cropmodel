@@ -81,3 +81,14 @@ importFrom(utils, head, setTxtProgressBar, tail, txtProgressBar, write.csv)
 export(repair_soil_file_format)
 
 exportPattern("^[[:alpha:]]")
+export(spatial_fallback_provider)
+export(nearest_land_candidates)
+export(provider_outcomes)
+export(fallback_policy_key)
+
+export(nearest_input_candidates)
+
+export(acquire_input_lock)
+export(release_input_lock)
+export(repair_fallback_weather)
+export(record_provider_outcome)

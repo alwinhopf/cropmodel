@@ -179,11 +179,13 @@ def _aggregate_era5_land_to_daily(hourly_df, start_date_str, end_date_str, utc_o
     hourly_df["WIND_MS"] = np.sqrt(hourly_df["U10"]**2 + hourly_df["V10"]**2)
     hourly_df["RH2M"] = _calc_rh_from_temp_dew(hourly_df["T2M_C"], hourly_df["DEW_C"])
 
+    if hourly_df["DATETIME_UTC"].duplicated().any():
+        raise ValueError("Duplicate ERA5-Land hourly timestamps")
     daily = hourly_df.groupby("DATE_obj").agg(
-        SRAD=("SRAD_MJ", "sum"),
-        TMAX=("T2M_C", "max"),
-        TMIN=("T2M_C", "min"),
-        RAIN=("RAIN_MM", "sum"),
+        SRAD=("SRAD_MJ", lambda x: x.sum(min_count=24) if len(x) == 24 else np.nan),
+        TMAX=("T2M_C", lambda x: x.max() if len(x) == 24 and np.isfinite(x).all() else np.nan),
+        TMIN=("T2M_C", lambda x: x.min() if len(x) == 24 and np.isfinite(x).all() else np.nan),
+        RAIN=("RAIN_MM", lambda x: x.sum(min_count=24) if len(x) == 24 else np.nan),
         TDEW=("DEW_C", "mean"),
         RH2M=("RH2M", "mean"),
         WIND=("WIND_MS", "mean")
@@ -222,6 +224,10 @@ def _aggregate_era5_land_to_daily(hourly_df, start_date_str, end_date_str, utc_o
 
 
 def _write_dssat_weather_file(weather_data, latitude, longitude, output_file, point_id):
+    from .weather_gridded_common import validate_daily_forcing
+    check = weather_data.copy()
+    check["DATE"] = check["YEAR"].astype(int).astype(str) + check["DOY"].astype(int).astype(str).str.zfill(3)
+    validate_daily_forcing(check)
     weather_data["TAVG"] = (weather_data["TMAX"] + weather_data["TMIN"]) / 2.0
     tav = float(weather_data["TAVG"].mean())
 
@@ -258,8 +264,8 @@ def _write_dssat_weather_file(weather_data, latitude, longitude, output_file, po
         )
         lines.append(line)
 
-    with open(output_file, "w") as f:
-        f.write("\n".join(lines) + "\n")
+    from .weather_gridded_common import atomic_write_weather
+    atomic_write_weather(output_file, "\n".join(lines) + "\n")
 
 
 # ---------------------------------------------------------------------------
@@ -286,6 +292,8 @@ def process_weather_era5_land(
 
     Requires cdsapi installed and configured with ~/.cdsapirc API key.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_era5_land")
     print(f"--- Starting ERA5-Land Download (Years: {start_year}–{end_year}) ---")
 
     start_date_str = f"{start_year}-01-01"
@@ -314,7 +322,13 @@ def process_weather_era5_land(
     def _process_one(job):
         point_id, lat, lon, out_file, raw_csv = job
         try:
-            _download_era5_land_point_csv(lat, lon, start_date_str, end_date_str, raw_csv, cds_user)
+            request_start, request_end = start_date_str, end_date_str
+            if utc_offset_hours is not None and float(utc_offset_hours) != 0:
+                if not -12 <= float(utc_offset_hours) <= 14:
+                    raise ValueError("utc_offset_hours must be between -12 and 14")
+                request_start = str((pd.Timestamp(start_date_str) - pd.Timedelta(days=1)).date())
+                request_end = str((pd.Timestamp(end_date_str) + pd.Timedelta(days=1)).date())
+            _download_era5_land_point_csv(lat, lon, request_start, request_end, raw_csv, cds_user)
             hourly = _read_era5_land_hourly_csv(raw_csv)
             daily, missing_before, missing_after = _aggregate_era5_land_to_daily(
                 hourly, start_date_str, date_str := end_date_str, utc_offset_hours

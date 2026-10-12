@@ -110,6 +110,9 @@ class RunSpec:
                 raise ValueError('Output kind and unit are required')
         if self.options.get('continuous') and any(not m.get('cycle_column') for m in self.mappings):
             raise ValueError('Continuous runs require explicit cycle_column on every mapping')
+        if self.model == 'daycent':
+            from .daycent import validate_options
+            validate_options(self)
 
 
 @dataclass
@@ -128,6 +131,8 @@ def _fingerprint(spec):
     content['template_dir'] = tree_digest(spec.template_dir)
     content['runtime_hashes'] = {str(p): tree_digest(p) for p in spec.runtime_files}
     content['executable_hash'] = digest(spec.command[0])
+    if spec.model == 'daycent' and spec.options.get('list_executable'):
+        content['list_executable_hash'] = digest(spec.options['list_executable'])
     # Hash absolute command-file arguments (e.g. Models.dll and script launchers).
     content['command_file_hashes'] = {p: digest(p) for p in spec.command[1:] if Path(p).is_file()}
     content['implementation'] = {
@@ -237,8 +242,11 @@ def run(spec: RunSpec, cache_dir, *, lock_timeout=60) -> RunResult:
                    'daycent': DayCentAdapter}[spec.model]()
         try:
             adapter.prepare(spec, work)
-            command = adapter.command(spec, work)
-            execute(command, work, spec.timeout, lock_stream=lock_stream)
+            if hasattr(adapter, 'execute'):
+                adapter.execute(spec, work, lock_stream=lock_stream)
+            else:
+                command = adapter.command(spec, work)
+                execute(command, work, spec.timeout, lock_stream=lock_stream)
             records = adapter.collect(spec, work)
             if not records:
                 raise ValueError('Model produced no mapped output records')

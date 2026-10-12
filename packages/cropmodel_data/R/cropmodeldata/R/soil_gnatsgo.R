@@ -76,10 +76,14 @@ gnatsgo_mukey_at_point <- function(lat, lon, buffer_m = 45, max_retries = 3,
 
 # --- DSSAT .SOL writer (gNATSGO-labelled; identical column layout to SSURGO) ---
 format_dssat_soil_gnatsgo <- function(profile_data, output_dir) {
+  soil_validate_usda_profile(profile_data)
   soil_id <- as.character(profile_data$ID[1])
   filename <- file.path(output_dir, paste0(soil_id, ".SOL"))
   if (file.exists(filename)) return()
 
+  destination <- filename
+  filename <- tempfile(".soil-", tmpdir = output_dir)
+  on.exit(unlink(filename), add = TRUE)
   cat("*SOILS: USA gNATSGO Soil Profiles\n", file = filename)
   cat("! Generated from gNATSGO (SoilWeb WCS mukey grid + USDA SDA tabular)\n\n",
       file = filename, append = TRUE)
@@ -116,6 +120,7 @@ format_dssat_soil_gnatsgo <- function(profile_data, output_dir) {
           file = filename, append = TRUE)
     })
   cat("\n", file = filename, append = TRUE)
+  if (!file.rename(filename, destination)) stop("Cannot atomically publish soil file")
 }
 
 
@@ -123,6 +128,7 @@ format_dssat_soil_gnatsgo <- function(profile_data, output_dir) {
 # Signature mirrors process_soils_ssurgo exactly.
 process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_individual, n_cores,
                                   id_col, lat_col, long_col, format_sql_func = NULL) {
+  provider_prepare_output(output_dir_individual, "process_soils_gnatsgo")
 
   message("Starting gNATSGO Processing (Smart Resume Mode)...")
   dir.create(output_dir_individual, recursive = TRUE, showWarnings = FALSE)
@@ -235,7 +241,7 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
     results_df <- do.call(rbind, results_list)
     results_df <- results_df %>% dplyr::mutate(
       ID = ID, longitude = LONv, latitude = LATv, bedrock_depth_cm = bedrock_depth,
-      sand_dec = sand_pct/100, clay_dec = clay_pct/100, om_dec = om_pct/100,
+      sand_dec = sand_pct/100, clay_dec = clay_pct/100, om_dec = om_pct,
       theta_1500t = -0.024*sand_dec + 0.487*clay_dec + 0.006*om_dec + 0.005*(sand_dec*om_dec) - 0.013*(clay_dec*om_dec) + 0.068*(sand_dec*clay_dec) + 0.031,
       SLLL_raw = theta_1500t + (0.14*theta_1500t - 0.02),
       # Floor the wilting point (see soil_ssurgo.R): Saxton & Rawls yields SLLL<=0
@@ -271,7 +277,7 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
     parallel::clusterEvalQ(cl, { library(soilDB); library(sf); library(terra); library(dplyr) })
     parallel::clusterExport(cl, varlist = c("process_point_wrapper", "gnatsgo_mukey_at_point",
                                             ".saxton_rawls_ssks",
-                                            "robust_SDA_query", "calculate_soil_properties",
+                                            "robust_SDA_query", "calculate_soil_properties", "soil_attribute_mean", "soil_validate_usda_profile",
                                             "format_dssat_soil_gnatsgo", "output_dir_individual",
                                             "id_col", "lat_col", "long_col", "format_sql_func"),
                             envir = environment())

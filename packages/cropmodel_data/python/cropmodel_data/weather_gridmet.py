@@ -47,6 +47,9 @@ _GRIDMET_VARS = {
     "TMIN": "tmmn",  # Kelvin
     "TMAX": "tmmx",  # Kelvin
     "RAIN": "pr",    # mm/day
+    "WIND": "vs",  # m/s at 10 m
+    "RHMIN": "rmin",
+    "RHMAX": "rmax",
     "SRAD": "srad",  # W/m²
 }
 
@@ -163,6 +166,21 @@ def _find_nearest_indices(ds: xr.Dataset, lons: np.ndarray,
 
 # ---------------------------------------------------------------------------
 # Point-aligned extraction (mirrors the R helper, including invalid rows).
+def _gridmet_extract_requested(ds, var_key, selected, lat_idxs, lon_idxs):
+    """Read paired point cells only, retaining outside/duplicate point slots."""
+    import xarray as xr
+    coord = "time" if "time" in ds.coords else "day"
+    inside = (lat_idxs >= 0) & (lon_idxs >= 0)
+    result = np.full((len(lat_idxs), len(selected)), np.nan)
+    if inside.any():
+        result[inside] = ds[var_key].isel({
+            coord: selected,
+            "lat": xr.DataArray(lat_idxs[inside], dims="point"),
+            "lon": xr.DataArray(lon_idxs[inside], dims="point"),
+        }).transpose("point", coord).values
+    return result
+
+
 def _gridmet_extract_cells(data, lat_idxs, lon_idxs, n_use):
     if len(lat_idxs) != len(lon_idxs):
         raise ValueError("GRIDMET latitude/longitude index counts differ")
@@ -199,6 +217,8 @@ def process_weather_gridmet(
       • Temperature (K → °C): subtract 273.15
       • Solar radiation (W/m² → MJ/m²/day): multiply by 0.0864
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_gridmet")
     print(f"--- Starting GridMET Serial Download (Years: {start_year}–{end_year}) ---")
 
     # -----------------------------------------------------------------------
@@ -275,6 +295,9 @@ def process_weather_gridmet(
         lat_idxs, lon_idxs = _find_nearest_indices(ref_ds, point_lons, point_lats)
 
     invalid = lat_idxs == -1
+    from .spatial_fallback import record_provider_outcome
+    for pid in shapefile.loc[invalid, id_col].astype(str):
+        record_provider_outcome(output_dir, pid, "outside_coverage", "Point outside GRIDMET grid")
     if invalid.any():
         print(f"WARNING: {invalid.sum()} point(s) fall outside the GridMET coverage area. "
               "They will be skipped.")
@@ -317,37 +340,26 @@ def process_weather_gridmet(
                     abbrev = _GRIDMET_VARS[var_name]
                     # Identify the actual variable name in the dataset
                     var_key = abbrev if abbrev in ds else list(ds.data_vars)[0]
-                    data_3d = ds[var_key].values  # (time, lat, lon)
-
-                    # Days for this year within our date range
-                    yr_dates = pd.date_range(f"{yr}-01-01", f"{yr}-12-31", freq="D")
-                    target_dates = yr_dates[(yr_dates >= start_date) &
-                                            (yr_dates <= end_date)]
-                    n_expected = len(target_dates)
-
-                    n_time = data_3d.shape[0]
-                    n_use = min(n_time, n_expected)
-
-                    # Extract rows for chunk points
-                    pt_vals = _gridmet_extract_cells(
-                        data_3d, chunk_lat_idxs, chunk_lon_idxs, n_use
-                    )
+                    coord = "time" if "time" in ds.coords else "day"
+                    actual_dates = pd.DatetimeIndex(pd.to_datetime(ds[coord].values)).normalize()
+                    target_dates = full_date_seq[full_date_seq.year == int(yr)]
+                    if actual_dates.has_duplicates or not target_dates.isin(actual_dates).all():
+                        raise ValueError(f"Incomplete GridMET {var_name} calendar for {yr}")
+                    selected = actual_dates.get_indexer(target_dates)
+                    # Paired indices avoid an outer product and load only requested
+                    # dates/cells. Never pass -1 (outside coverage) to xarray.
+                    pt_vals = _gridmet_extract_requested(ds, var_key, selected, chunk_lat_idxs, chunk_lon_idxs)
 
                     year_arrays.append(pt_vals)
-                    del data_3d
                 gc.collect()
 
             chunk_data[var_name] = np.concatenate(year_arrays, axis=1)
             del year_arrays
             gc.collect()
 
-        # Sync column count across variables
-        col_counts = [v.shape[1] for v in chunk_data.values()]
-        min_cols = min(col_counts)
-        chunk_dates = full_date_seq[:min_cols]
-        for vn in chunk_data:
-            if chunk_data[vn].shape[1] > min_cols:
-                chunk_data[vn] = chunk_data[vn][:, :min_cols]
+        if any(v.shape[1] != len(full_date_seq) for v in chunk_data.values()):
+            raise ValueError("Incomplete GridMET variable/year downloads")
+        chunk_dates = full_date_seq
 
         # Write WTH files (serial)
         print("  -> Writing .WTH files...")
@@ -370,39 +382,18 @@ def process_weather_gridmet(
                 if np.isnan(tmin_arr).any():
                     continue
 
-                tdew_arr = tmin_arr - 2.5
-                rh2m_arr = np.clip(100.0 - (tmax_arr - tmin_arr) * 2.0, 20.0, 100.0)
-                wind_arr = np.full_like(tmin_arr, -99.0)
-
-                tav = float(((tmax_arr + tmin_arr) / 2.0).mean())
-                amp = _calc_amp(tmax_arr, tmin_arr, chunk_dates)
-
-                header = (
-                    f"$WEATHER DATA: GridMET Data (Point ID: {pid})\n"
-                    f"@ INSI      LAT      LONG  ELEV   TAV   AMP REFHT WNDHT\n"
-                    f" GMET  {lat:8.4f} {lon:9.4f}   -99 {tav:5.1f} {amp:5.1f}   -99   -99\n"
-                    f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
-                )
-
-                lines = []
-                for di, dt in enumerate(chunk_dates):
-                    date_str = f"{dt.year}{dt.day_of_year:03d}"
-                    line = (
-                        f"{date_str:>7s}"
-                        f"{format_wth_value(srad_arr[di], 1)}"
-                        f"{format_wth_value(tmax_arr[di], 1)}"
-                        f"{format_wth_value(tmin_arr[di], 1)}"
-                        f"{format_wth_value(rain_arr[di], 1)}"
-                        f"{format_wth_value(tdew_arr[di], 1)}"
-                        f"{format_wth_value(rh2m_arr[di], 1)}"
-                        f"{format_wth_value(wind_arr[di], 1)}"
-                    )
-                    line = line.replace(" -99.0", "   -99")
-                    lines.append(line)
-
-                with open(out_f, "w") as fh:
-                    fh.write(header + "\n")
-                    fh.write("\n".join(lines) + "\n")
+                from .weather_gridded_common import write_wth
+                rhmin = chunk_data["RHMIN"][ci]; rhmax = chunk_data["RHMAX"][ci]
+                if not (np.isfinite(rhmin).all() and np.isfinite(rhmax).all() and ((rhmin >= 0) & (rhmax <= 100) & (rhmin <= rhmax)).all()):
+                    raise ValueError("Invalid GridMET humidity")
+                # FAO-56 pairing of daily temperature and RH extrema gives vapour pressure.
+                ea = (6.1094*np.exp(17.625*tmin_arr/(243.04+tmin_arr))*rhmax/100 + 6.1094*np.exp(17.625*tmax_arr/(243.04+tmax_arr))*rhmin/100)/2
+                ln = np.log(ea/6.1094)
+                tdew_arr = 243.04*ln/(17.625-ln)
+                frame = pd.DataFrame({"DATE": chunk_dates.strftime("%Y%j"), "YEAR": chunk_dates.year, "MM": chunk_dates.month,
+                    "TMAX": tmax_arr, "TMIN": tmin_arr, "RAIN": rain_arr, "SRAD": srad_arr,
+                    "TDEW": tdew_arr, "RH2M": (rhmin+rhmax)/2, "WIND": chunk_data["WIND"][ci]})
+                write_wth(frame, pid, lat, lon, output_dir, "GridMET (RH: extrema mean; TDEW: derived)", "GMET", wndht=10.0)
 
             except Exception as exc:
                 msg = f"Error on point {pid}: {exc}"

@@ -21,6 +21,8 @@ def process_weather_chelsa_w5e5(
     Expected files contain tasmax, tasmin, pr, and rsds (one variable per file is
     fine). The dataset ends in 2016; requested later years are clipped.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_chelsa_w5e5")
     end_year = min(int(end_year), 2016)
     print(f"--- Starting CHELSA-W5E5 Processing (Years: {start_year}-{end_year}) ---")
     written = process_local_netcdf_weather(

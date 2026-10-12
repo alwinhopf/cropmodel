@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import time
 import tempfile
@@ -15,7 +16,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-from .weather_gridded_common import write_wth
+from .weather_gridded_common import write_wth, validate_daily_forcing
 from .weather_solar import estimate_srad_bristow_campbell
 from .weather_validation import is_wth_valid
 
@@ -115,9 +116,13 @@ def _publish_acis_wth(df, pid, lat, lon, output_dir, source_label, sdate, edate,
     required = ["TMAX", "TMIN", "RAIN"]
     if srad_method != "none":
         required.append("SRAD")
+    try:
+        validate_daily_forcing(df, sdate, edate, allow_missing_srad=srad_method == "none")
+    except (ValueError, KeyError):
+        return False
     # Never replace an existing usable file with a partial or invalid download.
     with tempfile.TemporaryDirectory(prefix=".prism-", dir=output_dir) as stage:
-        path = write_wth(df, pid, lat, lon, stage, source_label, "PRSM", refht=2.0, wndht=-99.0)
+        path = write_wth(df, pid, lat, lon, stage, source_label, "PRSM", refht=2.0, wndht=-99.0, allow_missing_srad=srad_method == "none")
         if not is_wth_valid(path, start_date=sdate, end_date=edate, required_columns=required):
             return False
         os.replace(path, os.path.join(output_dir, f"{pid}.WTH"))
@@ -255,6 +260,7 @@ def process_weather_prism(
     prism_cache_dir: Optional[str] = None,
     srad_method: str = "bristow_campbell",
     backend: str = "acis",
+    point_chunk_size: int = 32,
 ) -> None:
     """Download PRISM daily data and write DSSAT .WTH files.
 
@@ -265,6 +271,8 @@ def process_weather_prism(
     - 'nacse': Legacy automated download of whole-CONUS 4 km daily rasters from
       Oregon State University (NACSE) and local spatial sampling.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_prism")
     backend_norm = str(backend or "acis").strip().lower()
     if backend_norm not in ("acis", "point", "nacse", "grid"):
         raise ValueError(
@@ -272,11 +280,17 @@ def process_weather_prism(
         )
     if backend_norm in ("nacse", "grid") and not prism_cache_dir:
         raise ValueError("prism_cache_dir is required for the NACSE grid backend")
-    if srad_method not in ("bristow_campbell", "none"):
+    if srad_method not in ("bristow_campbell", "none", "prism"):
         raise ValueError(
-            f"Unknown srad_method: {srad_method!r}. Expected 'bristow_campbell' or 'none'."
+            f"Unknown srad_method: {srad_method!r}. Expected 'bristow_campbell', 'prism' or 'none'."
         )
 
+    if srad_method == "prism" and not prism_cache_dir:
+        raise ValueError("prism_cache_dir is required for native soltotal grids")
+    if int(point_chunk_size) <= 0:
+        raise ValueError("point_chunk_size must be positive")
+    if int(start_year) < 1981:
+        raise ValueError("PRISM daily data starts in 1981")
     os.makedirs(output_dir, exist_ok=True)
     if prism_cache_dir:
         os.makedirs(prism_cache_dir, exist_ok=True)
@@ -293,13 +307,15 @@ def process_weather_prism(
     source_label = (
         "PRISM 4km (SRAD estimated: Bristow-Campbell 1984)"
         if srad_method == "bristow_campbell"
-        else "PRISM 4km"
+        else "PRISM 4km (SRAD: native soltotal)" if srad_method == "prism" else "PRISM 4km (SRAD unavailable)"
     )
 
     if backend_norm in ("acis", "point"):
         print(f"--- Starting PRISM ACIS Point Processing (Years: {start_year}-{end_year}) ---")
         if srad_method == "bristow_campbell":
             print("  PRISM: Estimating solar radiation using Bristow-Campbell (1984)")
+        elif srad_method == "prism":
+            print("  PRISM: Fetching native soltotal solar grids (MJ/m2/day)")
         else:
             print("  PRISM: Solar radiation estimation disabled (srad_method='none')")
 
@@ -318,8 +334,18 @@ def process_weather_prism(
             raw = _fetch_acis_point(lat, lon, sdate, edate, cfile)
             if not _complete_acis_records(raw, sdate, edate):
                 return pid, lat, lon, pd.DataFrame()
-            return pid, lat, lon, _parse_acis_records(raw, lat, srad_method)
+            df = _parse_acis_records(raw, lat, srad_method)
+            if srad_method == "prism":
+                vals = []
+                for day in pd.date_range(sdate, edate):
+                    path = _download_grid("soltotal", day, prism_cache_dir)
+                    vals.append(_sample_raster(path, [lat], [lon])[0] if path else np.nan)
+                df["SRAD"] = vals  # PRISM solar is already MJ/m2/day.
+            return pid, lat, lon, df
 
+        if srad_method == "prism":
+            # Raster cache is shared: keep grid downloads sequential and bounded.
+            n_cores = 1
         written = 0
         workers = min(max(1, int(n_cores)), 4)
         if workers > 1 and len(ids) > 1:
@@ -356,46 +382,58 @@ def process_weather_prism(
     # Legacy NACSE CONUS grid download / raster extraction backend
     latest_safe = pd.Timestamp(date.today() - timedelta(days=2))
     dates = pd.date_range(f"{start_year}-01-01", min(pd.Timestamp(f"{end_year}-12-31"), latest_safe), freq="D")
-    frames = {pid: [] for pid in ids}
-
-    print(f"--- Starting PRISM Processing (Years: {start_year}-{end_year}) ---")
-    if srad_method == "bristow_campbell":
-        print("  PRISM: Estimating solar radiation using Bristow-Campbell (1984)")
-    else:
-        print("  PRISM: Solar radiation estimation disabled (srad_method='none')")
-
-    for day in dates:
-        day_vals = {}
-        for var, dssat_name in _VARS.items():
-            path = _download_grid(var, day, prism_cache_dir)
-            if path:
-                day_vals[dssat_name] = _sample_raster(path, lats, lons)
-        for i, pid in enumerate(ids):
-            frames[pid].append({
-                "DATE": f"{day.year}{day.dayofyear:03d}",
-                "YEAR": day.year, "MM": day.month,
-                "SRAD": -99.0,
-                "TMAX": day_vals.get("TMAX", np.full(len(ids), np.nan))[i],
-                "TMIN": day_vals.get("TMIN", np.full(len(ids), np.nan))[i],
-                "RAIN": day_vals.get("RAIN", np.full(len(ids), np.nan))[i],
-                "TDEW": day_vals.get("TDEW", np.full(len(ids), -99.0))[i],
-                "RH2M": -99.0,
-                "WIND": -99.0,
-            })
-
     written = 0
-    for pid, lat, lon in zip(ids, lats, lons):
-        df = pd.DataFrame(frames[pid])
-        df = df[df["TMAX"].notna() & df["TMIN"].notna()].copy()
-        if df.empty:
-            with open(log_file, "a", encoding="utf-8") as lf:
-                lf.write(f"PRISM point {pid}: no valid TMAX/TMIN data extracted\n")
-            continue
-        if srad_method == "bristow_campbell":
-            df["SRAD"] = estimate_srad_bristow_campbell(df["DATE"], df["TMAX"], df["TMIN"], lat)
-        else:
-            df["SRAD"] = -99.0
-        df = df.fillna(-99)
-        write_wth(df, pid, lat, lon, output_dir, source_label, "PRSM", refht=2.0, wndht=-99.0)
-        written += 1
-    print(f"\nPRISM processing complete: {written}/{len(ids)} point(s) written.\n")
+    variables = dict(_VARS)
+    if srad_method == "prism":
+        variables["soltotal"] = "SRAD"
+    for offset in range(0, len(ids), int(point_chunk_size)):
+        chunk_ids = ids[offset:offset + int(point_chunk_size)]
+        chunk_lats = lats[offset:offset + int(point_chunk_size)]
+        chunk_lons = lons[offset:offset + int(point_chunk_size)]
+        identity = {"schema": 1, "dates": [str(dates[0].date()), str(dates[-1].date())],
+                    "lats": chunk_lats.tolist(), "lons": chunk_lons.tolist(), "variables": variables}
+        key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+        extraction_dir = os.path.join(prism_cache_dir, "point-extractions", "python")
+        os.makedirs(extraction_dir, exist_ok=True)
+        extracted = os.path.join(extraction_dir, key + ".npz")
+        required = ["TMAX", "TMIN", "RAIN"] + (["SRAD"] if srad_method == "prism" else [])
+        arrays = None
+        if os.path.exists(extracted):
+            try:
+                with np.load(extracted, allow_pickle=False) as cached:
+                    if str(cached["request"].item()) == json.dumps(identity, sort_keys=True):
+                        arrays = {v: cached[v].copy() for v in variables.values()}
+                if arrays is not None and (any(a.shape != (len(dates), len(chunk_ids)) for a in arrays.values())
+                                           or any(not np.isfinite(arrays[v]).all() for v in required)):
+                    arrays = None
+            except (OSError, ValueError, KeyError):
+                arrays = None
+        if arrays is None:
+            arrays = {v: np.full((len(dates), len(chunk_ids)), np.nan) for v in variables.values()}
+            for di, day in enumerate(dates):
+                for var, target in variables.items():
+                    path = _download_grid(var, day, prism_cache_dir)
+                    if path:
+                        arrays[target][di, :] = _sample_raster(path, chunk_lats, chunk_lons)
+            if all(np.isfinite(arrays[v]).all() for v in required):
+                handle, stage = tempfile.mkstemp(prefix=".extract-", suffix=".npz", dir=extraction_dir)
+                os.close(handle)
+                try:
+                    np.savez_compressed(stage, request=json.dumps(identity, sort_keys=True), **arrays)
+                    os.replace(stage, extracted)
+                finally:
+                    if os.path.exists(stage): os.unlink(stage)
+        for i, (pid, lat, lon) in enumerate(zip(chunk_ids, chunk_lats, chunk_lons)):
+            df = pd.DataFrame({v: values[:, i] for v, values in arrays.items()})
+            df["DATE"] = dates.strftime("%Y%j"); df["YEAR"] = dates.year; df["MM"] = dates.month
+            df["RH2M"] = -99.0; df["WIND"] = -99.0
+            if srad_method == "bristow_campbell":
+                df["SRAD"] = estimate_srad_bristow_campbell(df["DATE"], df["TMAX"], df["TMIN"], lat)
+            elif srad_method == "none":
+                df["SRAD"] = -99.0
+            if _publish_acis_wth(df, pid, lat, lon, output_dir, source_label, str(dates[0].date()), str(dates[-1].date()), srad_method):
+                written += 1
+            else:
+                with open(log_file, "a", encoding="utf-8") as lf:
+                    lf.write(f"PRISM point {pid}: incomplete or invalid raster forcing; not published\n")
+    print(f"PRISM processing complete: {written}/{len(ids)} point(s) written.")

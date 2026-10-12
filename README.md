@@ -5,6 +5,11 @@ Python imports and R package names are unchanged; shared implementations live to
 CI checks out this repository once and installs its local packages. It needs no
 cross-repository token, former cropmodel repository or DSSAT-named code repository.
 
+DayCent revision 491 now has native input generation, management and initialization
+chains, geographic studies, binary report extraction and shared calibration in
+Python and R. See [DAYCENT_GUIDE.md](DAYCENT_GUIDE.md) for setup, scientific choices
+and platform-validation limits. Licensed DayCent installations remain external.
+
 ```
 packages/
   cropmodel_data/          # Python cropmodel_data; R cropmodeldata
@@ -99,3 +104,9 @@ APSIM subprocess tests resolve the actual Rscript interpreter, including `.exe`.
 The R CI jobs also run the platform-setting regressions after R setup. See the
 [October 7 CI audit](VALIDATION.md#ci-behavior-audit--7-october-2026) for checked
 behavior, clean-environment results and hosted validation limits.
+
+The [October 12 CI review](VALIDATION.md#ci-failure-review--12-october-2026)
+records the stale scheduled branch and the Windows Rscript regression fix.
+R dependency inputs are evaluated as R expressions, so logical values must use
+quoted uppercase `'TRUE'`. Multiline R regression code runs from a temporary
+script file to avoid Windows command-line parsing failures.

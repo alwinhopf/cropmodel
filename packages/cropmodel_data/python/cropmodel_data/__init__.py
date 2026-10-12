@@ -15,6 +15,15 @@ __version__ = "0.1.0"
 
 # public name -> submodule that defines it
 _EXPORTS = {
+    "acquire_input_lock": "input_lock",
+    "release_input_lock": "input_lock",
+    "repair_fallback_weather": "spatial_fallback",
+    "record_provider_outcome": "spatial_fallback",
+    "spatial_fallback_provider": "spatial_fallback",
+    "nearest_land_candidates": "spatial_fallback",
+    "nearest_input_candidates": "spatial_fallback",
+    "provider_outcomes": "spatial_fallback",
+    "fallback_policy_key": "spatial_fallback",
     "process_weather_daymet": "weather_daymet",
     "process_weather_gridmet": "weather_gridmet",
     "process_weather_nasapower": "weather_nasapower",
@@ -114,4 +123,10 @@ from .conversion import read_dssat_weather, read_dssat_soil, weather_to_met
 from .providers import nasa_power, soilgrids, read_soil_csv, validate_weather, validate_soil
 from .writers import write_met, write_wth, apsim_physical, dssat_soil_layers
 from .apsim import stage_apsim_inputs
+from .daycent import (validate_daycent_weather, write_daycent_weather, read_daycent_weather,
+    validate_daycent_soil, write_daycent_soil, read_daycent_soil,
+    daycent_soil_from_profile, refine_daycent_soil, update_daycent_site, stage_daycent_inputs)
+__all__ += ['validate_daycent_weather', 'write_daycent_weather', 'read_daycent_weather',
+    'validate_daycent_soil', 'write_daycent_soil', 'read_daycent_soil',
+    'daycent_soil_from_profile', 'refine_daycent_soil', 'update_daycent_site', 'stage_daycent_inputs']
 __all__ += ["read_dssat_weather", "read_dssat_soil", "weather_to_met", "nasa_power", "soilgrids", "read_soil_csv", "validate_weather", "validate_soil", "write_met", "write_wth", "apsim_physical", "dssat_soil_layers", "stage_apsim_inputs"]

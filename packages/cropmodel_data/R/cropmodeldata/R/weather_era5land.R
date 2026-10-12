@@ -206,6 +206,7 @@
     hourly_df$DATETIME_LOCAL <- hourly_df$DATETIME_UTC
   }
 
+  if (anyDuplicated(hourly_df$DATETIME_UTC)) stop("Duplicate ERA5-Land hourly timestamps")
   hourly_df$DATE_obj <- as.Date(hourly_df$DATETIME_LOCAL)
   hourly_df$T2M_C <- hourly_df$T2M_K - 273.15
   hourly_df$DEW_C <- hourly_df$DEW_K - 273.15
@@ -218,10 +219,10 @@
   daily <- hourly_df %>%
     dplyr::group_by(DATE_obj) %>%
     dplyr::summarise(
-      SRAD = sum(SRAD_MJ, na.rm = TRUE),
-      TMAX = max(T2M_C, na.rm = TRUE),
-      TMIN = min(T2M_C, na.rm = TRUE),
-      RAIN = sum(RAIN_MM, na.rm = TRUE),
+      SRAD = if (length(SRAD_MJ) == 24 && all(is.finite(SRAD_MJ))) sum(SRAD_MJ) else NA_real_,
+      TMAX = if (length(T2M_C) == 24 && all(is.finite(T2M_C))) max(T2M_C) else NA_real_,
+      TMIN = if (length(T2M_C) == 24 && all(is.finite(T2M_C))) min(T2M_C) else NA_real_,
+      RAIN = if (length(RAIN_MM) == 24 && all(is.finite(RAIN_MM))) sum(RAIN_MM) else NA_real_,
       TDEW = mean(DEW_C, na.rm = TRUE),
       RH2M = mean(RH2M, na.rm = TRUE),
       WIND = mean(WIND_MS, na.rm = TRUE),
@@ -267,6 +268,9 @@
                                       longitude,
                                       output_file,
                                       point_id) {
+  check <- weather_data
+  check$DATE <- sprintf("%d%03d", check$YEAR, check$DOY)
+  weather_validate_daily_forcing(check)
   weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
   tav <- mean(weather_data$TAVG, na.rm = TRUE)
 
@@ -298,7 +302,7 @@
     sprintf("%7s%s%s%s%s%s%s%s", DATE, .format_wth_value(SRAD), .format_wth_value(TMAX), .format_wth_value(TMIN), .format_wth_value(RAIN), .format_wth_value(TDEW), .format_wth_value(RH2M), .format_wth_value(.weather_wind_run(WIND)))
   )
 
-  writeLines(c(lines, body), con = output_file)
+  weather_atomic_write(c(lines, body), output_file)
   invisible(output_file)
 }
 
@@ -333,11 +337,13 @@ process_weather_era5_land <- function(shapefile,
                                       cache_dir = file.path(output_dir, "_era5_cache"),
                                       keep_raw_downloads = FALSE,
                                       availability_lag_days = 5) {
+  provider_prepare_output(output_dir, "process_weather_era5_land")
   .cropmodeldata_ensure_cds_credentials(user = cds_user, require_ecmwfr = TRUE)
   
   message(sprintf("--- Starting ERA5-Land Download (Years: %d-%d) ---", start_year, end_year))
 
   start_date_str <- paste0(start_year, "-01-01")
+  if (!is.null(utc_offset_hours) && (!is.finite(utc_offset_hours) || utc_offset_hours < -12 || utc_offset_hours > 14)) stop("utc_offset_hours must be between -12 and 14")
   end_date <- .cap_end_date_era5_land(end_year, lag_days = availability_lag_days)
   end_date_str <- as.character(end_date)
 
@@ -362,8 +368,8 @@ process_weather_era5_land <- function(shapefile,
       .download_era5_land_point_csv(
         latitude = latitude,
         longitude = longitude,
-        start_date = start_date_str,
-        end_date = end_date_str,
+        start_date = if (!is.null(utc_offset_hours) && utc_offset_hours != 0) as.character(as.Date(start_date_str)-1) else start_date_str,
+        end_date = if (!is.null(utc_offset_hours) && utc_offset_hours != 0) as.character(as.Date(end_date_str)+1) else end_date_str,
         target_file = raw_csv,
         cds_user = cds_user,
         verbose = FALSE

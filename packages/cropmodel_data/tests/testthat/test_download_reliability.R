@@ -16,7 +16,7 @@ test_that('connection retries stop with a distinguishable failure', {
   calls <- 0L; delays <- numeric()
   op <- function() { calls <<- calls+1L; stop('Could not resolve hostname [example.org]') }
   expect_error(cropmodeldata:::.provider_retry(op,sleep=function(x) delays <<- c(delays,x)), class='dssat_connectivity_error')
-  expect_equal(calls,3L); expect_equal(delays,c(5,10))
+  expect_equal(calls,5L); expect_equal(delays,c(5,10,20,40))
   calls <- 0L
   expect_error(cropmodeldata:::.provider_retry(function(){calls <<- calls+1L;stop('invalid response schema')}), 'invalid response schema')
   expect_equal(calls,1L)

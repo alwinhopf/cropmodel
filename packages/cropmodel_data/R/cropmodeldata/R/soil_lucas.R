@@ -30,7 +30,7 @@ LUCAS_ROOTING_MAX_CM <- 150
 )
 
 .lucas_saxton_rawls <- function(sand_pct, clay_pct, om_pct, bd = 1.4) {
-  S <- sand_pct / 100; C <- clay_pct / 100; OM <- om_pct / 100
+  S <- sand_pct / 100; C <- clay_pct / 100; OM <- om_pct # Organic matter is percent in Saxton-Rawls.
   t1500 <- -0.024*S + 0.487*C + 0.006*OM + 0.005*(S*OM) - 0.013*(C*OM) + 0.068*(S*C) + 0.031
   # Floor wilting point at 0.02 (see soil_ssurgo.R): Saxton-Rawls can yield
   # SLLL <= 0 on very sandy soils, which SIGFPEs DSSAT's water balance.
@@ -127,6 +127,7 @@ process_soils_lucas <- function(grid_points, output_dir_csv, output_dir_individu
   lucas <- .lucas_load(lucas_csv, col_map)
   message(sprintf("LUCAS: loaded %d topsoil samples from %s", nrow(lucas), basename(lucas_csv)))
 
+  provider_prepare_output(output_dir_individual, "process_soils_lucas")
   pts <- sf::st_transform(grid_points, 4326)
   grid_df <- sf::st_drop_geometry(pts)
   xy <- sf::st_coordinates(pts)

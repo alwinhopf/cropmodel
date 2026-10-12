@@ -396,12 +396,14 @@ def _init_gee(project: str | None = None) -> None:
 
 
 def _extract_point_gee(pid: str, lat: float, lon: float, year: int, product: str, stream: str) -> pd.Series:
+    if stream != "final":
+        raise ValueError("Earth Engine CHIRPS v3 supports only final stream")
     import ee
     collection_id = f"UCSB-CHC/CHIRPS/V3/DAILY_{product.upper()}"
     col = ee.ImageCollection(collection_id).select('precipitation')
     point = ee.Geometry.Point([float(lon), float(lat)])
     start_date = f"{year}-01-01"
-    end_date = f"{year}-12-31"
+    end_date = f"{year+1}-01-01"
 
     info = col.filterDate(start_date, end_date).getRegion(point, scale=5500).getInfo()
     if not info or len(info) <= 1:
@@ -440,6 +442,7 @@ def _extract_chirps_v3_rain_gee(
                     df_cache = pd.read_csv(cache_path)
                     df_cache['DATE'] = df_cache['DATE'].astype(str)
                     s_yr = pd.Series(df_cache['RAIN'].values, index=df_cache['DATE'].values, dtype=float)
+                    _validate_gee_year(s_yr, yr)
                     all_series.append(s_yr)
                     continue
                 except Exception as e:
@@ -447,10 +450,13 @@ def _extract_chirps_v3_rain_gee(
 
             try:
                 s_yr = _extract_point_gee(pid, lat, lon, yr, product, stream)
+                _validate_gee_year(s_yr, yr)
                 all_series.append(s_yr)
                 if not s_yr.empty:
                     df_cache = pd.DataFrame({'DATE': s_yr.index, 'RAIN': s_yr.values})
-                    df_cache.to_csv(cache_path, index=False)
+                    stage = cache_path + ".part"
+                    df_cache.to_csv(stage, index=False)
+                    os.replace(stage, cache_path)
             except Exception as e:
                 print(f"  Error: Failed to fetch GEE data for point {pid} year {yr}: {e}")
 
@@ -626,6 +632,8 @@ def _process_single_nasapower_chirps_v3(args: dict) -> None:
             if n_chirps else "NASA-POWER (CHIRPS-v3 unavailable here)"
         )
 
+        from .weather_gridded_common import validate_daily_forcing
+        validate_daily_forcing(df, pd.to_datetime(start_date), pd.to_datetime(end_date))
         tav = _calc_tav(df)
         amp = _calc_amp(df)
         header = (
@@ -644,9 +652,8 @@ def _process_single_nasapower_chirps_v3(args: dict) -> None:
                 f"{format_wth_value(wind_run(row['WIND']), 1)}"
             )
             lines.append(line.replace(" -99.0", "   -99"))
-        with open(out_path, "w") as fh:
-            fh.write(header + "\n")
-            fh.write("\n".join(lines) + "\n")
+        from .weather_gridded_common import atomic_write_weather
+        atomic_write_weather(out_path, header + "\n" + "\n".join(lines) + "\n")
     except Exception as exc:  # noqa: BLE001
         msg = (f"\n--- ERROR ---\nFailed: Point ID {pid} | "
                f"Lat {lat:.3f}, Lon {lon:.3f}\nError: {exc}\n")
@@ -679,6 +686,8 @@ def process_weather_nasapower_chirps_v3(
     where daily values are available; dates outside CHIRPS v3 coverage fall back
     to NASA POWER rainfall.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_nasapower_chirps_v3")
     product, stream, fetch_mode, resolution = _normalize_chirps_v3_options(
         chirps_product, chirps_stream, chirps_fetch_mode, chirps_resolution
     )
@@ -732,3 +741,10 @@ def process_weather_nasapower_chirps_v3(
                 print(f"ERROR (point {pid}): {exc}")
 
     print(f"\nNASA-POWER + CHIRPS-v3 processing complete. Check '{output_dir}'.\n")
+
+
+def _validate_gee_year(series, year):
+    end = min(pd.Timestamp(year, 12, 31), pd.Timestamp(date.today() - timedelta(days=2)))
+    expected = pd.date_range(pd.Timestamp(year, 1, 1), end).strftime("%Y%j").tolist()
+    if list(series.index.astype(str)) != expected or not np.isfinite(series.values).all() or (series.values < 0).any():
+        raise ValueError("Incomplete or invalid CHIRPS v3 Earth Engine year")

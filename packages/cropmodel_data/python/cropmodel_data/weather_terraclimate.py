@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from .weather_gridded_common import (
-    extract_netcdf_series, find_nc_file, write_wth,
+    extract_netcdf_series, find_nc_files, write_wth,
 )
 
 # DSSAT var -> (filename tokens, NetCDF var aliases, unit-conversion kind)
@@ -78,6 +78,8 @@ def process_weather_terraclimate(
     daily records (constant Tmax/Tmin/SRAD/wind, monthly precip spread evenly).
     Use for screening/climatology only — it carries no day-to-day variability.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_terraclimate")
     import os
     if not terraclimate_nc_dir or not os.path.isdir(terraclimate_nc_dir):
         raise FileNotFoundError(
@@ -90,9 +92,9 @@ def process_weather_terraclimate(
 
     per_var = {}
     for dssat_var, (tokens, aliases, kind) in _VARS.items():
-        path = find_nc_file(terraclimate_nc_dir, tokens)
+        path = find_nc_files(terraclimate_nc_dir, tokens)
         if not path:
-            if dssat_var in ("TMAX", "TMIN", "RAIN"):
+            if dssat_var in ("TMAX", "TMIN", "RAIN", "SRAD"):
                 raise FileNotFoundError(
                     f"TerraClimate required variable {dssat_var} not found in {terraclimate_nc_dir}")
             continue
@@ -106,6 +108,8 @@ def process_weather_terraclimate(
             frame = _expand_month_to_daily(monthly_by_var)
             if frame.empty:
                 raise ValueError("No overlapping monthly TMAX/TMIN extracted for this point.")
+            from .weather_gridded_common import validate_daily_forcing
+            validate_daily_forcing(frame, f"{start_year}-01-01", f"{end_year}-12-31")
             write_wth(frame, pid, lat, lon, output_dir, "TerraClimate monthly->daily", "TCLM")
             written += 1
         except Exception as exc:  # noqa: BLE001

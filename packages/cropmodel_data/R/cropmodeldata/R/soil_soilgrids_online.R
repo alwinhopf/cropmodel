@@ -26,7 +26,7 @@ calculate_soil_physics <- function(sand_pct, clay_pct, om_pct) {
   # Convert to decimal fractions
   S <- sand_pct / 100
   C <- clay_pct / 100
-  OM <- om_pct / 100
+  OM <- om_pct # Organic matter is percent in Saxton-Rawls.
   
   # 1. Permanent Wilting Point (LL) / Theta_1500t
   theta_1500t <- -0.024 * S + 0.487 * C + 0.006 * OM + 
@@ -72,9 +72,21 @@ format_dssat_sol_file <- function(site_data, output_dir,
   # 2. Strict Check for Critical Missing Values (Sand, Clay, BD, OrgC)
   # DSSAT cannot run if these are NA. We abort this specific file if found.
   critical_vars <- c("sand", "clay", "bdod", "soc_pct")
-  if (any(is.na(site_data[, critical_vars]))) {
-    stop("Critical soil physical data (Sand, Clay, Bulk Density, or OC) contains NAs.")
+  if (any(!is.finite(as.matrix(site_data[, critical_vars])))) {
+    missing <- unlist(lapply(critical_vars, function(col) { depths <- site_data$depth_bottom[!is.finite(site_data[[col]])]; if (length(depths)) paste0(col, " at ", depths, " cm") else character() }))
+    stop("Critical soil physical data contains missing attributes: ", paste(missing, collapse = ", "))
   }
+
+  optional_field <- function(value) {
+    if (!length(value) || !is.finite(value) || value == -99) "  -99" else sprintf("%5.1f", value)
+  }
+  if (any(site_data$bdod <= 0) || any(as.matrix(site_data[, c("sand", "clay", "soc_pct")]) < 0) ||
+      any(as.matrix(site_data[, c("sand", "clay", "soc_pct")]) > 100))
+    stop("Invalid required soil physical attributes; source no-data must remain missing")
+  hydraulic <- as.matrix(site_data[, c("SLLL", "SDUL", "SSAT")])
+  if (any(!is.finite(hydraulic)) || any(hydraulic[, 1] < 0 | hydraulic[, 1] >= hydraulic[, 2] |
+      hydraulic[, 2] >= hydraulic[, 3] | hydraulic[, 3] > 1))
+    stop("Invalid or missing soil hydraulic limits; regenerate from usable source data")
 
   soil_id <- as.character(site_data$ID[1])
   if(!dir.exists(output_dir)) dir.create(output_dir, recursive = TRUE)
@@ -128,7 +140,7 @@ format_dssat_sol_file <- function(site_data, output_dir,
       stop(sprintf("Derived Soil Physics (LL, DUL, SAT) failed for layer %d", i))
     }
     
-    cat(sprintf("%6d   -99 %5.3f %5.3f %5.3f %5.2f %5.1f %5.2f %5.2f %5.1f %5.1f %5.1f   -99   -99   -99   -99   -99\n",
+    cat(sprintf("%6d   -99 %5.3f %5.3f %5.3f %5.2f %5.1f %5.2f %5.2f %5.1f %s %s   -99   -99   -99   -99   -99\n",
                 as.integer(layer$depth_bottom),
                 layer$SLLL,
                 layer$SDUL,
@@ -138,8 +150,8 @@ format_dssat_sol_file <- function(site_data, output_dir,
                 layer$bdod,
                 layer$soc_pct,
                 layer$clay,
-                layer$silt,
-                layer$cfvo
+                optional_field(layer$silt),
+                optional_field(layer$cfvo)
     ), file = filename, append = TRUE)
   }
   cat("\n", file = filename, append = TRUE)
@@ -242,66 +254,77 @@ fetch_soilgrids_rest <- function(lat, lon) {
 # ==============================================================================
 #  4. INTERNAL: VRT WORKER
 # ==============================================================================
-fetch_soilgrids_vrt <- function(gridfile, id_col) {
-  # VRT Setup
+.soilgrids_read_vrt_layer <- function(path, points) {
+  keys <- c("GDAL_HTTP_TIMEOUT", "GDAL_HTTP_CONNECTTIMEOUT", "GDAL_HTTP_MAX_RETRY", "VSI_CACHE", "CPL_VSIL_CURL_NON_CACHED")
+  old <- Sys.getenv(keys, unset = NA_character_); names(old) <- keys
+  on.exit(for (key in keys) {
+    if (is.na(old[[key]])) Sys.unsetenv(key) else do.call(Sys.setenv, setNames(list(old[[key]]), key))
+  }, add = TRUE)
+  Sys.setenv(GDAL_HTTP_TIMEOUT = "60", GDAL_HTTP_CONNECTTIMEOUT = "15", GDAL_HTTP_MAX_RETRY = "0",
+             VSI_CACHE = "FALSE", CPL_VSIL_CURL_NON_CACHED = path)
+  read_warnings <- character()
+  vals <- withCallingHandlers({
+    r <- terra::rast(path)
+    projected <- terra::project(points, terra::crs(r))
+    as.numeric(terra::extract(r, projected, ID = FALSE)[, 1])
+  }, warning = function(w) {
+    read_warnings <<- c(read_warnings, conditionMessage(w))
+    invokeRestart("muffleWarning")
+  })
+  failures <- read_warnings[grepl("HTTP|SSL|curl|failed|I/O|IReadBlock|TIFFRead|range downloading|connection|timed? out", read_warnings, ignore.case = TRUE)]
+  if (length(failures)) stop("GDAL read warning: ", paste(failures, collapse = "; "))
+  vals
+}
+
+fetch_soilgrids_vrt <- function(gridfile, id_col, attempts = 3L, retry_delay = 2) {
+  if (attempts < 1 || retry_delay < 0) stop("attempts must be positive and retry_delay nonnegative")
   depths <- c("0-5cm", "5-15cm", "15-30cm", "30-60cm", "60-100cm", "100-200cm")
   depth_centers <- c(2.5, 10, 22.5, 45, 80, 150)
   depth_bottoms <- c(5, 15, 30, 60, 100, 200)
   props <- c("clay", "sand", "silt", "soc", "bdod", "cfvo")
-  vrt_root <- .cropmodeldata_config_get(
-    "soil.soilgrids_online.vrt_root",
-    "https://files.isric.org/soilgrids/latest/data/"
-  )
-  sg_url <- paste0("/vsicurl/", vrt_root)
-  
-  # Project to IGH
-  igh_proj <- "+proj=igh +lat_0=0 +lon_0=0 +datum=WGS84 +units=m +no_defs"
-  points_igh <- sf::st_transform(gridfile, igh_proj)
-  vect_points <- terra::vect(points_igh)
-  
+  required <- c("sand", "clay", "soc", "bdod")
+  vrt_root <- .cropmodeldata_config_get("soil.soilgrids_online.vrt_root", "https://files.isric.org/soilgrids/latest/data/")
+  points <- terra::vect(sf::st_transform(gridfile, 4326))
+  ids <- as.character(gridfile[[id_col]])
   all_data <- list()
-  
-  for (prop in props) {
-    message(sprintf("VRT: Extracting %s...", prop))
-    for (i in seq_along(depths)) {
-      depth_label <- depths[i]
-      vrt_path <- paste0(sg_url, prop, "/", prop, "_", depth_label, "_mean.vrt")
-      
-      extracted <- FALSE
-      max_attempts <- 3L
-      for (attempt in seq_len(max_attempts)) {
-        tryCatch({
-          r <- terra::rast(vrt_path)
-          vals <- terra::extract(r, vect_points, ID=FALSE)
-          
-          temp_df <- data.frame(
-            ID = gridfile[[id_col]],
-            prop = prop,
-            depth_label = depth_label,
-            depth_bottom = depth_bottoms[i],
-            depth_center = depth_centers[i],
-            value = vals[,1] 
-          )
-          all_data[[paste(prop, i, sep="_")]] <- temp_df
-          extracted <- TRUE
-        }, error = function(e) {
-          if (attempt < max_attempts) {
-            Sys.sleep(1.5 * attempt)
-          } else {
-            message(paste("Skip", prop, depth_label))
-          }
-        })
-        if (extracted) break
+  for (prop in props) for (i in seq_along(depths)) {
+    depth <- depths[i]
+    path <- paste0("/vsicurl/", vrt_root, prop, "/", prop, "_", depth, "_mean.vrt")
+    message(sprintf("[SoilGrids] Reading %s %s: %d points; URL=%s", prop, depth, length(ids), path))
+    best <- rep(NA_real_, length(ids)); clean_read <- FALSE
+    for (attempt in seq_len(attempts)) {
+      result <- tryCatch(.soilgrids_read_vrt_layer(path, points), error = function(e) e)
+      if (!inherits(result, "error") && length(result) != length(ids))
+        result <- simpleError(sprintf("Expected %d samples, received %d", length(ids), length(result)))
+      if (inherits(result, "error")) {
+        detail <- paste0(class(result)[1], ": ", conditionMessage(result))
+      } else {
+        clean_read <- TRUE
+        best[is.finite(result)] <- result[is.finite(result)]
+        detail <- sprintf("%d/%d finite samples", sum(is.finite(best)), length(ids))
+        if (all(is.finite(best))) break
       }
+      message(sprintf("[SoilGrids] %s %s, attempt %d/%d: %s; URL=%s", prop, depth, attempt, attempts, detail, path))
+      if (attempt < attempts) Sys.sleep(retry_delay * 2^(attempt - 1))
     }
+    if (!clean_read) {
+      msg <- sprintf("SoilGrids layer %s %s unavailable after %d attempts: %s; URL=%s", prop, depth, attempts, detail, path)
+      if (prop %in% required) stop(msg, "; required layer failed, no profiles published. Retry this task.")
+      message(msg, "; optional values left missing.")
+    }
+    missing <- ids[!is.finite(best)]
+    if (length(missing) && clean_read) message(sprintf("[SoilGrids] %s %s: %d missing samples after recovery; IDs=%s. Clean reads do not establish geographic exclusion.", prop, depth, length(missing), paste(head(missing, 10), collapse = ",")))
+    all_data[[paste(prop, i, sep = "_")]] <- data.frame(ID = gridfile[[id_col]], prop = prop, depth_label = depth,
+      depth_bottom = depth_bottoms[i], depth_center = depth_centers[i], value = best)
   }
-  return(dplyr::bind_rows(all_data))
+  dplyr::bind_rows(all_data)
 }
 
 # ==============================================================================
 #  5. MAIN PIPELINE FUNCTION (WITH ERROR LOGGING)
 # ==============================================================================
 process_soils_soilgrids_online <- function(gridfile, soilfile_csv_path, output_sol_dir, id_col, use_rest_api = NULL) {
+  provider_prepare_output(output_sol_dir, "process_soils_soilgrids_online")
   
   use_rest <- if(exists("USE_REST_API", envir = globalenv())) {
     get("USE_REST_API", envir = globalenv())
@@ -350,6 +373,8 @@ process_soils_soilgrids_online <- function(gridfile, soilfile_csv_path, output_s
   
   # --- PROCESSING ---
   message("Restructuring and calculating soil physics...")
+  full_df$value <- suppressWarnings(as.numeric(full_df$value))
+  full_df$value[!is.finite(full_df$value) | full_df$value < 0] <- NA_real_
   
   wide_df <- full_df %>%
     tidyr::pivot_wider(names_from = prop, values_from = value)

@@ -84,22 +84,27 @@ def _tdew_from_rh(tmean_c, rh_pct):
 
 def _find_var_file(eobs_nc_dir: str, token: str):
     """Locate the E-OBS NetCDF for a variable token (e.g. 'tx') in a folder."""
-    if not eobs_nc_dir or not os.path.isdir(eobs_nc_dir):
-        return None
-    # Match files whose name starts with '<token>_' or contains '_<token>_'.
-    for f in sorted(glob.glob(os.path.join(eobs_nc_dir, "*.nc"))):
-        base = os.path.basename(f).lower()
-        if base.startswith(f"{token}_") or f"_{token}_" in base or f"{token}_ens" in base:
-            return f
-    return None
+    from .weather_gridded_common import find_nc_files
+    return find_nc_files(eobs_nc_dir, [token]) or None
 
 
 def _download_eobs_cds(token: str, year_start: int, year_end: int, area,
-                       cache_dir: str):
+                       cache_dir: str, version="30.0e"):
     """Optional: fetch an E-OBS variable subset via the Copernicus CDS."""
     import cdsapi
-    dest = os.path.join(cache_dir, f"eobs_{token}_{year_start}_{year_end}.nc")
-    if os.path.exists(dest) and os.path.getsize(dest) > 0:
+    area = [round(float(v), 6) for v in area]
+    if len(area) != 4 or area[0] < area[2] or area[1] > area[3]:
+        raise ValueError("E-OBS area must be N,W,S,E")
+    identity = "_".join(f"{v:.6f}" for v in area)
+    dest = os.path.join(cache_dir, f"eobs_v2_{token}_{year_start}_{year_end}_{version}_{identity}.nc")
+    def valid(path):
+        try:
+            import xarray as xr
+            with xr.open_dataset(path) as ds:
+                return bool(ds.data_vars) and ds.sizes.get("time", 0) > 0
+        except Exception:
+            return False
+    if valid(dest):
         return dest
     name_map = {"tx": "maximum_temperature", "tn": "minimum_temperature",
                 "tg": "mean_temperature", "rr": "precipitation_amount",
@@ -110,13 +115,17 @@ def _download_eobs_cds(token: str, year_start: int, year_end: int, area,
         "variable": name_map.get(token, token),
         "grid_resolution": "0.1deg",
         "period": "full_period",
-        "version": "30.0e",
+        "version": version,
         "format": "netcdf",
         "area": list(area),  # N, W, S, E
     }
     try:
-        make_cds_client(cdsapi).retrieve(_CDS_DATASET, req, dest)
-        return dest if os.path.exists(dest) else None
+        stage = dest + ".part"
+        make_cds_client(cdsapi).retrieve(_CDS_DATASET, req, stage)
+        if not valid(stage):
+            raise ValueError("E-OBS response is not a valid time-series NetCDF")
+        os.replace(stage, dest)
+        return dest
     except Exception as exc:  # noqa: BLE001
         print(f"  E-OBS CDS download failed ({token}): {exc}")
         return None
@@ -129,40 +138,9 @@ def _download_eobs_cds(token: str, year_start: int, year_end: int, area,
 def _extract_points(path: str, dssat_var: str, ids, lats, lons,
                     year_start: int, year_end: int) -> dict:
     """Extract a per-point daily series ({pid: {YYYYDOY: value}}) for one var."""
-    import xarray as xr
-    out = {pid: {} for pid in ids}
-    with xr.open_dataset(path) as ds:
-        ds = ds.load()
-        dv = next((v for v in ds.data_vars), None)
-        if dv is None:
-            return out
-        latname = "latitude" if "latitude" in ds.coords else ("lat" if "lat" in ds.coords else None)
-        lonname = "longitude" if "longitude" in ds.coords else ("lon" if "lon" in ds.coords else None)
-        if latname is None or lonname is None or "time" not in ds.coords:
-            return out
-        da = ds[dv]
-        # Restrict to requested years to keep memory small.
-        times = pd.to_datetime(ds["time"].values)
-        ysel = (times.year >= year_start) & (times.year <= year_end)
-        da = da.isel(time=np.where(ysel)[0])
-        times = times[ysel]
-        pts_lat = xr.DataArray(np.asarray(lats), dims="points")
-        pts_lon = xr.DataArray(np.asarray(lons), dims="points")
-        sel = da.sel({latname: pts_lat, lonname: pts_lon}, method="nearest")
-        vals = np.asarray(sel.values)
-        if vals.ndim == 1:                       # single point -> (time,)
-            vals = vals.reshape(len(times), 1) if vals.shape[0] == len(times) else vals.reshape(1, -1).T
-        elif vals.shape[0] != len(times):
-            vals = vals.T
-        # Unit conversion: global radiation W/m² -> MJ/m²/day.
-        if dssat_var == "SRAD":
-            vals = vals * 0.0864
-        date_codes = [f"{t.year}{t.dayofyear:03d}" for t in times]
-        for j, pid in enumerate(ids):
-            col = vals[:, j]
-            good = np.isfinite(col)
-            out[pid].update({dc: float(v) for dc, v, g in zip(date_codes, col, good) if g})
-    return out
+    from .weather_gridded_common import extract_netcdf_series
+    kind = {"TMAX": "temp", "TMIN": "temp", "TMEAN": "temp", "SRAD": "srad", "RAIN": "rain", "WIND": "wind", "RH2M": "rh"}[dssat_var]
+    return extract_netcdf_series(path, [_EOBS_VARS[dssat_var]], ids, lats, lons, year_start, year_end, kind, wind_height_m=10 if kind == "wind" else None)
 
 
 # ---------------------------------------------------------------------------
@@ -172,32 +150,11 @@ def _extract_points(path: str, dssat_var: str, ids, lats, lons,
 def _write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
                output_dir: str) -> str:
     """Write one DSSAT .WTH from a daily DataFrame (E-OBS header/INSI)."""
-    tav = _calc_tav(df)
-    amp = _calc_amp(df)
-    header = (
-        f"$WEATHER DATA: E-OBS (Point ID: {pid})\n"
-        f"@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n"
-        f"  EOBS {lat:8.4f} {lon:8.4f}   -99 {tav:5.1f} {amp:5.1f}   2.0  10.0\n"
-        f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
-    )
-    lines = []
-    for _, row in df.iterrows():
-        line = (
-            f"{row['DATE']:>7s}"
-            f"{format_wth_value(row['SRAD'], 1)}{format_wth_value(row['TMAX'], 1)}{format_wth_value(row['TMIN'], 1)}"
-            f"{format_wth_value(row['RAIN'], 1)}{format_wth_value(row['TDEW'], 1)}{format_wth_value(row['RH2M'], 1)}"
-            f"{format_wth_value(wind_run(row['WIND']), 1)}"
-        )
-        line = line.replace(" -99.0", "   -99")
-        lines.append(line)
-    out_path = os.path.join(output_dir, f"{pid}.WTH")
-    with open(out_path, "w") as fh:
-        fh.write(header + "\n")
-        fh.write("\n".join(lines) + "\n")
-    return out_path
+    from .weather_gridded_common import write_wth
+    return write_wth(df, pid, lat, lon, output_dir, "E-OBS", "EOBS", wndht=10)
 
 
-def _assemble_and_write(per_var, ids, lats, lons, output_dir, log_file) -> int:
+def _assemble_and_write(per_var, ids, lats, lons, output_dir, log_file, start=None, end=None) -> int:
     """Join per-variable series into per-point frames and write .WTH files."""
     written = 0
     for pid, lat, lon in zip(ids, lats, lons):
@@ -225,6 +182,8 @@ def _assemble_and_write(per_var, ids, lats, lons, output_dir, log_file) -> int:
                     frame[need] = -99.0
             frame = frame[frame["TMAX"].notna() & frame["TMIN"].notna()].reset_index(drop=True)
             frame = frame.fillna(-99)
+            from .weather_gridded_common import validate_daily_forcing
+            validate_daily_forcing(frame, start, end)
             _write_wth(frame, pid, lat, lon, output_dir)
             written += 1
         except Exception as exc:  # noqa: BLE001
@@ -252,6 +211,7 @@ def process_weather_eobs(
     eobs_nc_dir: str = "",
     eobs_cache_dir: str = "",
     eobs_use_cds: bool = False,
+    eobs_version: str = "30.0e",
 ) -> None:
     """Build DSSAT .WTH from E-OBS for every grid point.
 
@@ -260,6 +220,8 @@ def process_weather_eobs(
     (requires ~/.cdsapirc + cdsapi). TMAX/TMIN/RAIN are required; SRAD comes from
     E-OBS global radiation (qq); WIND/RH/TDEW are filled where available, else -99.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_eobs")
     os.makedirs(output_dir, exist_ok=True)
     end_year = min(end_year, date.today().year)
 
@@ -285,7 +247,7 @@ def process_weather_eobs(
                 float(lats.min() - pad), float(lons.max() + pad)]
         print("  E-OBS via Copernicus CDS (requires ~/.cdsapirc + cdsapi).")
         for dssat_var, token in _EOBS_VARS.items():
-            var_paths[dssat_var] = _download_eobs_cds(token, start_year, end_year, area, eobs_cache_dir)
+            var_paths[dssat_var] = _download_eobs_cds(token, start_year, end_year, area, eobs_cache_dir, version=eobs_version)
     else:
         if not eobs_nc_dir or not os.path.isdir(eobs_nc_dir):
             raise FileNotFoundError(
@@ -306,5 +268,5 @@ def process_weather_eobs(
             continue
         per_var[dssat_var] = _extract_points(path, dssat_var, ids, lats, lons, start_year, end_year)
 
-    written = _assemble_and_write(per_var, ids, lats, lons, output_dir, log_file)
+    written = _assemble_and_write(per_var, ids, lats, lons, output_dir, log_file, f"{start_year}-01-01", min(pd.Timestamp(end_year, 12, 31), pd.Timestamp(date.today())))
     print(f"\nE-OBS processing complete: {written}/{len(ids)} points written to '{output_dir}'.\n")

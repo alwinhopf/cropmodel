@@ -34,6 +34,8 @@ def process_soils_hihydrosoil(
     HiHydroSoil float layers are often distributed as integers scaled by 10000;
     *integer_scale* defaults to 0.0001 for hydraulic layers.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_sol_dir, "process_soils_hihydrosoil")
     if not os.path.isdir(hihydrosoil_raster_dir):
         raise FileNotFoundError(f"HiHydroSoil raster directory not found: {hihydrosoil_raster_dir}")
     ids, lats, lons = coords(grid_points, id_col, lat_col, long_col)
@@ -67,7 +69,10 @@ def process_soils_hihydrosoil(
     df = pd.DataFrame(rows).dropna(subset=["sand", "clay", "bdod", "SLLL", "SDUL", "SSAT"])
     if df.empty:
         raise RuntimeError("No usable HiHydroSoil data extracted. Check raster names, scaling, and coordinates.")
-    df["SSAT"] = np.maximum(df["SSAT"], df["SDUL"] + 0.04)
     df["SDUL"] = np.maximum(df["SDUL"], df["SLLL"] + 0.04)
+    df["SSAT"] = np.maximum(df["SSAT"], df["SDUL"] + 0.04)
+    df["bdod"] = (1 - df["SSAT"]) * 2.65
+    if ((df["SLLL"] < 0) | (df["SSAT"] > 1)).any():
+        raise ValueError("Invalid HiHydroSoil water fractions after scaling")
     write_mapping(ids, output_csv_path)
     write_profiles(df, output_sol_dir, "HiHydroSoil v2.0", "local hydraulic rasters")

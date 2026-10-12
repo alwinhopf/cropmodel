@@ -33,36 +33,31 @@ robust_SDA_spatialQuery <- function(point_sf, what, max_retries = 3, retry_delay
 }
 
 # --- Calculation Logic ---
+soil_attribute_mean <- function(values, weights) {
+  values <- suppressWarnings(as.numeric(values))
+  good <- is.finite(values) & is.finite(weights) & weights > 0
+  if (!any(good)) return(NA_real_)
+  sum(values[good] * weights[good]) / sum(weights[good])
+}
+
 calculate_soil_properties <- function(soil_properties, top_depth, bottom_depth) {
-  ungrouped <- soil_properties %>%
-    dplyr::mutate(
-      adj_top = pmax(hzdept_r, top_depth),
-      adj_bottom = pmin(hzdepb_r, bottom_depth),
-      thickness = adj_bottom - adj_top,
-      weighted_clay = claytotal_r * thickness * comppct_r,
-      weighted_sand = sandtotal_r * thickness * comppct_r,
-      weighted_om = om_r * thickness * comppct_r,
-      weighted_bd = dbthirdbar_r * thickness * comppct_r,
-      depth_range = paste(top_depth, "-", bottom_depth, "cm")
-    ) %>%
-    dplyr::filter(thickness > 0)
-  
-  grouped <- ungrouped %>%
+  numeric_cols <- c("hzdept_r", "hzdepb_r", "comppct_r", "claytotal_r", "sandtotal_r", "om_r", "dbthirdbar_r")
+  for (col in numeric_cols) soil_properties[[col]] <- suppressWarnings(as.numeric(soil_properties[[col]]))
+  soil_properties %>%
+    dplyr::mutate(thickness = pmin(hzdepb_r, bottom_depth) - pmax(hzdept_r, top_depth),
+                  weight = thickness * comppct_r,
+                  depth_range = paste(top_depth, "-", bottom_depth, "cm")) %>%
+    dplyr::filter(is.finite(weight), weight > 0) %>%
     dplyr::group_by(mukey, depth_range) %>%
     dplyr::summarize(
-      clay_pct = sum(weighted_clay, na.rm = TRUE) / sum(thickness * comppct_r, na.rm = TRUE),
-      sand_pct = sum(weighted_sand, na.rm = TRUE) / sum(thickness * comppct_r, na.rm = TRUE),
+      clay_pct = soil_attribute_mean(claytotal_r, weight),
+      sand_pct = soil_attribute_mean(sandtotal_r, weight),
       silt_pct = 100 - clay_pct - sand_pct,
-      om_pct = sum(weighted_om, na.rm = TRUE) / sum(thickness * comppct_r, na.rm = TRUE),
+      om_pct = soil_attribute_mean(om_r, weight),
       bulk_density = {
-        tot_thick <- sum(thickness * comppct_r, na.rm = TRUE)
-        w_bd <- sum(weighted_bd, na.rm = TRUE)
-        bd <- if (tot_thick > 0 && any(!is.na(dbthirdbar_r))) w_bd / tot_thick else NA_real_
-        dplyr::coalesce(if (is.na(bd) || is.nan(bd) || bd <= 0) NA_real_ else bd, 1.4)
-      },
-      .groups = 'drop'
-    )
-  grouped
+        bd <- soil_attribute_mean(dbthirdbar_r, weight)
+        if (!is.finite(bd) || bd <= 0) 1.4 else bd
+      }, .groups = "drop")
 }
 
 # # --- Saxton & Rawls (2006) SSKS (cm/h) ---------------------------------------
@@ -83,12 +78,16 @@ calculate_soil_properties <- function(soil_properties, top_depth, bottom_depth) 
 
 # --- DSSAT Formatting ---
 format_dssat_soil_single <- function(profile_data, output_dir) {
+  soil_validate_usda_profile(profile_data)
   soil_id <- as.character(profile_data$ID[1])
   filename <- file.path(output_dir, paste0(soil_id, ".SOL"))
   
   # Redundant check for safety, though main loop handles this now
   if (file.exists(filename)) { return() }
   
+  destination <- filename
+  filename <- tempfile(".soil-", tmpdir = output_dir)
+  on.exit(unlink(filename), add = TRUE)
   cat("*SOILS: USA SSURGO Soil Profiles\n", file = filename)
   cat("! Generated from SSURGO database\n\n", file = filename, append = TRUE)
   
@@ -131,11 +130,13 @@ format_dssat_soil_single <- function(profile_data, output_dir) {
           file = filename, append = TRUE)
     })
   cat("\n", file = filename, append = TRUE)
+  if (!file.rename(filename, destination)) stop("Cannot atomically publish soil file")
 }
 
 # --- Main Processing Function for SSURGO (Optimized) ---
 process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individual, n_cores,
                                  id_col, lat_col, long_col, format_sql_func) {
+  provider_prepare_output(output_dir_individual, "process_soils_ssurgo")
   
   message("Starting SSURGO Processing (Smart Resume Mode)...")
 
@@ -285,7 +286,7 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
     results_df <- results_df %>% dplyr::mutate(
       ID=ID, longitude=point_data_row[[long_col]], latitude=point_data_row[[lat_col]],
       bedrock_depth_cm=bedrock_depth,
-      sand_dec=sand_pct/100, clay_dec=clay_pct/100, om_dec=om_pct/100,
+      sand_dec=sand_pct/100, clay_dec=clay_pct/100, om_dec=om_pct,
       theta_1500t = -0.024*sand_dec + 0.487*clay_dec + 0.006*om_dec + 0.005*(sand_dec*om_dec) - 0.013*(clay_dec*om_dec) + 0.068*(sand_dec*clay_dec) + 0.031,
       SLLL_raw = theta_1500t + (0.14*theta_1500t - 0.02),
       # Floor the wilting point: Saxton & Rawls can return SLLL <= 0 for very
@@ -328,7 +329,7 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
     on.exit(try(parallel::stopCluster(cl), silent = TRUE), add = TRUE)
     parallel::clusterEvalQ(cl, { library(soilDB); library(sf); library(dplyr); library(tidyr) })
     parallel::clusterExport(cl, varlist=c("process_point_wrapper", ".saxton_rawls_ssks", "robust_SDA_query", 
-                                "robust_SDA_spatialQuery", "calculate_soil_properties",
+                                "robust_SDA_spatialQuery", "calculate_soil_properties", "soil_attribute_mean", "soil_validate_usda_profile",
                                 "format_dssat_soil_single", "output_dir_individual", 
                                 "id_col", "lat_col", "long_col", "format_sql_func"), 
                   envir = environment())
@@ -434,4 +435,11 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
 
   message("SSURGO Processing Complete.")
   return(TRUE)
+}
+
+soil_validate_usda_profile <- function(profile) {
+  required <- c("clay_pct", "silt_pct", "om_pct", "bulk_density", "SLLL", "SDUL", "SSAT")
+  vals <- as.data.frame(lapply(profile[, required, drop = FALSE], function(x) suppressWarnings(as.numeric(x))))
+  if (!nrow(vals) || any(!is.finite(as.matrix(vals)))) stop("Missing required USDA soil attributes; profile not published")
+  if (any(vals$clay_pct < 0 | vals$silt_pct < 0 | vals$clay_pct + vals$silt_pct > 100 | vals$om_pct < 0 | vals$bulk_density <= 0 | vals$SLLL < 0 | vals$SLLL >= vals$SDUL | vals$SDUL >= vals$SSAT | vals$SSAT > 1)) stop("Invalid USDA soil attributes; profile not published")
 }

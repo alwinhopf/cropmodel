@@ -18,6 +18,34 @@ FIXTURE = Path(__file__).parent / 'fixtures/agera5_2001_complete.csv'
 AREA = [40.05, -90.05, 39.95, -89.95]
 
 
+def test_masked_cells_preserve_tile_and_nearest_cell(tmp_path, capsys):
+    land = pd.read_csv(FIXTURE)
+    masked = land.copy()
+    masked['latitude'] = 40.1
+    cols = [col for _, col in ag._AGERA5_TIMESERIES_VARS.values()]
+    masked[cols] = float('nan')
+    path = tmp_path / 'coastal.csv'
+    tile = pd.concat([land, masked], ignore_index=True)
+    tile.to_csv(path, index=False)
+    assert ag._valid_agera5_timeseries_csv(str(path), 2001)
+    series = {pid: {v: {} for v in ag._AGERA5_TIMESERIES_VARS} for pid in ['land', 'sea']}
+    ag._add_timeseries_chunk_to_points(str(path), [0, 1], ['land', 'sea'],
+                                      [40., 40.1], [-90., -90.], series)
+    assert len(series['land']['TMAX']) == 365
+    assert all(not values for values in series['sea'].values())
+    pd.concat([land, masked.iloc[:-1]], ignore_index=True).to_csv(path, index=False)
+    assert not ag._valid_agera5_timeseries_csv(str(path), 2001)
+    tile.loc[len(land), cols[0]] = 300.
+    tile.to_csv(path, index=False)
+    assert not ag._valid_agera5_timeseries_csv(str(path), 2001, report=True)
+    assert 'partially missing or non-finite forcing' in capsys.readouterr().out
+    masked.to_csv(path, index=False)
+    assert not ag._valid_agera5_timeseries_csv(str(path), 2001)
+    masked[cols] = 'corrupt'
+    pd.concat([land, masked], ignore_index=True).to_csv(path, index=False)
+    assert not ag._valid_agera5_timeseries_csv(str(path), 2001)
+
+
 def test_requested_calendar_including_leap_and_explicit_cutoff(tmp_path):
     path = tmp_path / 'x.WTH'
     dates = pd.date_range('2000-01-01', '2000-12-31')
@@ -132,8 +160,14 @@ def test_r_owner_blocks_python_and_crash_releases_lock(tmp_path):
         assert proc.stdout.readline().strip() == 'READY'
         assert ag._agera5_acquire_lock(path, .05) is None
     finally:
-        proc.kill(); proc.wait(timeout=5)
-    lock = ag._agera5_acquire_lock(path, .1)
+        if os.name == 'nt':
+            # Rscript may launch a child interpreter; terminate the test-owned tree.
+            subprocess.run([str(Path(os.environ['SystemRoot']) / 'System32/taskkill.exe'),
+                            '/F', '/T', '/PID', str(proc.pid)], capture_output=True)
+        else:
+            proc.kill()
+        proc.wait(timeout=5)
+    lock = ag._agera5_acquire_lock(path, 2)
     assert lock is not None
     ag._agera5_release_lock(lock)
 
@@ -144,7 +178,9 @@ def test_python_process_crash_releases_lock(tmp_path):
         "import sys, time; from cropmodel_data import weather_agera5 as ag; "
         f"lock = ag._agera5_acquire_lock({path!r}); sys.stdout.write('READY\\n'); sys.stdout.flush(); time.sleep(30)"
     )
-    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    env = os.environ.copy()
+    env['PYTHONPATH'] = str(Path(ag.__file__).resolve().parents[1]) + os.pathsep + env.get('PYTHONPATH', '')
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         assert proc.stdout.readline().strip() == "READY"
         assert ag._agera5_acquire_lock(path, 0.05) is None

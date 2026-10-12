@@ -134,7 +134,7 @@ def _saxton_rawls(sand_pct: float, clay_pct: float, om_pct: float
     """
     S = sand_pct / 100.0
     C = clay_pct / 100.0
-    OM = om_pct / 100.0
+    OM = om_pct  # Saxton-Rawls requires organic matter in percent.
 
     # Theta at 1500 kPa (wilting point)
     theta_1500t = (-0.024 * S + 0.487 * C + 0.006 * OM
@@ -204,6 +204,8 @@ def _calc_layer_props(props_df: pd.DataFrame,
     horizons overlap.
     """
     df = props_df.copy()
+    for col in ("hzdept_r", "hzdepb_r", "comppct_r"):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
     df["adj_top"] = df["hzdept_r"].clip(lower=top_cm)
     df["adj_bot"] = df["hzdepb_r"].clip(upper=bot_cm)
     df["thickness"] = (df["adj_bot"] - df["adj_top"]).clip(lower=0)
@@ -216,18 +218,18 @@ def _calc_layer_props(props_df: pd.DataFrame,
     if total_w == 0:
         return None
 
-    bd_series = df["dbthirdbar_r"]
-    if bd_series.notna().any() and total_w > 0:
-        bd_val = (bd_series * w).sum() / total_w
-        if np.isnan(bd_val) or bd_val <= 0:
-            bd_val = 1.4
-    else:
-        bd_val = 1.4
+    def weighted(column):
+        values = pd.to_numeric(df[column], errors="coerce")
+        good = np.isfinite(values) & np.isfinite(w) & (w > 0)
+        return float((values[good] * w[good]).sum() / w[good].sum()) if good.any() else np.nan
 
+    bd_val = weighted("dbthirdbar_r")
+    if not np.isfinite(bd_val) or bd_val <= 0:
+        bd_val = 1.4
     return pd.Series({
-        "clay_pct": (df["claytotal_r"] * w).sum() / total_w,
-        "sand_pct": (df["sandtotal_r"] * w).sum() / total_w,
-        "om_pct":   (df["om_r"] * w).sum() / total_w,
+        "clay_pct": weighted("claytotal_r"),
+        "sand_pct": weighted("sandtotal_r"),
+        "om_pct": weighted("om_r"),
         "bulk_density": bd_val,
     })
 
@@ -238,6 +240,7 @@ def _calc_layer_props(props_df: pd.DataFrame,
 
 def _write_sol(profile: pd.DataFrame, output_dir: str) -> None:
     """Write one DSSAT .SOL file from a profile DataFrame."""
+    _validate_usda_profile(profile)
     soil_id = str(profile["ID"].iloc[0])
     lat = profile["latitude"].iloc[0]
     lon = profile["longitude"].iloc[0]
@@ -282,8 +285,8 @@ def _write_sol(profile: pd.DataFrame, output_dir: str) -> None:
         )
     lines.append("")
 
-    with open(path, "w") as fh:
-        fh.write("\n".join(lines) + "\n")
+    from .weather_gridded_common import atomic_write_weather
+    atomic_write_weather(path, "\n".join(lines) + "\n")
 
 
 # ---------------------------------------------------------------------------
@@ -421,6 +424,8 @@ def process_soils_ssurgo(
     to *output_dir_individual*, and append a mapping CSV to *output_dir_csv*.
     Mirrors the R ``process_soils_ssurgo`` function including smart-resume.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir_individual, "process_soils_ssurgo")
     import geopandas as gpd
 
     print("Starting SSURGO Processing (Smart Resume Mode)...")
@@ -527,3 +532,14 @@ def process_soils_ssurgo(
 
     print("SSURGO Processing Complete.")
     return True
+
+
+def _validate_usda_profile(profile):
+    required = ["clay_pct", "silt_pct", "om_pct", "bulk_density", "SLLL", "SDUL", "SSAT"]
+    values = profile[required].apply(pd.to_numeric, errors="coerce")
+    if profile.empty or not np.isfinite(values.to_numpy()).all():
+        raise ValueError("Missing required USDA soil attributes; profile not published")
+    if ((values["clay_pct"] < 0) | (values["silt_pct"] < 0) | (values["clay_pct"] + values["silt_pct"] > 100) |
+        (values["om_pct"] < 0) | (values["bulk_density"] <= 0) | (values["SLLL"] < 0) |
+        (values["SLLL"] >= values["SDUL"]) | (values["SDUL"] >= values["SSAT"]) | (values["SSAT"] > 1)).any():
+        raise ValueError("Invalid USDA soil attributes; profile not published")

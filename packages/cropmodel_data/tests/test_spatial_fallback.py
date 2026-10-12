@@ -1,0 +1,273 @@
+"""Offline scientific contract: radius, land classes, one location, complete input."""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'python'))
+import numpy as np
+import pandas as pd
+import geopandas as gpd
+import rasterio
+from rasterio.transform import from_origin
+from shapely.geometry import Point
+from pyproj import Transformer, Geod
+import pytest
+from cropmodel_data.spatial_fallback import (
+    nearest_land_candidates, spatial_fallback_provider, provider_outcomes,
+    record_provider_outcome,
+)
+from cropmodel_data.soil_polaris import _format_dssat_sol_file
+from cropmodel_data.soil_validation import soil_file_issue
+
+
+@pytest.fixture
+def mask(tmp_path):
+    x,y=Transformer.from_crs(4326,5070,always_xy=True).transform(-85,32)
+    path=tmp_path/'land.tif'
+    # Original pixel is water. Adjacent cells are valid cropland, then forest.
+    values=np.array([[0,0,0,0,0],[0,82,0,82,0],[0,82,0,82,0],
+                     [0,0,41,0,0],[0,0,0,0,0]],dtype='uint8')
+    with rasterio.open(path,'w',driver='GTiff',width=5,height=5,count=1,dtype='uint8',
+                       crs=5070,transform=from_origin(x-625,y+625,250,250),nodata=255) as dst:
+        dst.write(values,1)
+    return path
+
+
+def profile(pid='00000001',lon=-85,lat=32):
+    return pd.DataFrame([dict(ID=pid,longitude=lon,latitude=lat,depth_bottom=bottom,
+        depth_center=centre,clay=20.,silt=30.,bd=1.3,SLLL=.1,SDUL=.25,SSAT=.45,
+        SSKS=1.,oc_pct=1.,ph=6.) for bottom,centre in
+        [(5,2.5),(15,10),(30,22.5),(60,45),(100,80),(200,150)]])
+
+
+def test_land_candidates_bound_distance_and_class(mask):
+    candidates=nearest_land_candidates(-85,32,mask,[82],500)
+    assert len(candidates)==4
+    distances=[p[2] for p in candidates]
+    assert distances==sorted(distances) and max(distances)<=500
+    assert nearest_land_candidates(-85,32,mask,[82],100)==[]
+    assert nearest_land_candidates(-85,32,mask,[82],500,cell_size_m=200)==[]
+    assert len(nearest_land_candidates(-85,32,mask,[82],500,max_candidates=1))==1
+
+
+@pytest.mark.parametrize("null_error", [False, True])
+def test_fallback_complete_profile_same_location_original_id_and_mapping(mask,tmp_path,null_error):
+    grid=gpd.GeoDataFrame({'pid':['00000001'],'LONG':[-85.],'LAT':[32.]},geometry=[Point(-85,32)],crs=4326)
+    calls=[]
+    def processor(grid_points, output_dir_csv, output_dir_individual, n_cores, id_col,lat_col,long_col):
+        row=grid_points.iloc[0]; calls.append((row.geometry.x,row.geometry.y))
+        if len(calls)<=2: # Original missing; nearest land candidate also missing.
+            if null_error:
+                raise RuntimeError("No usable soil data for any point (all coordinates returned null). Check coordinates or try SOILGRIDS_10K / SSURGO.")
+            return
+        _format_dssat_sol_file(profile(row[id_col],row.geometry.x,row.geometry.y),output_dir_individual)
+        pd.DataFrame({'ID':[row[id_col]],'SOIL_ID':[row[id_col]]}).to_csv(output_dir_csv,index=False)
+    output=tmp_path/'soils'; output.mkdir()
+    mapping=tmp_path/'mapping.csv'
+    pd.DataFrame({'ID':['00000002'],'SOIL_ID':['00000002']}).to_csv(mapping,index=False)
+    wrapped=spatial_fallback_provider(processor,dict(enabled=True,land_mask=str(mask),land_values=[82],
+        max_distance_m=500,log_file=str(tmp_path/'sampling.log')))
+    wrapped(grid,str(mapping),str(output),1,'pid','LAT','LONG')
+    assert soil_file_issue(output/'00000001.SOL') is None
+    assert len(calls)==3 and grid.geometry.iloc[0]==Point(-85,32)
+    assert set(pd.read_csv(mapping,dtype=str).ID)=={'00000001','00000002'}
+    assert 'sampling fallback' in (tmp_path/'sampling.log').read_text()
+    assert not list(output.glob('.fallback-*'))
+
+
+def test_valid_cache_and_disabled_option_do_not_relocate(mask,tmp_path):
+    grid=gpd.GeoDataFrame({'ID':['00000001']},geometry=[Point(-85,32)],crs=4326)
+    _format_dssat_sol_file(profile(),str(tmp_path))
+    before=(tmp_path/'00000001.SOL').read_bytes(); calls=[]
+    def provider(gridfile,output_sol_dir,id_col): calls.append(len(gridfile));return 123
+    wrapped=spatial_fallback_provider(provider,dict(enabled=True,land_mask=str(mask),land_values=[82]))
+    assert wrapped(grid,str(tmp_path),'ID')==123 and calls==[1]
+    assert (tmp_path/'00000001.SOL').read_bytes()==before
+    assert spatial_fallback_provider(provider,{'enabled':False})(grid,str(tmp_path),'ID')==123
+
+
+def test_connection_failure_does_not_trigger_spatial_substitution(mask,tmp_path):
+    grid=gpd.GeoDataFrame({'ID':['00000001']},geometry=[Point(-85,32)],crs=4326)
+    calls=[]
+    def provider(gridfile,output_sol_dir,id_col):
+        calls.append(1)
+        record_provider_outcome(output_sol_dir,'00000001','retryable','network timeout')
+    wrapped=spatial_fallback_provider(provider,dict(enabled=True,land_mask=str(mask),land_values=[82]))
+    wrapped(grid,str(tmp_path),'ID')
+    assert len(calls)==1 and provider_outcomes(tmp_path)['00000001']['status']=='retryable'
+
+
+def test_polaris_missing_or_duplicate_depth_never_published(tmp_path):
+    for bad in [profile().iloc[:-1],pd.concat([profile().iloc[:-1],profile().iloc[[0]]])]:
+        with pytest.raises(ValueError,match='Incomplete POLARIS'):
+            _format_dssat_sol_file(bad,str(tmp_path))
+    assert not list(tmp_path.glob('*.SOL'))
+
+
+def test_polaris_legacy_truncated_cache_rejected(tmp_path):
+    _format_dssat_sol_file(profile(),str(tmp_path))
+    path=tmp_path/'00000001.SOL'
+    lines=[line for line in path.read_text().splitlines() if not line.strip().startswith('200 ')]
+    path.write_text('\n'.join(lines)+'\n')
+    assert 'Incomplete POLARIS' in soil_file_issue(path)
+
+
+def test_swallowed_transport_log_does_not_trigger_fallback(mask,tmp_path):
+    grid=gpd.GeoDataFrame({'ID':['00000001']},geometry=[Point(-85,32)],crs=4326)
+    calls=[]
+    def provider(gridfile,output_sol_dir,id_col):
+        calls.append(1)
+        Path(output_sol_dir,'errors.log').write_text('Raster connection timed out')
+    spatial_fallback_provider(provider,dict(enabled=True,land_mask=str(mask),land_values=[82]))(grid,str(tmp_path),'ID')
+    assert len(calls)==1
+
+
+def test_fallback_requires_explicit_land_mask(tmp_path):
+    def provider(gridfile,output_sol_dir,id_col): raise AssertionError('must validate first')
+    with pytest.raises(ValueError,match='explicit land mask'):
+        spatial_fallback_provider(provider,{'enabled':True})(pd.DataFrame(),str(tmp_path),'ID')
+
+
+def test_weather_uses_one_candidate_for_whole_period(mask,tmp_path):
+    grid=gpd.GeoDataFrame({'ID':['00000001'],'LONG':[-85.],'LAT':[32.]},geometry=[Point(-85,32)],crs=4326)
+    calls=[]
+    def weather(shapefile,start_year,end_year,output_dir,id_col,lat_col,lon_col,n_cores,log_file):
+        row=shapefile.iloc[0];calls.append((row.LONG,row.LAT))
+        if len(calls)==1:
+            record_provider_outcome(output_dir,row[id_col],'no_data','fully masked pixel')
+            return
+        from cropmodel_data.weather_format import format_wth_value
+        days=[]
+        for day in range(1,366):
+            days.append(f'2021{day:03d}'+''.join(format_wth_value(v,1) for v in [20.,25.,15.,0.,10.,70.,-99.]))
+        Path(output_dir).mkdir(exist_ok=True)
+        Path(output_dir,f'{row[id_col]}.WTH').write_text(
+            '$WEATHER DATA: fixture\n@ INSI LAT LONG ELEV TAV AMP REFHT WNDHT\n'
+            f' TEST {row.LAT:.6f} {row.LONG:.6f} -99 20 5 -99 -99\n'
+            '@ DATE SRAD TMAX TMIN RAIN TDEW RH2M WIND\n'+'\n'.join(days)+'\n')
+    wrapped=spatial_fallback_provider(weather,dict(enabled=True,land_mask=str(mask),land_values=[82]))
+    wrapped(grid,2021,2021,str(tmp_path/'weather'),'ID','LAT','LONG',1,str(tmp_path/'errors.log'))
+    from cropmodel_data.weather_validation import is_wth_valid
+    assert is_wth_valid(tmp_path/'weather/00000001.WTH',start_year=2021,end_year=2021,
+                        required_columns=['SRAD','TMAX','TMIN','RAIN'])
+    assert len(calls)==2 and calls[0]!=calls[1]
+
+
+def test_gridmet_subsets_before_materializing_and_preserves_slots(monkeypatch):
+    import xarray as xr
+    from cropmodel_data.weather_gridmet import _gridmet_extract_requested
+    data=np.arange(3*4*5).reshape(3,4,5)
+    ds=xr.Dataset({'tmmn':(('lon','time','lat'),data.transpose(2,0,1))},coords={'time':range(3),'lat':range(4),'lon':range(5)})
+    original=xr.DataArray.values
+    loads=[]
+    def checked(array):
+        loads.append(array.shape)
+        assert array.ndim < 3, 'whole annual spatial array was materialized'
+        return original.fget(array)
+    monkeypatch.setattr(xr.DataArray,'values',property(checked))
+    got=_gridmet_extract_requested(ds,'tmmn',np.array([0,2]),np.array([1,-1,3,1]),np.array([2,-1,4,2]))
+    assert np.array_equal(got[[0,2,3]],data[[0,2]][:,np.array([1,3,1]),np.array([2,4,2])].T)
+    assert np.isnan(got[1]).all() and loads==[(3,2)]
+
+
+def test_polaris_cached_tile_is_validated_and_concurrent_download_is_single(monkeypatch,tmp_path):
+    import cropmodel_data.soil_polaris as p
+    from concurrent.futures import ThreadPoolExecutor
+    fixture=tmp_path/'fixture.tif'
+    with rasterio.open(fixture,'w',driver='GTiff',width=2,height=2,count=1,dtype='float32',
+        crs=4326,transform=from_origin(-85,33,.5,.5)) as dst:
+        dst.write(np.ones((2,2),dtype='float32'),1)
+    blob=fixture.read_bytes();calls=[]
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def raise_for_status(self): pass
+        def iter_content(self,chunk_size): yield blob
+    def get(*args,**kwargs): calls.append(1);return Response()
+    monkeypatch.setattr(p.requests,'get',get)
+    cache=tmp_path/'cache'
+    local=cache/'sand/p50/0-5cm/tile.tif';local.parent.mkdir(parents=True)
+    local.write_bytes(b'corrupt cached tile')
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        paths=list(pool.map(lambda _:p._tile_source('sand','p50','0-5cm','tile',str(cache)),range(2)))
+    assert paths[0]==paths[1] and len(calls)==1
+    with rasterio.open(local) as src: assert src.read(1).sum()==4
+    assert not list(local.parent.glob('.polaris-*.tif'))
+
+
+def test_polaris_publishes_first_tile_before_later_failure(monkeypatch,tmp_path):
+    import cropmodel_data.soil_polaris as p
+    grid=gpd.GeoDataFrame({'ID':['00000001','00000002']},geometry=[Point(-85.5,32.5),Point(-87.5,34.5)],crs=4326)
+    def fetch(points,id_col,stat,cache):
+        pid=points.iloc[0][id_col]
+        if pid=='00000002':
+            assert (tmp_path/'soils/00000001.SOL').exists()
+            raise ConnectionError('network timeout')
+        values=dict(sand=50,clay=20,silt=30,bd=1.3,om=2,ph=6,ksat=1,theta_r=.05,theta_s=.45,alpha=.02,n=1.5)
+        return pd.DataFrame([dict(ID=pid,depth_bottom=bottom,depth_center=centre,prop=var,value=value)
+            for bottom,centre in [(5,2.5),(15,10),(30,22.5),(60,45),(100,80),(200,150)]
+            for var,value in values.items()])
+    monkeypatch.setattr(p,'_fetch_polaris',fetch)
+    with pytest.warns(UserWarning,match='preserving completed tiles'):
+        p.process_soils_polaris(grid,str(tmp_path/'mapping.csv'),str(tmp_path/'soils'),'ID')
+    assert soil_file_issue(tmp_path/'soils/00000001.SOL') is None
+    assert provider_outcomes(tmp_path/'soils')['00000002']['status']=='retryable'
+
+
+def test_sampling_policy_changes_cache_key_without_sidecars():
+    from cropmodel_data.spatial_fallback import fallback_policy_key
+    cfg=dict(input_fallback_enabled=True,input_fallback_land_mask='C:/land.tif',input_fallback_land_values=[82])
+    assert fallback_policy_key({})==''
+    assert fallback_policy_key(cfg)==fallback_policy_key(dict(cfg,input_fallback_land_values=[82.]))
+    assert fallback_policy_key(cfg)!=fallback_policy_key(dict(cfg,input_fallback_max_distance_m=250))
+
+
+def test_nearest_valid_no_mask_complete_profile_and_bounds(tmp_path):
+    from cropmodel_data.spatial_fallback import nearest_input_candidates, fallback_policy_key
+    candidates=nearest_input_candidates(-85,32,max_distance_m=100,search_step_m=50)
+    assert len(candidates)==12
+    assert [x[2] for x in candidates]==sorted(x[2] for x in candidates)
+    assert max(x[2] for x in candidates)<=100
+    assert len(nearest_input_candidates(-85,32,100,50,max_candidates=2))==2
+    assert nearest_input_candidates(-85,32,100,50,cell_size_m=10)==[]
+    with pytest.raises(ValueError):nearest_input_candidates(-85,32,search_step_m=0)
+    grid=gpd.GeoDataFrame({'ID':['00000001']},geometry=[Point(-85,32)],crs=4326)
+    calls=[]
+    def provider(gridfile,output_sol_dir,id_col):
+        point=gridfile.geometry.iloc[0];calls.append(point)
+        if len(calls)<3:return
+        _format_dssat_sol_file(profile(lon=point.x,lat=point.y),output_sol_dir)
+    wrapped=spatial_fallback_provider(provider,dict(enabled=True,mode='nearest_valid',max_distance_m=100,search_step_m=50))
+    wrapped(grid,str(tmp_path),'ID')
+    assert soil_file_issue(tmp_path/'00000001.SOL') is None
+    assert len(calls)==3 and grid.geometry.iloc[0]==Point(-85,32)
+    assert provider_outcomes(tmp_path)['00000001']['status']=='success'
+    config=dict(input_fallback_enabled=True,input_fallback_mode='nearest_valid')
+    assert fallback_policy_key(config)!=fallback_policy_key(dict(config,input_fallback_mode='nearest_valid_land'))
+    assert fallback_policy_key(config)!=fallback_policy_key(dict(config,input_fallback_search_step_m=100))
+    assert fallback_policy_key(config)==fallback_policy_key(dict(config,input_fallback_land_mask='unused.tif',input_fallback_land_values=[82]))
+    with pytest.raises(ValueError):fallback_policy_key(dict(config,input_fallback_mode='typo'))
+
+
+def test_registration_loop_preserves_provider_identity():
+    from cropmodel_data.spatial_fallback import spatial_fallback_provider
+    providers = [lambda: "first", lambda: "second"]
+    wrapped = [spatial_fallback_provider(provider, {"enabled": False}) for provider in providers]
+    assert [provider() for provider in wrapped] == ["first", "second"]
+
+
+def test_batch_transport_error_does_not_suppress_known_nodata_fallback(tmp_path):
+    grid=gpd.GeoDataFrame({'ID':['00000001','00000002']},geometry=[Point(-85,32),Point(-86,33)],crs=4326)
+    calls=[]
+    def provider(gridfile,output_sol_dir,id_col):
+        calls.append(gridfile[id_col].tolist())
+        if len(gridfile)==2:
+            record_provider_outcome(output_sol_dir,'00000001','outside_coverage','outside coverage')
+            record_provider_outcome(output_sol_dir,'00000002','retryable','connection timeout')
+            (Path(output_sol_dir)/'errors.log').write_text('connection timeout for 00000002')
+        else:
+            row=gridfile.iloc[0]
+            _format_dssat_sol_file(profile(row[id_col],row.geometry.x,row.geometry.y),output_sol_dir)
+    wrapped=spatial_fallback_provider(provider,dict(enabled=True,mode='nearest_valid',max_candidates=1))
+    wrapped(grid,str(tmp_path),'ID')
+    assert calls==[['00000001','00000002'],['00000001']]
+    assert soil_file_issue(tmp_path/'00000001.SOL') is None
+    assert provider_outcomes(tmp_path)['00000002']['status']=='retryable'

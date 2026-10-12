@@ -1,0 +1,15 @@
+testthat::test_that("DayCent weather bridge preserves leap days and native units", {
+  python <- Sys.getenv("CROPMODEL_PYTHON")
+  testthat::skip_if(!nzchar(python) || !file.exists(python), "explicit Python unavailable")
+  path <- tempfile(fileext=".wth")
+  on.exit(unlink(c(path,paste0(path,".provenance.json"))))
+  df <- data.frame(date=seq(as.Date("2000-01-01"),as.Date("2000-12-31"),by="day"),
+                   tmax_c=20,tmin_c=10,rain_mm=12.5)
+  write_daycent_weather(df,path)
+  actual <- read_daycent_weather(path)
+  testthat::expect_equal(nrow(actual),366)
+  testthat::expect_equal(actual$rain_mm,rep(12.5,366))
+  testthat::expect_equal(as.character(actual$date[60]),"2000-02-29")
+  testthat::expect_match(readLines(path)[60],"29 2 2000 60 20 10 1.25",fixed=TRUE)
+  testthat::expect_error(validate_daycent_weather(df[-60,]),"consecutive")
+})

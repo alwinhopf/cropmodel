@@ -20,6 +20,7 @@ process_soils_agmip <- function(
   numeric_only_ids = TRUE,
   numeric_width = 8
 ) {
+  provider_prepare_output(output_sol_dir, "process_soils_agmip")
   message("--- Starting AgMIP/Han DSSAT Soil Profile Extraction ---")
   process_soils_soilgrids(
     grid_points = grid_points,

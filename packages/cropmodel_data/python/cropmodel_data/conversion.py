@@ -76,4 +76,12 @@ def read_dssat_soil(path, *, soil_id=None):
         'bulk_density_g_cm3': layers['SBDM'], 'll15': layers['SLLL'], 'dul': layers['SDUL'],
         'sat': layers['SSAT'], 'soc_percent': layers['SLOC']}))
     frame.attrs['provenance'] = {**_provenance(path), 'soil_id': soil_id}
+    # Retain provider properties needed by other models; missing stays missing.
+    for source, destination in [('SLCL', 'clay_percent'), ('SLHW', 'ph'), ('SLNI', 'nitrogen_percent')]:
+        if source in layers:
+            frame[destination] = layers[source]
+    if {'SLCL', 'SLSI'}.issubset(layers):
+        frame['sand_percent'] = 100 - layers.SLCL - layers.SLSI
+    if 'SSKS' in layers:
+        frame['ksat_cm_s'] = layers.SSKS / 3600  # DSSAT cm/hour -> DayCent cm/second.
     return frame

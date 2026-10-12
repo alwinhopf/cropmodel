@@ -9,6 +9,7 @@ CHELSA_W5E5_VARS <- list(
 process_weather_chelsa_w5e5 <- function(shapefile, start_year, end_year, output_dir,
                                          id_col, lat_col, lon_col, n_cores, log_file,
                                          chelsa_nc_dir) {
+  provider_prepare_output(output_dir, "process_weather_chelsa_w5e5")
   end_year <- min(as.integer(end_year), 2016)
   message(sprintf("--- Starting CHELSA-W5E5 Processing (Years: %d-%d) ---", start_year, end_year))
   written <- process_local_netcdf_weather(shapefile, start_year, end_year, output_dir,

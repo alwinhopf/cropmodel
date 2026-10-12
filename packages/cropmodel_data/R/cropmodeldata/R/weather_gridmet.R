@@ -53,7 +53,8 @@
 
 process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir, 
                                     id_col, lat_col, lon_col, n_cores, log_file, gridmet_cache_dir,
-                                    chunk_size = 3000) { # Added chunk_size argument
+                                    chunk_size = 3000) {
+  provider_prepare_output(output_dir, "process_weather_gridmet") # Added chunk_size argument
   
   message(sprintf("--- Starting GridMET Serial Download (Years: %d-%d) ---", start_year, end_year))
   
@@ -73,7 +74,7 @@ process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir,
   years_needed <- unique(format(full_date_seq, "%Y"))
   
   # --- 2. Setup & Download ---
-  gridmet_vars <- list(TMIN = "tmmn", TMAX = "tmmx", RAIN = "pr", SRAD = "srad")
+  gridmet_vars <- list(TMIN = "tmmn", TMAX = "tmmx", RAIN = "pr", SRAD = "srad", WIND = "vs", RHMIN = "rmin", RHMAX = "rmax")
   
   if (!dir.exists(gridmet_cache_dir)) dir.create(gridmet_cache_dir, recursive = TRUE)
   options(timeout = 60000)
@@ -122,6 +123,8 @@ process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir,
   
   # Check for points falling outside the US grid
   valid_mask <- !is.na(all_cell_ids)
+  for (pid in as.character(ids[!valid_mask]))
+    record_provider_outcome(output_dir, pid, "outside_coverage", "Point outside GRIDMET grid")
   if (sum(!valid_mask) > 0) {
     message(sprintf("WARNING: %d points fall outside the GridMET coverage area. They will be skipped.", sum(!valid_mask)))
   }
@@ -168,15 +171,11 @@ process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir,
         # KEY OPTIMIZATION: Extract only for current CHUNK of cells
         vals <- .gridmet_extract_cells(r, chunk_cell_ids)
         
-        # Handle current year truncation if needed
-        days_in_this_year <- seq(as.Date(paste0(yr, "-01-01")), as.Date(paste0(yr, "-12-31")), by="day")
-        target_dates_yr <- days_in_this_year[days_in_this_year >= start_date & days_in_this_year <= end_date]
-        n_expected <- length(target_dates_yr)
-        
-        if (ncol(vals) > n_expected) {
-          vals <- vals[, 1:n_expected, drop = FALSE]
-        }
-        
+        actual_dates <- as.Date(terra::time(r))
+        target_dates_yr <- full_date_seq[format(full_date_seq, "%Y") == yr]
+        if (anyDuplicated(actual_dates) || anyNA(match(target_dates_yr, actual_dates))) stop("Incomplete GridMET yearly calendar")
+        vals <- vals[, match(target_dates_yr, actual_dates), drop = FALSE]
+
         year_matrices[[yr]] <- as.matrix(vals)
         rm(r, vals); gc() 
       }
@@ -185,17 +184,9 @@ process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir,
       rm(year_matrices); gc()
     }
     
-    # --- SYNC DATES FOR CHUNK ---
-    col_counts <- sapply(chunk_data, ncol)
-    min_cols <- min(col_counts)
-    chunk_date_seq <- full_date_seq[1:min_cols]
-    
-    for (v in names(chunk_data)) {
-      if (ncol(chunk_data[[v]]) > min_cols) {
-        chunk_data[[v]] <- chunk_data[[v]][, 1:min_cols]
-      }
-    }
-    
+    if (any(vapply(chunk_data, ncol, integer(1)) != length(full_date_seq))) stop("Incomplete GridMET variable/year downloads")
+    chunk_date_seq <- full_date_seq
+
     # --- WRITE WTH FILES (SERIAL) ---
     message("  -> Writing .WTH files...")
     
@@ -234,28 +225,17 @@ process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir,
           SRAD = srad_row * 0.0864  
         )
         
-        wth_data$TDEW <- wth_data$TMIN - 2.5
-        wth_data$RH2M <- pmin(100, pmax(20, 100 - (wth_data$TMAX - wth_data$TMIN) * 2))
-        wth_data$WIND <- -99
-        
-        tav <- DSSAT::calc_TAV(wth_data)
-        amp <- .gridmet_calc_amp(wth_data)
-        wth_data$DATE_FMT <- sprintf("%d%03d", lubridate::year(wth_data$DATE), lubridate::yday(wth_data$DATE))
-        
-        header <- sprintf(
-          "$WEATHER DATA: GridMET Data (Point ID: %s)\n@ INSI      LAT      LONG  ELEV   TAV   AMP REFHT WNDHT\n GMET  %8.4f %9.4f   -99 %5.1f %5.1f   -99   -99\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
-          point_id, lat, lon, tav, amp
-        )
+        rhmin <- chunk_data$RHMIN[i, ]; rhmax <- chunk_data$RHMAX[i, ]
+        if (any(!is.finite(rhmin)) || any(!is.finite(rhmax)) || any(rhmin < 0 | rhmax > 100 | rhmin > rhmax)) stop("Invalid GridMET humidity")
+        ea <- (6.1094*exp(17.625*wth_data$TMIN/(243.04+wth_data$TMIN))*rhmax/100 + 6.1094*exp(17.625*wth_data$TMAX/(243.04+wth_data$TMAX))*rhmin/100)/2
+        ln <- log(ea/6.1094)
+        wth_data$TDEW <- 243.04*ln/(17.625-ln)
+        wth_data$RH2M <- (rhmin + rhmax)/2
+        wth_data$WIND <- chunk_data$WIND[i, ]
+        wth_data$YEAR <- as.integer(format(wth_data$DATE, "%Y")); wth_data$MM <- as.integer(format(wth_data$DATE, "%m"))
+        wth_data$DATE <- format(wth_data$DATE, "%Y%j")
+        weather_write_wth(wth_data, point_id, lat, lon, output_dir, "GridMET (RH: extrema mean; TDEW: derived)", "GMET", wndht = 10)
 
-      # Shared formatting preserves the DSSAT separator and checks width.
-
-        lines <- sprintf("%7s%s%s%s%s%s%s%s",
-                         wth_data$DATE_FMT, .format_wth_value(wth_data$SRAD), .format_wth_value(wth_data$TMAX),
-                         .format_wth_value(wth_data$TMIN), .format_wth_value(wth_data$RAIN), .format_wth_value(wth_data$TDEW),
-                         .format_wth_value(wth_data$RH2M), .format_wth_value(wth_data$WIND))
-        
-        writeLines(c(header, gsub("-99.0", "  -99", lines, fixed=TRUE)), out_f)
-        
       }, error = function(e) {
         # Log error but continue
         write(paste("Error on point", point_id, ":", e$message), file = log_file, append = TRUE)

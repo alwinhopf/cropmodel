@@ -4,6 +4,11 @@ Independent calibration algorithms, observation sources, diagnostics, DSSAT and 
 it requires no `dssatcalibrator`, `dssatengine`, `dssatutils`, or
 `cropmodelcalibrator` repository or installed package.
 
+DayCent calibration uses `calibrate_specs` and the shared runtime adapter, including
+candidate-specific initialization and dated harvest matching. Python/R task APIs
+share sampling, Bayesian, optimization, surrogate and multiobjective engines.
+See [DayCent integration](../../DAYCENT_GUIDE.md) for study setup and validation limits.
+
 The cropmodel stack has three installable Python packages and three R packages:
 `cropmodel_data` / `cropmodeldata`, `cropmodel_runtime` / `cropmodelruntime`, and
 `cropmodel_calibration` / `cropmodelcalibration`. They share functionality with

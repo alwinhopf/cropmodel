@@ -11,6 +11,7 @@ SILO_WEATHER_VARS <- list(
 process_weather_silo <- function(shapefile, start_year, end_year, output_dir,
                                  id_col, lat_col, lon_col, n_cores, log_file,
                                  silo_nc_dir) {
+  provider_prepare_output(output_dir, "process_weather_silo")
   message(sprintf("--- Starting SILO Processing (Years: %d-%d) ---", start_year, end_year))
   written <- process_local_netcdf_weather(shapefile, start_year, end_year, output_dir,
                                           id_col, lat_col, lon_col, log_file,

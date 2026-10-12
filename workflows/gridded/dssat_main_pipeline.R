@@ -67,6 +67,11 @@ detect_project_dir <- function() {
 
 MAIN_PROJECT_DIR <- detect_project_dir()
 CODE_ROOT_DIR <- MAIN_PROJECT_DIR
+local_cropmodel_library <- Sys.getenv("CROPMODEL_R_LIBRARY",unset="")
+if(nzchar(local_cropmodel_library)) {
+  if(!dir.exists(local_cropmodel_library)) stop("Selected CROPMODEL_R_LIBRARY does not exist: ",local_cropmodel_library)
+  .libPaths(c(local_cropmodel_library,.libPaths()))
+}
 
 message(sprintf("Running engine code from: %s", CODE_ROOT_DIR))
 
@@ -129,6 +134,18 @@ local({
   }
 })
 if (!exists("cfg_get")) stop("Could not load config_loader.R from ", CODE_ROOT_DIR)
+
+# Dispatch before DSSAT-specific setup and dependency/executable discovery.
+if (identical(tolower(as.character(cfg_get("model", "dssat"))), "daycent")) {
+  study <- as.character(cfg_get("daycent_study_config", ""))
+  if (!nzchar(study)) stop("DayCent requires daycent_study_config")
+  if (!grepl("^([A-Za-z]:|/|~)", study)) study <- file.path(CODE_ROOT_DIR, study)
+  result <- cropmodelruntime::run_daycent_study(normalizePath(study, mustWork=TRUE))
+  cat(jsonlite::toJSON(result, auto_unbox=TRUE, pretty=TRUE), "\n")
+  if (length(result$failures) || (!is.null(result$failed) && result$failed > 0)) stop("DayCent study has failed sites")
+  if (!interactive()) quit(save="no", status=0L)
+  stop("DayCent study complete; run from Rscript for batch execution", call.=FALSE)
+}
 
 resolve_config_path <- function(path, base = CODE_ROOT_DIR) {
   path <- trimws(as.character(if (is.null(path)) "" else path))
@@ -355,6 +372,9 @@ AGCFSR_NC_DIR      <- cfg_get("agcfsr_nc_dir", file.path(INPUT_ROOT_DIR, "agcfsr
 SILO_NC_DIR        <- cfg_get("silo_nc_dir", file.path(INPUT_ROOT_DIR, "silo_netcdf"))
 PRISM_CACHE_DIR    <- cfg_get("prism_cache_dir", file.path(INPUT_ROOT_DIR, "prism_cache"))
 PRISM_BACKEND      <- cfg_get("prism_backend", "acis")
+PRISM_SRAD_METHOD <- cfg_get("prism_srad_method", "bristow_campbell")
+PRISM_POINT_CHUNK_SIZE <- as.integer(cfg_get("prism_point_chunk_size", 32))
+EOBS_VERSION <- as.character(cfg_get("eobs_version", "30.0e"))
 MSWX_NC_DIR        <- cfg_get("mswx_nc_dir", file.path(INPUT_ROOT_DIR, "mswx_netcdf"))
 MSWEP_NC_DIR       <- cfg_get("mswep_nc_dir", file.path(INPUT_ROOT_DIR, "mswep_netcdf"))
 CRUJRA_NC_DIR      <- cfg_get("crujra_nc_dir", file.path(INPUT_ROOT_DIR, "crujra_netcdf"))
@@ -370,7 +390,9 @@ WOSIS_PROFILE_CSV      <- cfg_get("wosis_profile_csv", file.path(INPUT_ROOT_DIR,
 # 4. Construct Dynamic Folder Names
 # > Soil & Weather folders: Named by [Location]_[Resolution]_[Source]
 .CACHE_IDENTITY <- gsub("[^A-Za-z0-9_-]", "_", trimws(as.character(cfg_get("cache_identity", ""))))
-.CACHE_SUFFIX <- if (nzchar(.CACHE_IDENTITY)) paste0("_", substr(.CACHE_IDENTITY, 1L, 16L)) else ""
+.CACHE_SUFFIX <- if (nzchar(.CACHE_IDENTITY)) paste0("_", substr(.CACHE_IDENTITY, 1L, 48L)) else ""
+.sampling_key <- cropmodeldata::fallback_policy_key(list(input_fallback_mode=cfg_get("input_fallback_mode","nearest_valid_land"),input_fallback_search_step_m=cfg_get("input_fallback_search_step_m",50),input_fallback_enabled=cfg_get("input_fallback_enabled",FALSE), input_fallback_land_mask=cfg_get("input_fallback_land_mask",""), input_fallback_land_values=cfg_get("input_fallback_land_values",list()), input_fallback_max_distance_m=cfg_get("input_fallback_max_distance_m",500), input_fallback_max_candidates=cfg_get("input_fallback_max_candidates",10000), input_fallback_within_cell=cfg_get("input_fallback_within_cell",TRUE), input_fallback_cell_crs=cfg_get("input_fallback_cell_crs","EPSG:5070")))
+if(nzchar(.sampling_key) && !endsWith(.CACHE_IDENTITY,.sampling_key)) .CACHE_SUFFIX <- paste0(.CACHE_SUFFIX,"_",.sampling_key)
 SOIL_BASENAME <- paste0(GRID_BASE_NAME, "_", SOIL_SOURCE, .CACHE_SUFFIX)
 WEATHER_DIR_NAME <- paste0(GRID_BASE_NAME, "_", WEATHER_SOURCE, .CACHE_SUFFIX)
 
@@ -553,6 +575,7 @@ ZIP_FOR_HPC <- isTRUE(as.logical(cfg_get("zip_for_hpc", FALSE)))
 # --- 7. Switches ---
 RUN_STEP_1_SOILS <- isTRUE(as.logical(cfg_get("run_step_1_soils", TRUE))) # Set to FALSE to only use already downloaded soil files
 RUN_STEP_2_WEATHER <- isTRUE(as.logical(cfg_get("run_step_2_weather", TRUE)))  # Set to FALSE to only use already downloaded weather files
+CHECK_PROVENANCE <- isTRUE(as.logical(cfg_get("check_provenance", TRUE)))
 DOWNLOAD_ONLY <- isTRUE(as.logical(cfg_get("download_only", FALSE))) # Stop after input processing; never create DSSAT run folders
 RUN_DSSAT_EXECUTION <- isTRUE(as.logical(cfg_get("run_dssat_execution", TRUE))) # Set to FALSE for HPC preparation
 CLEANUP_RUN_FOLDERS <- isTRUE(as.logical(cfg_get("cleanup_run_folders", FALSE))) # Set to TRUE to delete all simulation folders after run
@@ -952,25 +975,14 @@ is_wth_valid <- function(id, dir, end_yr, start_yr = NULL) {
 
 # --- Helper: Clean Invalid Soil Files ---
 clean_invalid_soils <- function(dir, ids) {
-  if (!dir.exists(dir)) return()
+  if (!dir.exists(dir)) return(invisible(NULL))
   for (id in ids) {
     f <- file.path(dir, paste0(id, ".SOL"))
-    if (file.exists(f)) {
-      is_valid <- tryCatch({
-        if (file.info(f)$size == 0) FALSE
-        else {
-          lines <- readLines(f, n = 5, warn = FALSE, encoding = "UTF-8")
-          if (length(lines) == 0) FALSE
-          else if (any(grepl("ERROR", lines, ignore.case = TRUE))) FALSE
-          else if (!any(grepl("^\\s*\\*", lines))) FALSE
-          else TRUE
-        }
-      }, error = function(e) FALSE)
-      
-      if (!is_valid) {
-        message(sprintf("Deleting invalid/empty soil file: %s", f))
-        unlink(f)
-      }
+    if (!file.exists(f)) next
+    issue <- cropmodeldata::soil_file_issue(f)
+    if (!is.null(issue)) {
+      message(sprintf("Removing invalid derived soil profile %s: %s", id, issue))
+      if (unlink(f) != 0L || file.exists(f)) stop("Cannot remove invalid derived soil profile: ", f)
     }
   }
 }
@@ -1390,6 +1402,27 @@ apply_cropland_mask <- function(points_sf, raster_file, grid_spacing_m, classes,
 #-----------------------------------------------------------------------
 # STEP 0: CREATE GRIDFILE
 #-----------------------------------------------------------------------
+
+# Optional native R twin; wrap every public point provider through one contract.
+.fallback_mask <- as.character(cfg_get("input_fallback_land_mask", ""))
+if (nzchar(.fallback_mask) && !grepl("^([A-Za-z]:|/|\\\\)", .fallback_mask))
+  .fallback_mask <- file.path(CODE_ROOT_DIR, .fallback_mask)
+ .fallback_repair_config <- setNames(lapply(c("repair_weather_missing_values","repair_weather_date_gaps","repair_weather_temperature_inversions","weather_repair_max_gap_days","weather_repair_window_days","weather_repair_variables","weather_repair_inversion_method","weather_repair_max_inversion_c"), function(k) cfg_get(k, NULL)), c("repair_weather_missing_values","repair_weather_date_gaps","repair_weather_temperature_inversions","weather_repair_max_gap_days","weather_repair_window_days","weather_repair_variables","weather_repair_inversion_method","weather_repair_max_inversion_c"))
+.fallback_options <- list(
+  repair = function(directory, ids) cropmodeldata::repair_fallback_weather(directory, ids, .fallback_repair_config),
+  enabled = isTRUE(as.logical(cfg_get("input_fallback_enabled", FALSE))),
+  mode = as.character(cfg_get("input_fallback_mode", "nearest_valid_land")),
+  search_step_m = as.numeric(cfg_get("input_fallback_search_step_m", 50)),
+  land_mask = .fallback_mask,
+  land_values = unlist(cfg_get("input_fallback_land_values", list())),
+  max_distance_m = as.numeric(cfg_get("input_fallback_max_distance_m", 500)),
+  max_candidates = as.integer(cfg_get("input_fallback_max_candidates", 10000)),
+  cell_size_m = if (isTRUE(as.logical(cfg_get("input_fallback_within_cell", TRUE)))) GRID_SPACING_METERS else NULL,
+  cell_crs = as.character(cfg_get("input_fallback_cell_crs", "EPSG:5070")),
+  log_file = file.path(RESULTS_ROOT_DIR, "sampling_fallback.log"))
+for (.provider_name in grep("^process_(weather|soils)_", getNamespaceExports("cropmodeldata"), value=TRUE))
+  assign(.provider_name, cropmodeldata::spatial_fallback_provider(getExportedValue("cropmodeldata", .provider_name), .fallback_options))
+
 message("STEP 0: PREPARING GRIDFILE / POINTS")
 setwd(OUTPUT_ROOT_DIR)
 dir.create(GRIDPOINTS_OUTPUT_DIR, recursive = TRUE, showWarnings = FALSE)
@@ -1541,7 +1574,7 @@ save_unresolvable_point_ids <- function(cache_path, new_ids, reasons = NULL) {
       } else {
         "unresolvable_or_out_of_bounds"
       }
-      status <- if (grepl("^no-(soil|layers|coverage|tabular):", rsn)) "permanent" else "retryable"
+      status <- if (grepl("^no-(soil|layers|coverage|tabular):|^outside_coverage", rsn)) "permanent" else "retryable"
       existing_data[[pid]] <- list(reason = rsn, status = status, updated_at = tstr)
     }
     jsonlite::write_json(existing_data, cache_path, pretty = TRUE, auto_unbox = TRUE)
@@ -1571,6 +1604,10 @@ remove_unresolvable_point_ids <- function(cache_path, ids_to_remove) {
 # STEP 1: SOIL DATA
 #-----------------------------------------------------------------------
 message("STEP 1: PROCESSING SOIL DATA")
+.input_soil_lock <- cropmodeldata::acquire_input_lock(file.path(SOIL_ROOT_DIR, paste0(SOIL_BASENAME, "_individual_SOL")))
+# Completion exclusions exist even when providers are disabled and inputs are reused.
+soil_unresolvable_file <- file.path(CENTRAL_SOIL_DIR,paste0(SOIL_BASENAME,"_unresolvable.json"))
+unresolvable_soil_ids <- load_soil_exclusions(soil_unresolvable_file)
 if (RUN_STEP_1_SOILS) {
   dir.create(CENTRAL_SOIL_DIR, showWarnings = FALSE, recursive = TRUE)
   # Uses new naming: [Location]_[Res]_[Source]
@@ -1582,6 +1619,7 @@ if (RUN_STEP_1_SOILS) {
   dir.create(individual_sol_output_folder, recursive = TRUE, showWarnings = FALSE)
   soil_unresolvable_file <- file.path(CENTRAL_SOIL_DIR, paste0(SOIL_BASENAME, "_unresolvable.json"))
   unresolvable_soil_ids <- load_soil_exclusions(soil_unresolvable_file)
+  clean_invalid_soils(individual_sol_output_folder, as.character(gridfile[[POINT_ID_COLUMN]]))
 
   # Check for provider-generated failure CSV and harvest permanent failures
   soil_fail_csv <- file.path(CENTRAL_SOIL_DIR, paste0(SOIL_BASENAME, "_download_failures.csv"))
@@ -1599,7 +1637,8 @@ if (RUN_STEP_1_SOILS) {
     }, error = function(e) {})
   }
   
-  if (SOIL_SOURCE %in% PER_POINT_SOIL) {
+  # File naming and provider dispatch are separate contracts.
+  if (SOIL_SOURCE %in% c("SSURGO", "GNATSGO", "ISDASOIL", "LUCAS", "SSURGO_ALDERMAN")) {
     # All of these write one Saxton-&-Rawls .SOL per point named by point ID, so
     # the combine/retry logic is shared. gNATSGO fills SSURGO's US gaps;
     # iSDAsoil = Africa 30 m; LUCAS = EU topsoil (needs lucas_csv).
@@ -1619,10 +1658,8 @@ if (RUN_STEP_1_SOILS) {
       ISDASOIL = process_soils_isdasoil,
       LUCAS    = function(gridfile, csv, indiv, cores, idc, latc, lonc, fmt)
                    process_soils_lucas(gridfile, csv, indiv, cores, idc, latc, lonc, fmt, lucas_csv = LUCAS_CSV))
-    if (CHECK_SOIL_DOWNLOADS) {
-      ids <- as.character(gridfile[[POINT_ID_COLUMN]])
-      clean_invalid_soils(individual_sol_output_folder, ids)
-    }
+    ids <- as.character(gridfile[[POINT_ID_COLUMN]])
+    clean_invalid_soils(individual_sol_output_folder, ids)
     
     max_retries <- max(1L, SOIL_DOWNLOAD_RETRIES)
     retry_count <- 0
@@ -1655,13 +1692,12 @@ if (RUN_STEP_1_SOILS) {
         .soil_fn(gridfile, soilfile_CSV, individual_sol_output_folder, SOIL_CORES,
                  POINT_ID_COLUMN, LAT_COLUMN, LONG_COLUMN, format_SQL_in_statement)
 
+        clean_invalid_soils(individual_sol_output_folder, ids)
         combine_sol_files_local(individual_sol_output_folder, soilfile_DSSAT)
         
         retry_count <- retry_count + 1
         
-        if (CHECK_SOIL_DOWNLOADS) {
-          clean_invalid_soils(individual_sol_output_folder, ids)
-        }
+        clean_invalid_soils(individual_sol_output_folder, ids)
 
         # Refresh failure harvest
         if (file.exists(soil_fail_csv)) {
@@ -1716,21 +1752,10 @@ if (RUN_STEP_1_SOILS) {
                      id_col = POINT_ID_COLUMN)
   } else if (SOIL_SOURCE == "SOILGRIDS_ONLINE") {
     ids <- as.character(gridfile[[POINT_ID_COLUMN]])
-    if (CHECK_SOIL_DOWNLOADS) {
-      clean_invalid_soils(individual_sol_output_folder, ids)
-    }
+    clean_invalid_soils(individual_sol_output_folder, ids)
     sg_log <- file.path(individual_sol_output_folder, "soil_processing_errors.log")
-    if (file.exists(sg_log)) {
-      tryCatch({
-        sg_lines <- readLines(sg_log, warn = FALSE)
-        err_lines <- grep("SKIPPED:\\s*ID:\\s*(\\w+)", sg_lines, value = TRUE)
-        if (length(err_lines) > 0) {
-          err_ids <- sub("^.*SKIPPED:\\s*ID:\\s*(\\w+).*$", "\\1", err_lines)
-          save_unresolvable_point_ids(soil_unresolvable_file, err_ids, err_lines)
-          unresolvable_soil_ids <- unique(c(unresolvable_soil_ids, err_ids))
-        }
-      }, error = function(e) {})
-    }
+    # Historical SKIPPED records may be transient raster-read failures.
+    # Only load_soil_exclusions() can classify a point as permanent.
     existing_files <- tools::file_path_sans_ext(list.files(individual_sol_output_folder, pattern = "\\.SOL$"))
     accounted_ids <- union(existing_files, unresolvable_soil_ids)
     missing_mask <- !(ids %in% accounted_ids)
@@ -1767,32 +1792,11 @@ if (RUN_STEP_1_SOILS) {
         
         retry_count <- retry_count + 1
         
-        if (file.exists(sg_log)) {
-          tryCatch({
-            sg_lines <- readLines(sg_log, warn = FALSE)
-            err_lines <- grep("SKIPPED:\\s*ID:\\s*(\\w+)", sg_lines, value = TRUE)
-            if (length(err_lines) > 0) {
-              err_ids <- sub("^.*SKIPPED:\\s*ID:\\s*(\\w+).*$", "\\1", err_lines)
-              save_unresolvable_point_ids(soil_unresolvable_file, err_ids, err_lines)
-              unresolvable_soil_ids <- unique(c(unresolvable_soil_ids, err_ids))
-            }
-          }, error = function(e) {})
-        }
-
-        if (CHECK_SOIL_DOWNLOADS) {
-          ids_left <- as.character(points_to_process[[POINT_ID_COLUMN]])
-          clean_invalid_soils(individual_sol_output_folder, ids_left)
-          if (!ok) break
-          existing_left <- tools::file_path_sans_ext(list.files(individual_sol_output_folder, pattern = "\\.SOL$"))
-          accounted_left <- union(existing_left, unresolvable_soil_ids)
-          missing_left_mask <- !(ids_left %in% accounted_left)
-          points_to_process <- points_to_process[missing_left_mask, ]
-        } else {
-          existing_left <- tools::file_path_sans_ext(list.files(individual_sol_output_folder, pattern = "\\.SOL$"))
-          ids_left <- as.character(points_to_process[[POINT_ID_COLUMN]])
-          accounted_left <- union(existing_left, unresolvable_soil_ids)
-          points_to_process <- points_to_process[!(ids_left %in% accounted_left), ]
-        }
+        ids_left <- as.character(points_to_process[[POINT_ID_COLUMN]])
+        clean_invalid_soils(individual_sol_output_folder, ids_left)
+        existing_left <- tools::file_path_sans_ext(list.files(individual_sol_output_folder, pattern = "\\.SOL$"))
+        accounted_left <- union(existing_left, unresolvable_soil_ids)
+        points_to_process <- points_to_process[!(ids_left %in% accounted_left), ]
       }
       
       if (nrow(points_to_process) > 0) {
@@ -1827,6 +1831,7 @@ if (RUN_STEP_1_SOILS) {
     # streamed via GDAL /vsicurl. Water limits come from POLARIS's van Genuchten
     # curve (stat=p50 deterministic). Resume by skipping points already on disk.
     ids <- as.character(gridfile[[POINT_ID_COLUMN]])
+    clean_invalid_soils(individual_sol_output_folder, ids)
     existing_files <- tools::file_path_sans_ext(
       list.files(individual_sol_output_folder, pattern = "\\.SOL$"))
     accounted_ids <- union(existing_files, unresolvable_soil_ids)
@@ -1848,13 +1853,14 @@ if (RUN_STEP_1_SOILS) {
         warning(sprintf("POLARIS extraction failed for this batch (%d point(s)): %s",
                         nrow(points_to_process), conditionMessage(e)))
       })
+      clean_invalid_soils(individual_sol_output_folder, ids)
       # Mark points that still failed as unresolvable
       new_existing <- tools::file_path_sans_ext(
         list.files(individual_sol_output_folder, pattern = "\\.SOL$"))
       failed_ids <- setdiff(points_to_process[[POINT_ID_COLUMN]], new_existing)
       if (length(failed_ids) > 0) {
-        save_unresolvable_point_ids(soil_unresolvable_file, failed_ids, "polaris_read_failed_or_out_of_bounds")
-        unresolvable_soil_ids <- unique(c(unresolvable_soil_ids, failed_ids))
+        remove_unresolvable_point_ids(soil_unresolvable_file, failed_ids)
+        message(sprintf("POLARIS retryable missing profiles: %d", length(failed_ids)))
       }
     }
 
@@ -1910,8 +1916,10 @@ if (RUN_STEP_1_SOILS) {
 #-----------------------------------------------------------------------
 # STEP 2: WEATHER DATA
 #-----------------------------------------------------------------------
+cropmodeldata::release_input_lock(.input_soil_lock)
 message("STEP 2: DOWNLOADING WEATHER DATA")
 output_dir <- file.path(CENTRAL_WEATHER_DIR, WEATHER_DIR_NAME)
+.input_weather_lock <- cropmodeldata::acquire_input_lock(output_dir)
 apply_weather_repairs <- function(target_ids = NULL) {
   if (!dir.exists(output_dir)) return()
   repair_log <- file.path(output_dir, "weather_repair.log")
@@ -1979,6 +1987,10 @@ if (dir.exists(output_dir)) {
 }
 
 
+# Completion exclusions exist even when weather download is disabled.
+weather_unresolvable_file <- file.path(output_dir,"unresolvable_points.json")
+weather_retryable_file <- file.path(output_dir,"retryable_weather_points.json")
+unresolvable_weather_ids <- load_weather_exclusions(weather_unresolvable_file)
 if (RUN_STEP_2_WEATHER) {
   dir.create(CENTRAL_WEATHER_DIR, showWarnings = FALSE, recursive = TRUE)
   
@@ -2045,6 +2057,7 @@ if (RUN_STEP_2_WEATHER) {
                           n_cores = WEATHER_CORES, 
                           log_file = log_file)
       
+      tryCatch({
       if (WEATHER_SOURCE == "DAYMET") do.call(process_weather_daymet, common_args)
       else if (WEATHER_SOURCE == "NASA_POWER") do.call(process_weather_nasapower, common_args)
       else if (WEATHER_SOURCE == "GRIDMET") do.call(process_weather_gridmet, c(common_args, list(gridmet_cache_dir = GRIDMET_CACHE_DIR)))
@@ -2087,7 +2100,7 @@ if (RUN_STEP_2_WEATHER) {
       else if (WEATHER_SOURCE == "EOBS")
         do.call(process_weather_eobs, c(common_args, list(eobs_nc_dir = EOBS_NC_DIR,
                                                           eobs_cache_dir = EOBS_CACHE_DIR,
-                                                          eobs_use_cds = EOBS_USE_CDS)))
+                                                          eobs_use_cds = EOBS_USE_CDS, eobs_version = EOBS_VERSION)))
       else if (WEATHER_SOURCE == "XAVIER")
         do.call(process_weather_xavier, c(common_args, list(xavier_nc_dir = XAVIER_NC_DIR)))
       else if (WEATHER_SOURCE == "CMFD")
@@ -2102,7 +2115,7 @@ if (RUN_STEP_2_WEATHER) {
         do.call(process_weather_silo, c(common_args, list(silo_nc_dir = SILO_NC_DIR)))
       else if (WEATHER_SOURCE == "PRISM")
         do.call(process_weather_prism, c(common_args, list(prism_cache_dir = PRISM_CACHE_DIR,
-                                                         backend = PRISM_BACKEND)))
+                                                         backend = PRISM_BACKEND, srad_method = PRISM_SRAD_METHOD, point_chunk_size = PRISM_POINT_CHUNK_SIZE)))
       else if (WEATHER_SOURCE == "MSWX")
         do.call(process_weather_mswx, c(common_args, list(mswx_nc_dir = MSWX_NC_DIR)))
       else if (WEATHER_SOURCE == "MSWEP")
@@ -2112,8 +2125,29 @@ if (RUN_STEP_2_WEATHER) {
       else if (WEATHER_SOURCE == "TERRACLIMATE")
         do.call(process_weather_terraclimate, c(common_args, list(terraclimate_nc_dir = TERRACLIMATE_NC_DIR)))
 
+      }, error = function(e) {
+        # Catch only transient provider failures. Configuration/logic errors stay fatal.
+        transient <- inherits(e, "dssat_connectivity_error") ||
+          cropmodeldata:::.provider_transient(e)
+        if (!transient) stop(e)
+        msg <- sprintf("Weather provider %s attempt %d/%d interrupted: %s. Rechecking completed files before retry.",
+                       WEATHER_SOURCE, retry_count + 1L, max_retries, conditionMessage(e))
+        write(msg, file = log_file, append = TRUE)
+        warning(msg, call. = FALSE)
+      })
+
       retry_count <- retry_count + 1
       
+      .outcomes <- cropmodeldata::provider_outcomes(output_dir)
+      .outside <- as.character(points_to_process[[POINT_ID_COLUMN]])
+      .outside <- .outside[vapply(.outside, function(id) identical(.outcomes[[id]]$status, "outside_coverage"), logical(1))]
+      if (length(.outside)) {
+        save_unresolvable_point_ids(weather_unresolvable_file, .outside, "outside_coverage")
+        remove_unresolvable_point_ids(weather_retryable_file, .outside)
+        unresolvable_weather_ids <- union(unresolvable_weather_ids, .outside)
+        points_to_process <- points_to_process[!as.character(points_to_process[[POINT_ID_COLUMN]]) %in% .outside,,drop=FALSE]
+      }
+
       # Run configured repairs on newly written points before checking validity
       apply_weather_repairs(points_to_process[[POINT_ID_COLUMN]])
 
@@ -2251,6 +2285,7 @@ if (EXTEND_WEATHER_DATA) {
   }
 }
 
+cropmodeldata::release_input_lock(.input_weather_lock)
 if (DOWNLOAD_ONLY) {
   coverage <- list()
   point_ids <- as.character(gridfile[[POINT_ID_COLUMN]])
@@ -2320,14 +2355,14 @@ RUN_PROVENANCE <- list(
   boundary = .hash_file_set(file.path(SHAPEFILE_DIR, BOUNDARY_SHAPEFILE_NAME)),
   cropland = .hash_file_set(if (nzchar(CROPLAND_RASTER_FILE)) resolve_config_path(CROPLAND_RASTER_FILE, CODE_ROOT_DIR) else ""),
   template = .hash_file_set(TEMPLATE_FILE_PATH),
-  external_soil = .hash_file_set(EXTERNAL_SOIL_FILE),
+  external_soil = if (CHECK_PROVENANCE) .hash_file_set(EXTERNAL_SOIL_FILE) else NULL,
   resolved_inputs = list(
-    weather_wth = .hash_file_set(list.files(output_dir, pattern = "[.]WTH$", full.names = TRUE)),
-    soil_sol = .hash_file_set(list.files(
+    weather_wth = if (CHECK_PROVENANCE) .hash_file_set(list.files(output_dir, pattern = "[.]WTH$", full.names = TRUE)) else NULL,
+    soil_sol = if (CHECK_PROVENANCE) .hash_file_set(list.files(
       file.path(CENTRAL_SOIL_DIR, paste0(SOIL_BASENAME, "_individual_SOL")),
       pattern = "[.]SOL$", full.names = TRUE
-    )),
-    soil_mapping = .hash_file_set(file.path(CENTRAL_SOIL_DIR, paste0(SOIL_BASENAME, ".CSV"))),
+    )) else NULL,
+    soil_mapping = if (CHECK_PROVENANCE) .hash_file_set(file.path(CENTRAL_SOIL_DIR, paste0(SOIL_BASENAME, ".CSV"))) else NULL,
     dssat_executable = .hash_file_set(DSSAT_EXE_PATH),
     dssatpro = .hash_file_set(file.path(dirname(DSSAT_EXE_PATH), "DSSATPRO.V48")),
     support_files = .hash_file_set(list.files(
@@ -2555,6 +2590,17 @@ create_folders_and_files <- function(i) {
   }
 }
 
+source(file.path(R_SCRIPTS_DIR, "scenario_completion.R"), local = TRUE)
+.expected_treatments <- if (length(TREATMENT_LIST)) as.integer(TREATMENT_LIST) else seq.int(TREATMENT_START, TREATMENT_END)
+.point_signatures <- if (CHECK_PROVENANCE) point_input_signatures(gridfile, POINT_ID_COLUMN,
+  file.path(CENTRAL_SOIL_DIR,paste0(SOIL_BASENAME,"_individual_SOL")),output_dir) else list()
+if (RESUME_DSSAT_RUNS) restore_aggregate_points(FINAL_RESULTS_PATH, DSSAT_RUN_DIR,
+  RUN_PROVENANCE, .expected_treatments, as.character(points[[POINT_ID_COLUMN]]), .point_signatures)
+
+validate_cached_point_results(DSSAT_RUN_DIR, as.character(points[[POINT_ID_COLUMN]]), .expected_treatments)
+
+if (RUN_DSSAT_EXECUTION) start_completion(FINAL_RESULTS_PATH)
+
 # --- 3.4. Execute Folder Creation ---
 message("Creating/verifying simulation folders...")
 ids_to_create_indices <- 1:nrow(points)
@@ -2722,6 +2768,7 @@ if (RUN_DSSAT_EXECUTION) {
       point_attrs <- point_attrs[, keep_cols, drop = FALSE]
       names(point_attrs)[names(point_attrs) == POINT_ID_COLUMN] <- "point_id"
       point_attrs$point_id <- as.character(point_attrs$point_id)
+      final_data <- final_data[, setdiff(names(final_data), setdiff(names(point_attrs), "point_id")), drop=FALSE]
       final_data <- dplyr::left_join(final_data, point_attrs, by = "point_id")
       if ("cell_ha" %in% names(final_data)) final_data$gridcell_area_ha <- final_data$cell_ha
       if ("crop_ha" %in% names(final_data)) final_data$cropland_ha <- final_data$crop_ha
@@ -2732,9 +2779,14 @@ if (RUN_DSSAT_EXECUTION) {
         final_data$top_weight_production_kg <- final_data$top_weight_kg_ha * final_data$cropland_ha
       }
     }
-    write_csv(final_data, FINAL_RESULTS_PATH)
-    jsonlite::write_json(RUN_PROVENANCE, paste0(FINAL_RESULTS_PATH, ".manifest.json"),
-                         auto_unbox = TRUE, pretty = TRUE, null = "null")
+    .result_stage <- tempfile(".results-", tmpdir = dirname(FINAL_RESULTS_PATH))
+    write_csv(final_data, .result_stage)
+    if (!file.rename(.result_stage, FINAL_RESULTS_PATH)) stop("Could not publish combined results")
+    publish_completion(FINAL_RESULTS_PATH, final_data, as.character(gridfile[[POINT_ID_COLUMN]]), .expected_treatments,
+                       union(unresolvable_soil_ids, unresolvable_weather_ids), RUN_PROVENANCE, .point_signatures)
+    .manifest_stage <- tempfile(".manifest-",tmpdir=dirname(FINAL_RESULTS_PATH))
+    jsonlite::write_json(RUN_PROVENANCE, .manifest_stage,auto_unbox=TRUE,pretty=TRUE,null="null")
+    if(!file.rename(.manifest_stage,paste0(FINAL_RESULTS_PATH,".manifest.json"))) stop("Could not publish scenario identity")
     message(sprintf("Results combined: %d rows -> %s", nrow(final_data), FINAL_RESULTS_PATH))
   } else {
     diagnostic_location <- if (ARCHIVE_FAILED_RUN_FOLDERS && failed_archive_created) {
@@ -2874,8 +2926,8 @@ if (RUN_DSSAT_EXECUTION) {
 
 #-----------------------------------------------------------------------
 # STEP 4: VISUALIZE RESULTS
-#-----------------------------------------------------------------------
-if (RUN_DSSAT_EXECUTION) {
+# Single-point runs skip maps.                   
+if (RUN_DSSAT_EXECUTION && nrow(gridfile) > 1L) {
   message(sprintf("\n%s\nSTEP 4: VISUALIZING RESULTS\n%s", paste(rep("=", 60), collapse = ""), paste(rep("=", 60), collapse = "")))
   
   library(readr); library(dplyr); library(ggplot2); library(sf); library(tools)

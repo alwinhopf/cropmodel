@@ -150,6 +150,8 @@ def process_soils_isdasoil(
     All points are sampled in a few batched COG passes (one per property), which
     is far faster than per-point HTTP for SoilGrids-style sources.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir_individual, "process_soils_isdasoil")
     import geopandas as gpd
     from pyproj import Transformer
 

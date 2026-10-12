@@ -38,6 +38,7 @@ import pandas as pd
 import requests
 
 from .soil_ssurgo import (
+    _validate_usda_profile,
     _LAYER_RANGES,
     _calc_layer_props,
     _failure,
@@ -130,6 +131,7 @@ def _gnatsgo_mukey(lat: float, lon: float, buffer_m: float = 45.0,
 
 def _write_sol(profile: pd.DataFrame, output_dir: str) -> None:
     """Write one DSSAT .SOL file from a profile DataFrame (gNATSGO header)."""
+    _validate_usda_profile(profile)
     soil_id = str(profile["ID"].iloc[0])
     lat = profile["latitude"].iloc[0]
     lon = profile["longitude"].iloc[0]
@@ -166,8 +168,8 @@ def _write_sol(profile: pd.DataFrame, output_dir: str) -> None:
             f"   -99   -99   -99   -99   -99   -99"
         )
     lines.append("")
-    with open(path, "w") as fh:
-        fh.write("\n".join(lines) + "\n")
+    from .weather_gridded_common import atomic_write_weather
+    atomic_write_weather(path, "\n".join(lines) + "\n")
 
 
 # ---------------------------------------------------------------------------
@@ -287,6 +289,8 @@ def process_soils_gnatsgo(
     Smart-resume: points that already have a .SOL are skipped. Mirrors
     ``process_soils_ssurgo`` exactly (same signature, chunking, failure log).
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir_individual, "process_soils_gnatsgo")
     print("Starting gNATSGO Processing (Smart Resume Mode)...")
     os.makedirs(output_dir_individual, exist_ok=True)
 

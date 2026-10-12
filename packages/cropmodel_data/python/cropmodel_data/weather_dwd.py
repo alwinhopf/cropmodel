@@ -214,6 +214,8 @@ def _write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
     *df* must contain DATE (YYYYDOY str), SRAD, TMAX, TMIN, RAIN, TDEW, RH2M, WIND.
     """
     df = df.copy()
+    from .weather_gridded_common import validate_daily_forcing
+    validate_daily_forcing(df)
     tav = _calc_tav(df)
     amp = _calc_amp(df)
     elev_str = f"{elev:5.0f}" if (elev is not None and np.isfinite(elev)) else "  -99"
@@ -234,9 +236,8 @@ def _write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
         line = line.replace(" -99.0", "   -99")
         lines.append(line)
     out_path = os.path.join(output_dir, f"{pid}.WTH")
-    with open(out_path, "w") as fh:
-        fh.write(header + "\n")
-        fh.write("\n".join(lines) + "\n")
+    from .weather_gridded_common import atomic_write_weather
+    atomic_write_weather(out_path, header + "\n" + "\n".join(lines) + "\n")
     return out_path
 
 
@@ -289,6 +290,8 @@ def process_weather_dwd(
     (within *max_station_km*) is used. Station downloads are cached and shared, so
     many nearby points reuse one fetch. SRAD is estimated from sunshine duration.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_dwd")
     os.makedirs(output_dir, exist_ok=True)
     os.makedirs(dwd_cache_dir, exist_ok=True)
     end_year = min(end_year, date.today().year)
@@ -349,9 +352,12 @@ def process_weather_dwd(
                 if daily.empty:
                     continue
                 f = _build_point_frame(daily, stations.iloc[k]["lat"], start_year, end_year)
-                if (not f.empty and len(f) >= 30
-                        and f["RAIN"].notna().any()):  # need a usable record
-                    frame = f; used = stations.iloc[k]; break
+                from .weather_gridded_common import validate_daily_forcing
+                try:
+                    validate_daily_forcing(f, f"{start_year}-01-01", min(pd.Timestamp(end_year, 12, 31), pd.Timestamp.today().normalize()))
+                except ValueError:
+                    continue
+                frame = f; used = stations.iloc[k]; break
             if frame is None:
                 raise ValueError(f"no DWD station within {max_station_km:.0f} km with data for {start_year}-{end_year}")
             optional = ["SRAD", "RAIN", "TDEW", "RH2M", "WIND"]

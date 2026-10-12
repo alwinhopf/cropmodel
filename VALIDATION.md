@@ -71,3 +71,31 @@ in the latest 100 hosted runs. Latest hosted main at `b934720` still has the two
 known platform failures; pending changes need a new hosted run after publication.
 Local logs, JUnit reports and the audit summary are under
 `validation/ci-audit-20261007/` (ignored generated artifacts).
+
+## CI failure review — 12 October 2026
+
+- Scheduled integration run [38288178272](https://github.com/alwinhopf/cropmodel/actions/runs/38288178272)
+  used `build/monorepo` at `abda834`. Live providers passed. The real-APSIM lane
+  failed before model execution because `dependencies: 'true'` was interpolated
+  into R, raising `object 'true' not found`. Repository-index HTTP 404 diagnostics
+  also appeared, but were not the terminating error.
+- `main` at `08dbe37` already contains `dependencies: 'TRUE'` in both workflows.
+  The remote default remains `build/monorepo` at the older commit. Scheduled runs
+  need the corrected code on the default branch (or a deliberate default-branch
+  change to `main`); rerunning `abda834` cannot apply the existing correction.
+- Check run [37586881362](https://github.com/alwinhopf/cropmodel/actions/runs/37586881362)
+  passed every job except Windows language parity. Its RcppParallel regression
+  crashed Rscript with exit 3221225477 while passing multiline code through `-e`.
+  The regression now writes a temporary R script, retains the offline mocked
+  installation/version assertions, and includes stdout/stderr on failure.
+- Added checks that both dependency inputs are strings and evaluate to R `TRUE`.
+  Windows shell checks now skip when Git Bash is unavailable instead of launching
+  the unrelated WSL shim.
+- Local Windows validation with R 4.5.2: four focused checks passed using committed
+  fixture bytes; five Git Bash checks skipped because Git Bash is unavailable.
+  The existing working-copy fixture hash check fails on local fixture bytes;
+  the same check passes with the committed files. No fixtures were rewritten.
+
+No commits, pushes or default-branch changes were made. Hosted R 4.3 confirmation
+and real APSIM execution remain pending after publication. These are CI-tooling
+changes only; there is no change to the public R/Python model APIs.

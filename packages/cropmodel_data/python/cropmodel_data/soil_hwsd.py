@@ -182,6 +182,8 @@ def process_soils_hwsd(
     long_col: str = "LONG",
 ) -> None:
     """Build per-point DSSAT .SOL files from HWSD2 (raster + SQLite)."""
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_sol_dir, "process_soils_hwsd")
     print("--- Starting HWSD2 Extraction ---")
     for f, what in [(hwsd_raster_file, "raster"), (hwsd_db_file, "database")]:
         if not os.path.exists(f):
@@ -207,7 +209,7 @@ def process_soils_hwsd(
     missing = [k for k in required if k not in cols]
     if missing:
         raise RuntimeError(
-            f"HWSD2 layer table '{table}' is missing required columns "
+            "HWSD2 layer table is missing required columns "
             f"for: {missing}. Found columns: {list(layers.columns)}")
 
     # 3. Build per-point layer records (dominant component per SMU).

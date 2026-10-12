@@ -43,7 +43,7 @@ def test_windows_checkout_preserves_provenance_fixture_hashes(tmp_path):
         assert hashlib.sha256((tmp_path / fixtures / name).read_bytes()).hexdigest() == expected
 
 
-def test_macos_tbb_repair_checks_the_installed_version():
+def test_macos_tbb_repair_checks_the_installed_version(tmp_path):
     rscript = shutil.which("Rscript")
     if not rscript:
         pytest.skip("R unavailable")
@@ -74,8 +74,36 @@ stopifnot(inherits(err, "error"))
 e$ensure_r43_macos_tbb("Windows", numeric_version("4.3"), tempdir(), install)
 stopifnot(calls == 1L)
 '''
-    subprocess.run([rscript, "--vanilla", "-e", code], cwd=ROOT, check=True,
-                   capture_output=True, text=True, timeout=30)
+    # Rscript on Windows can crash parsing long multiline -e arguments.
+    # A script file also avoids Windows command-line quoting differences.
+    script = tmp_path / "check tbb compatibility.R"
+    script.write_text(code, encoding="utf-8", newline="\n")
+    result = subprocess.run([rscript, "--vanilla", str(script)], cwd=ROOT,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("workflow,job", [
+    ("validate.yml", "language-parity"),
+    ("integration.yml", "real-apsim"),
+])
+def test_r_dependency_input_evaluates_as_r(tmp_path, workflow, job):
+    config = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())
+    step = next(s for s in config["jobs"][job]["steps"]
+                if s.get("uses", "").startswith("r-lib/actions/setup-r-dependencies@"))
+    expression = step["with"]["dependencies"]
+    # The action interpolates this input directly into R, not a YAML boolean.
+    assert isinstance(expression, str)
+    assert expression == "TRUE"
+    rscript = shutil.which("Rscript")
+    if not rscript:
+        pytest.skip("R unavailable; workflow input type and value checked")
+    script = tmp_path / "dependency expression.R"
+    script.write_text(f"stopifnot(identical(c(NULL, ({expression})), TRUE))\n",
+                      encoding="utf-8", newline="\n")
+    result = subprocess.run([rscript, "--vanilla", str(script)], cwd=ROOT,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("workflow,job,step_name,log", [
@@ -91,8 +119,7 @@ def test_logged_ci_commands_propagate_failure(tmp_path, workflow, job, step_name
         # Match Actions' Git Bash, rather than a Windows/WSL bash shim on PATH.
         git = shutil.which("git")
         candidate = Path(git).resolve().parents[1] / "bin/bash.exe" if git else None
-        if candidate and candidate.is_file():
-            bash = str(candidate)
+        bash = str(candidate) if candidate and candidate.is_file() else None
     if not bash:
         pytest.skip("Bash unavailable")
     config = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())

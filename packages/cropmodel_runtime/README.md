@@ -4,6 +4,10 @@ Independent DSSAT execution, gridded runs, parsers, fixed-width parameter writer
 it requires no `dssatcalibrator`, `dssatengine`, `dssatutils`, or
 `cropmodelcalibrator` repository or installed package.
 
+DayCent revision 491 supports management schedules, candidate-specific initialization
+chains, native soil parameters, binary report extraction and geographic studies.
+Python and R share the implementation. See [DayCent integration](../../DAYCENT_GUIDE.md).
+
 The cropmodel stack has three installable Python packages and three R packages:
 `cropmodel_data` / `cropmodeldata`, `cropmodel_runtime` / `cropmodelruntime`, and
 `cropmodel_calibration` / `cropmodelcalibration`. They share functionality with

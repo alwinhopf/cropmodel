@@ -55,6 +55,7 @@ OLM_LAYERS <- data.frame(bottom = c(30, 60, 100), center = c(15, 45, 80))
 
 process_soils_openlandmap <- function(grid_points, output_csv_path, output_sol_dir,
                                       id_col = "ID", lat_col = "LAT", long_col = "LONG") {
+  provider_prepare_output(output_sol_dir, "process_soils_openlandmap")
   message("--- Starting OpenLandMap COG Extraction (live) ---")
   pts <- sf::st_transform(grid_points, 4326)
   ids <- as.character(sf::st_drop_geometry(pts)[[id_col]])
@@ -69,9 +70,9 @@ process_soils_openlandmap <- function(grid_points, output_csv_path, output_sol_d
     sand <- .olm_sample(.olm_nearest(assets$sand, dctr), pts_vect)
     silt <- .olm_sample(.olm_nearest(assets$silt, dctr), pts_vect)
     bd <- .olm_sample(.olm_nearest(assets$bdod, dctr), pts_vect)
-    bd <- ifelse(bd > 10, bd / 100, bd)
+    bd <- bd / 100
     oc <- .olm_sample(.olm_nearest(assets$oc, dctr), pts_vect)
-    soc_pct <- oc / 50  # x5 g/kg -> g/kg (/5) -> percent (/10)
+    soc_pct <- oc / 2  # Provider encoding: divide stored carbon by 2 for percent.
     silt <- ifelse(!is.finite(silt) & is.finite(sand) & is.finite(clay),
                    pmax(0, 100 - sand - clay), silt)
     rows[[j]] <- data.frame(ID = ids, latitude = lats, longitude = lons,

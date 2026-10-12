@@ -10,10 +10,11 @@ CHINA_DEPTHS <- data.frame(
 
 process_soils_china <- function(grid_points, china_raster_dir, output_csv_path,
                                 output_sol_dir, id_col = "ID", lat_col = "LAT",
-                                long_col = "LONG", depth_specs = NULL) {
+                                long_col = "LONG", depth_specs = NULL, soc_units = "percent", bulk_density_units = "g/cm3") {
+  provider_prepare_output(output_sol_dir, "process_soils_china")
   process_soils_slga(grid_points, china_raster_dir, output_csv_path, output_sol_dir,
                      id_col = id_col, lat_col = lat_col, long_col = long_col,
                      depth_specs = if (is.null(depth_specs)) CHINA_DEPTHS else depth_specs,
                      source_name = "China Soil Dataset (BNU)",
-                     source_tag = "BNU local rasters")
+                     soc_units = soc_units, bulk_density_units = bulk_density_units, source_tag = "BNU local rasters")
 }

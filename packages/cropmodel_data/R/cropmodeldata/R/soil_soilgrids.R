@@ -23,6 +23,7 @@ process_soils_soilgrids <- function(
   numeric_only_ids = TRUE,
   numeric_width = 8
 ) {
+  provider_prepare_output(output_sol_dir, "process_soils_soilgrids")
 
   message(paste("Parsing external soil file:", source_sol_file))
 

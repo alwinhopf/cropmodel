@@ -63,8 +63,16 @@ def _download_daymet(lat: float, lon: float, start_year: int, end_year: int,
     """
     url = _daymet_api_url(lat, lon, start_year, end_year)
     for attempt in range(retries):
+        splitting = False
         try:
             r = requests.get(url, timeout=120)
+            if "outside" in r.text.lower() and "coverage" in r.text.lower():
+                raise ValueError("Requested point is outside Daymet spatial coverage")
+            if r.status_code >= 500 and start_year < end_year:
+                splitting = True
+                logger.warning("Daymet HTTP %s for %s-%s; retrying individual years at the same coordinates", r.status_code, start_year, end_year)
+                return pd.concat([_download_daymet(lat, lon, year, year, retries, backoff)
+                                  for year in range(start_year, end_year + 1)], ignore_index=True)
             r.raise_for_status()
             # Response is a CSV; skip the metadata header lines (non-numeric first lines)
             lines = r.text.splitlines()
@@ -76,12 +84,14 @@ def _download_daymet(lat: float, lon: float, start_year: int, end_year: int,
             df.columns = [c.strip().split(" ")[0] for c in df.columns]
             return df
         except Exception as exc:
+            if splitting or "outside Daymet spatial coverage" in str(exc):
+                raise
             if attempt < retries - 1:
                 time.sleep(backoff * (attempt + 1))
             else:
                 if provider_transient(exc):
-                    raise ProviderConnectivityError(str(exc)) from exc
-                raise RuntimeError(f"Daymet download failed: {exc}") from exc
+                    raise ProviderConnectivityError(f"Daymet {start_year}-{end_year} at {lat},{lon}: {exc}") from exc
+                raise RuntimeError(f"Daymet {start_year}-{end_year} at {lat},{lon} download failed: {exc}") from exc
 
 
 def _is_leap(year: int) -> bool:
@@ -103,7 +113,7 @@ def _process_single_point(args: dict) -> None:
 
     out_path = os.path.join(output_dir, f"{pid}.WTH")
     if os.path.exists(out_path):
-        return
+        return dict(point_id=pid, status="success", reason="")
 
     try:
         raw = _download_daymet(lat, lon, start_year, end_year)
@@ -158,6 +168,9 @@ def _process_single_point(args: dict) -> None:
 
         raw = raw.sort_values(["year", "yday"]).reset_index(drop=True)
 
+        from .weather_gridded_common import validate_daily_forcing
+        check = raw.rename(columns={"tmax": "TMAX", "tmin": "TMIN", "prcp": "RAIN", "srad_mj": "SRAD"})
+        validate_daily_forcing(check, f"{start_year}-01-01", f"{end_year}-12-31")
         # --- Write WTH file ---
         # Match header boundaries: LAT ends at column 15, LONG at column 25.
         header = (
@@ -182,9 +195,9 @@ def _process_single_point(args: dict) -> None:
             line = line.replace(" -99.0", "   -99")
             lines.append(line)
 
-        with open(out_path, "w") as fh:
-            fh.write(header + "\n")
-            fh.write("\n".join(lines) + "\n")
+        from .weather_gridded_common import atomic_write_weather
+        atomic_write_weather(out_path, header + "\n" + "\n".join(lines) + "\n")
+        return dict(point_id=pid, status="success", reason="")
 
     except Exception as exc:
         msg = (
@@ -195,6 +208,9 @@ def _process_single_point(args: dict) -> None:
         print(msg)
         with open(log_file, "a") as lf:
             lf.write(msg)
+        from .spatial_fallback import classify_provider_error
+        status = "outside_coverage" if "outside" in str(exc).lower() and "coverage" in str(exc).lower() else classify_provider_error(exc)
+        return dict(point_id=pid, status=status, reason=str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -217,6 +233,8 @@ def process_weather_daymet(
     DSSAT .WTH files to *output_dir*.  Mirrors the R ``process_weather_daymet``
     function, including the current-year guard and per-file resume logic.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_daymet")
     today = date.today()
     current_year = today.year
     if end_year >= current_year:
@@ -245,7 +263,9 @@ def process_weather_daymet(
             )
         )
 
-    for _ in bounded_map(_process_single_point, tasks, max(1, n_cores)):
-        pass
+    from .spatial_fallback import record_provider_outcome
+    for outcome in bounded_map(_process_single_point, tasks, max(1, n_cores)):
+        if outcome:
+            record_provider_outcome(output_dir, **outcome)
 
     print(f"\nDaymet processing complete. Check the '{output_dir}' directory.\n")

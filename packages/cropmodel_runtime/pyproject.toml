@@ -28,6 +28,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
+mpi = ["mpi4py>=3.1"]
 
 [tool.setuptools.packages.find]
 where = ["python"]

@@ -13,23 +13,18 @@ def dispatch(request):
         return dataclasses.asdict(run(RunSpec(**args['spec']),args['cache_dir']))
     if action=='run_grid':
         return [dataclasses.asdict(r) for r in run_grid([RunSpec(**s) for s in args['specs']],args['cache_dir'],args.get('workers',1))]
+    if action in ('run_daycent_study', 'prepare_daycent_study', 'execute_daycent_manifest'):
+        from . import daycent_study
+        return getattr(daycent_study, action)(**args)
+    if action in ('write_daycent_schedule', 'daycent_mapping', 'read_daycent_report', 'clone_daycent_crop'):
+        from . import daycent
+        function = daycent.read_report if action == 'read_daycent_report' else getattr(daycent, action)
+        result = function(**args)
+        if action == 'read_daycent_report': return result.to_dict('records')
+        return result
     if action == 'data':
-        import cropmodel_data
-        import pandas as pd
-        allowed = {'read_dssat_weather', 'read_dssat_soil', 'weather_to_met',
-                   'nasa_power', 'soilgrids', 'stage_apsim_inputs', 'read_soil_csv',
-                   'validate_weather', 'validate_soil', 'write_met', 'write_wth',
-                   'apsim_physical', 'dssat_soil_layers'}
-        if args['name'] not in allowed: raise ValueError('Unknown data operation')
-        arguments = args['arguments']
-        for name in ('weather', 'soil', 'df'):
-            if name in arguments:
-                arguments[name] = pd.DataFrame(arguments[name])
-                arguments[name].attrs['provenance'] = arguments.pop(name + '_provenance', {})
-        value = getattr(cropmodel_data, args['name'])(**arguments)
-        if isinstance(value, pd.DataFrame):
-            return {'records': value.to_dict('records'), 'provenance': value.attrs.get('provenance', {})}
-        return value
+        from cropmodel_data.rpc import dispatch as data_dispatch
+        return data_dispatch(request)
     from cropmodel_calibration import calibrate, score, leave_one_site_out
     if action=='score':
         return score([RunResult(**r) for r in args['results']],args['observations'])

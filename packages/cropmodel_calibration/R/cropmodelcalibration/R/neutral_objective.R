@@ -64,6 +64,10 @@
           sub <- exact
         } else if (!identical(kind, "timeseries")) {
           sub <- sub[as.character(sub$kind) %in% c(kind, "scalar", "phenology"), , drop = FALSE]
+          if (identical(kind, "scalar") && !is.na(date_val) && "date" %in% names(sub)) {
+            sim_dates <- suppressWarnings(as.Date(sub$date))
+            sub <- sub[!is.na(sim_dates) & sim_dates == date_val, , drop=FALSE]
+          }
         }
         if (nrow(sub) > 1) stop("Ambiguous simulation identity: ", exp_id, "/", treatment, "/", simulated_var, "/", date_val)
         if (nrow(sub) > 0) {

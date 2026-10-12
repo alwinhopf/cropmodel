@@ -1,6 +1,6 @@
 from .weather_format import format_wth_value, wind_run
 
-from .provider_retry import ProviderConnectivityError, provider_transient, bounded_map
+from .provider_retry import ProviderConnectivityError, provider_transient, bounded_map, provider_retry
 # File: weather_nasapower.py
 # Python port of weather_nasapower.R
 #
@@ -51,7 +51,7 @@ def _calc_amp(df: pd.DataFrame) -> float:
 
 
 def _fetch_nasa_power(lat: float, lon: float, start: str, end: str,
-                      retries: int = 3, backoff: float = 5.0) -> pd.DataFrame:
+                      retries: int = 5, backoff: float = 5.0) -> pd.DataFrame:
     """
     Fetch NASA POWER daily data for a single point.
     start / end: "YYYYMMDD" strings.
@@ -67,38 +67,31 @@ def _fetch_nasa_power(lat: float, lon: float, start: str, end: str,
         "end": end,
         "format": "JSON",
     }
-    for attempt in range(retries):
-        try:
-            r = requests.get(url, params=params, timeout=180)
-            r.raise_for_status()
-            data = r.json()
-            param_dict = data["properties"]["parameter"]
-            # param_dict[param][YYYYMMDD] = value
-            records = {}
-            for param, daily in param_dict.items():
-                records[param] = daily
-            df = pd.DataFrame(records)
-            df.index = pd.to_datetime(df.index, format="%Y%m%d")
-            df["YEAR"] = df.index.year
-            df["MM"] = df.index.month
-            df["DOY"] = df.index.day_of_year
-            df["DATE"] = df["YEAR"].astype(str) + df["DOY"].astype(str).str.zfill(3)
-            df = df.reset_index(drop=True)
-            # Replace NASA's documented sentinel and occasional JSON nulls with
-            # DSSAT's numeric missing marker. Literal NaN/Inf tokens corrupt the
-            # fixed-width WTH row and cannot be repaired reliably downstream.
-            df = df.replace(-999, -99)
-            for column in _NASA_PARAMS:
-                values = pd.to_numeric(df[column], errors="coerce")
-                df[column] = values.where(np.isfinite(values), -99.0)
-            return df
-        except Exception as exc:
-            if attempt < retries - 1:
-                time.sleep(backoff * (attempt + 1))
-            else:
-                if provider_transient(exc):
-                    raise ProviderConnectivityError(str(exc)) from exc
-                raise RuntimeError(f"NASA POWER fetch failed: {exc}") from exc
+    def operation():
+        r = requests.get(url, params=params, timeout=180)
+        r.raise_for_status()
+        data = r.json()
+        param_dict = data["properties"]["parameter"]
+        # param_dict[param][YYYYMMDD] = value
+        records = {}
+        for param, daily in param_dict.items():
+            records[param] = daily
+        df = pd.DataFrame(records)
+        df.index = pd.to_datetime(df.index, format="%Y%m%d")
+        df["YEAR"] = df.index.year
+        df["MM"] = df.index.month
+        df["DOY"] = df.index.day_of_year
+        df["DATE"] = df["YEAR"].astype(str) + df["DOY"].astype(str).str.zfill(3)
+        df = df.reset_index(drop=True)
+        # Replace NASA's documented sentinel and occasional JSON nulls with
+        # DSSAT's numeric missing marker. Literal NaN/Inf tokens corrupt the
+        # fixed-width WTH row and cannot be repaired reliably downstream.
+        df = df.replace(-999, -99)
+        for column in _NASA_PARAMS:
+            values = pd.to_numeric(df[column], errors="coerce")
+            df[column] = values.where(np.isfinite(values), -99.0)
+        return df
+    return provider_retry(operation, attempts=retries, delay_seconds=backoff, sleep=time.sleep)
 
 
 def _process_single_point(args: dict) -> None:
@@ -133,6 +126,8 @@ def _process_single_point(args: dict) -> None:
         }
         df = df.rename(columns=rename)
 
+        from .weather_gridded_common import validate_daily_forcing
+        validate_daily_forcing(df, pd.to_datetime(start_date), pd.to_datetime(end_date))
         tav = _calc_tav(df)
         amp = _calc_amp(df)
 
@@ -160,9 +155,8 @@ def _process_single_point(args: dict) -> None:
             line = line.replace(" -99.0", "   -99")
             lines.append(line)
 
-        with open(out_path, "w") as fh:
-            fh.write(header + "\n")
-            fh.write("\n".join(lines) + "\n")
+        from .weather_gridded_common import atomic_write_weather
+        atomic_write_weather(out_path, header + "\n" + "\n".join(lines) + "\n")
 
     except Exception as exc:
         if isinstance(exc, ProviderConnectivityError):
@@ -197,6 +191,8 @@ def process_weather_nasapower(
     DSSAT .WTH files to *output_dir*.  Mirrors the R ``process_weather_nasapower``
     function, including the current-year partial-data handling.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_nasapower")
     today = date.today()
     current_year = today.year
     start_date = f"{start_year}0101"

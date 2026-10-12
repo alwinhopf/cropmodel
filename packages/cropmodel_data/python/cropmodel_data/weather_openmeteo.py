@@ -163,6 +163,8 @@ def _process_single_point(args: dict) -> None:
         for col in required:
             df[col] = df[col].fillna(-99.0)
 
+        from .weather_gridded_common import validate_daily_forcing
+        validate_daily_forcing(df, args["start_date"], args["end_date"])
         tav = _calc_tav(df)
         amp = _calc_amp(df)
 
@@ -182,9 +184,8 @@ def _process_single_point(args: dict) -> None:
             line = line.replace(" -99.0", "   -99")
             lines.append(line)
 
-        with open(out_path, "w") as fh:
-            fh.write(header + "\n")
-            fh.write("\n".join(lines) + "\n")
+        from .weather_gridded_common import atomic_write_weather
+        atomic_write_weather(out_path, header + "\n" + "\n".join(lines) + "\n")
 
     except Exception as exc:  # noqa: BLE001
         msg = (f"\n--- ERROR ---\nFailed: Point ID {pid} | "
@@ -202,6 +203,8 @@ def process_weather_openmeteo(shapefile, start_year, end_year, output_dir,
     forcing variables needed for complete DSSAT weather. Drop-in replacement
     for process_weather_nasapower(); same signature.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_openmeteo")
     today = date.today()
     start_date = f"{start_year}-01-01"
     if end_year >= today.year:

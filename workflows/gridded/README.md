@@ -1,5 +1,16 @@
 # Complete spatial DSSAT workflow
 
+Soil cache reuse always checks full fixed-width layers and hydraulic limits,
+even with `check_soil_downloads: false`. Invalid derived profiles are removed
+and fetched again; valid profiles and raw rasters remain available. SoilGrids
+retry batches validate their outputs before declaring a point ready.
+
+DayCent studies are routed through the shared package by setting `model: daycent`
+and `daycent_study_config` in the config overlay. Both drivers dispatch before
+DSSAT setup. The DayCent study supports provider inputs, geographic grids and
+cropland masks, initialization, neutral reports/maps and preparation for the
+DayCent MPI runner. See [the DayCent guide](../../DAYCENT_GUIDE.md).
+
 The R/Python gridded pipelines, land-cover helpers, MPI runner and R experiment
 analysis tools from DSSAT_Gridded_Run_Tutorial are now owned here. They use the
 installed cropmodel_data/cropmodeldata and cropmodel_runtime/cropmodelruntime
@@ -104,3 +115,128 @@ cache destination. ACIS requires complete daily temperature and precipitation
 through the requested endpoint, capped at today minus two days, before publishing
 weather files. Legacy ID-only caches are not reused; see the
 [data-package cache guidance](../../packages/cropmodel_data/README.md#prism-point-downloads-and-cache-integrity).
+
+
+Provider repair (8 October 2026): see the owned data package's
+[repair record](../../packages/cropmodel_data/PROVIDER_AUDIT_FIXES.md) and
+[provider guide](../../packages/cropmodel_data/PROVIDERS_GUIDE.md). Regenerate
+legacy converted inputs into new output directories/mapping CSVs; reuse raw
+provider caches. The workflow exposes `prism_srad_method` (`bristow_campbell`,
+`prism` for native soltotal, or `none`), `prism_point_chunk_size` (32 by default)
+and `eobs_version` (explicit CDS release pin). Full forcing coverage is required;
+local rainfall hybrids require complete replacement. R/Python behavior is mirrored.
+
+
+Download recovery: transient provider requests use five bounded attempts with
+5/10/20/40-second default waits (configurable helper cap: 60 seconds). The R and
+Python weather drivers catch exhausted connectivity errors, recheck completed
+files, and retry only missing or invalid points within the configured batch
+budget. Non-transient configuration errors remain fatal. Exhausted weather
+points stay retryable; download-only runs report partial coverage with exit 2.
+SoilGrids batch retries preserve existing profiles and do not treat historical
+SKIPPED log entries as permanent geographic exclusions. Required raster layers
+must succeed before any new profiles are published. The Bioenergy scheduler
+continues independent source/resolution tasks after a child failure and reports
+all failures in its final summary.
+
+Single-point runs skip yield-map generation in both R and Python; results CSVs are still written.
+
+AgERA5 time-series caches allow fully masked cells alongside complete cells in a coastal tile. Partial missing data and incomplete calendars still fail validation; each site keeps its nearest cell and requires complete forcing.
+
+
+## Optional bounded land sampling
+
+When disabled, extraction uses the configured point. Both R and Python can
+optionally retry a missing soil or weather input at land-mask pixel centres,
+ordered by geodesic distance. Every accepted candidate must produce one complete,
+validated soil profile or the entire requested weather period at the same location.
+The model point and ID remain unchanged. Values from different locations are never
+mixed. Transport, authentication and corrupt-raster errors remain retryable errors;
+they do not justify a geographic substitution.
+
+```yaml
+input_fallback_enabled: false
+input_fallback_land_mask: ""
+input_fallback_land_values: []
+input_fallback_max_distance_m: 500
+input_fallback_max_candidates: 10000
+input_fallback_within_cell: true
+input_fallback_cell_crs: "EPSG:5070"
+```
+
+To enable land mode, provide a readable categorical raster and its explicit valid land
+classes. For example, NLCD class 82 means cultivated crops; codes from another
+land-cover product must be chosen from that product's legend. The search is
+bounded by distance, candidate count and, by default, the original square study
+cell. A count limit can stop the search before the full radius is exhausted.
+Candidates are centres of the supplied mask, rather than necessarily centres of
+the source raster. Station and prebuilt-profile sources retain their native
+matching rules. This feature therefore finds the nearest *tested mask location*
+that returns a valid input; it does not establish equivalent soil or climate.
+
+The policy creates distinct input-cache directories. Shifts and failures are
+written to run logs; no soil/weather provenance sidecars are added. Changing the
+contents of a mask at the same path requires clearing the affected input cache.
+NoData alone does not establish that the original point is water or a quarry.
+A cropland centroid can also fall outside cultivated land.
+
+SOILGRIDS_ONLINE samples the native product. SOILGRIDS_10K selects prebuilt source
+profiles; it does not calculate an area-weighted mean over the current study grid
+cell. Optional relocation preserves these source-specific extraction rules.
+
+
+## Sampling mode selection (11 October 2026)
+
+`input_fallback_enabled: false` disables geographic fallback. When enabled,
+`input_fallback_mode` selects one of:
+
+- `nearest_valid`: no land mask required. Test locations on a local metric lattice
+  (`input_fallback_search_step_m: 50`) in increasing distance order, bounded by
+  radius, candidate cap and study cell. This finds the nearest valid *tested
+  location*, not necessarily the exact nearest source pixel. It does not establish
+  that the replacement is land or cropland.
+- `nearest_valid_land`: require `input_fallback_land_mask` and explicit
+  `input_fallback_land_values`; test eligible mask pixel centres as previously.
+
+Both modes require complete validated inputs at one replacement location and
+retain the same network/error safeguards. The Bioenergy study configuration now
+activates `nearest_valid` with a 500 m radius and 50 m step. Change the mode to
+`nearest_valid_land` and supply mask/classes to enable filtering; set enabled to
+false to disable. Policy keys separate caches for the modes and search spacing.
+Existing files remain untouched; running processes need a relaunch to adopt it.
+
+
+Completion accounting now loads stored soil/weather exclusions even when their
+processing steps are disabled. Cached-input runs publish complete or partial
+status without depending on variables created by a download step. Missing inputs
+without a verified permanent exclusion remain failed points. Successful point
+results remain available for resume.
+
+
+Soil provider selection is independent of point-based SOL naming. SoilGrids
+Online, SoilGrids 10K and POLARIS use their own extraction branches in both R and
+Python, even when their profiles are named by point ID. LUCAS is selected only
+when the configured soil source is LUCAS.
+
+
+### Input recovery and independent relocation switches
+
+Regional input preparation and sweeps use the top-level `input_fallback_enabled`
+setting. Set it to `false` to download at the configured original grid points
+without searching nearby coordinates. Point validation independently uses
+`validation_pipeline.input_fallback_enabled`; set that to `false` for direct
+site/selected-point downloads or `true` for the configured nearest-valid mode.
+An explicit `INPUT_FALLBACK_ENABLED` environment override takes precedence.
+Disabling relocation does not request entire provider raster archives: the
+configured sources, points, years and provider cache mechanisms still apply.
+Relocated and direct-point inputs use separate cache identities.
+
+Configured weather repairs are applied before deciding to search for another
+coordinate. DAYMET multi-year HTTP 5xx failures are retried as individual years
+at the same coordinate. POLARIS no-data and Alderman query failures retain
+distinct missing-data versus retryable outcomes. The Alderman field-capacity
+fallback is unchanged. R and Python use a shared operating-system file lock
+per input directory while preparing inputs; it is released when the process
+exits. All concurrent processes must use the updated package and drivers.
+
+With `check_provenance: false`, both sweep languages skip post-run input manifests, and the engine skips soil/weather content fingerprints (including per-point resume fingerprints). Model/grid identities and completion records remain active. Changing input contents will not invalidate saved results in this mode; remove obsolete results explicitly when needed. The study forwards this setting to regional and point-validation engines; `CHECK_PROVENANCE` overrides the configuration.

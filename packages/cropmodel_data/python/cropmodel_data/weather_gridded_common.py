@@ -5,6 +5,7 @@ from .weather_format import format_wth_value, wind_run
 import glob
 import os
 import re
+import tempfile
 from datetime import date
 
 import numpy as np
@@ -35,7 +36,8 @@ def tdew_from_rh(tmean_c, rh_pct):
 
 def write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
               output_dir: str, source_label: str, insi: str,
-              refht: float = 2.0, wndht: float = 2.0) -> str:
+              refht: float = 2.0, wndht: float = 2.0, allow_missing_srad=False) -> str:
+    validate_daily_forcing(df, allow_missing_srad=allow_missing_srad)
     tav = calc_tav(df)
     amp = calc_amp(df)
     header = (
@@ -57,21 +59,25 @@ def write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
         lines.append(line)
     os.makedirs(output_dir, exist_ok=True)
     out = os.path.join(output_dir, f"{pid}.WTH")
-    with open(out, "w") as fh:
-        fh.write(header + "\n")
-        fh.write("\n".join(lines) + "\n")
+    handle, stage = tempfile.mkstemp(prefix=f".{pid}-", suffix=".WTH", dir=output_dir)
+    try:
+        with os.fdopen(handle, "w") as fh:
+            fh.write(header + "\n" + "\n".join(lines) + "\n")
+        os.replace(stage, out)
+    finally:
+        if os.path.exists(stage):
+            os.unlink(stage)
     return out
 
 
 def find_nc_files(nc_dir: str, tokens) -> list[str]:
     if not nc_dir or not os.path.isdir(nc_dir):
         return []
-    tokens = [str(t).lower() for t in tokens]
+    tokens = [str(t).lower().strip("_.-") for t in tokens]
     matches = []
-    for f in sorted(glob.glob(os.path.join(nc_dir, "*.nc"))):
+    for f in sorted(glob.glob(os.path.join(nc_dir, "**", "*.nc"), recursive=True)):
         stem = os.path.splitext(os.path.basename(f).lower())[0]
-        components = set(filter(None, re.split(r"[^a-z0-9]+", stem)))
-        if any(t in components or stem == t for t in tokens):
+        if any(re.search(r"(?<![a-z0-9])" + r"[^a-z0-9]+".join(map(re.escape, re.split(r"[^a-z0-9]+", t))) + r"(?![a-z0-9])", stem) for t in tokens):
             matches.append(f)
     return matches
 
@@ -88,7 +94,7 @@ def _pick_var(ds, aliases):
     for a in aliases:
         if a in lower:
             return lower[a]
-    matches = [v for v in ds.data_vars if any(a in v.lower() for a in aliases)]
+    matches = [v for v in ds.data_vars if any(re.search(r"(?<![a-z0-9])" + re.escape(a.strip("_.-")) + r"(?![a-z0-9])", v.lower()) for a in aliases)]
     if len(matches) > 1:
         raise ValueError(f"Ambiguous weather variable aliases {aliases}: {matches}")
     return matches[0] if matches else None
@@ -152,6 +158,14 @@ def extract_netcdf_series(path, aliases, ids, lats, lons,
     paths = [path] if isinstance(path, (str, os.PathLike)) else list(path)
     datasets = [xr.open_dataset(p) for p in paths]
     try:
+        declared = []
+        for dataset in datasets:
+            variable = _pick_var(dataset, aliases)
+            if variable is None:
+                raise KeyError(f"No matching variable for aliases {aliases} in a weather chunk")
+            declared.append(str(dataset[variable].attrs.get("units", "")))
+        if len(set(declared)) != 1:
+            raise ValueError("Weather chunks have inconsistent units")
         ds = xr.concat(datasets, dim="time").sortby("time") if len(datasets) > 1 else datasets[0]
         var = _pick_var(ds, aliases)
         if var is None:
@@ -232,7 +246,7 @@ def extract_netcdf_series(path, aliases, ids, lats, lons,
 def process_local_netcdf_weather(shapefile, start_year, end_year, output_dir,
                                  id_col, lat_col, lon_col, log_file,
                                  nc_dir, var_specs, source_label, insi,
-                                 refht=2.0, wndht=2.0) -> int:
+                                 refht=2.0, wndht=2.0, srad_method=None) -> int:
     if not nc_dir or not os.path.isdir(nc_dir):
         raise FileNotFoundError(f"{source_label} needs a local NetCDF directory: {nc_dir}")
     os.makedirs(output_dir, exist_ok=True)
@@ -259,6 +273,14 @@ def process_local_netcdf_weather(shapefile, start_year, end_year, output_dir,
             paths, spec.get("aliases", spec["tokens"]), ids, lats, lons,
             start_year, end_year, spec["kind"], wind_height_m=spec.get("height_m"))
 
+    if "SRAD" not in per_var and srad_method == "bristow_campbell":
+        from .weather_solar import estimate_srad_bristow_campbell
+        per_var["SRAD"] = {}
+        for pid, lat in zip(ids, lats):
+            codes = sorted(per_var["TMAX"][pid])
+            vals = estimate_srad_bristow_campbell(codes, [per_var["TMAX"][pid][d] for d in codes], [per_var["TMIN"][pid].get(d, np.nan) for d in codes], lat)
+            per_var["SRAD"][pid] = dict(zip(codes, vals))
+        source_label += " (SRAD estimated: Bristow-Campbell 1984)"
     for required in ("TMAX", "TMIN", "RAIN", "SRAD"):
         if required not in per_var:
             raise FileNotFoundError(
@@ -269,7 +291,7 @@ def process_local_netcdf_weather(shapefile, start_year, end_year, output_dir,
     for pid, lat, lon in zip(ids, lats, lons):
         try:
             cols = {}
-            for dssat_var in var_specs:
+            for dssat_var in set(var_specs) | {"SRAD"}:
                 cols[dssat_var] = pd.Series(per_var.get(dssat_var, {}).get(pid, {}), dtype="float64")
             expected_end = pd.Timestamp(end_year, 12, 31)
             if end_year == date.today().year:
@@ -306,3 +328,33 @@ def process_local_netcdf_weather(shapefile, start_year, end_year, output_dir,
             with open(log_file, "a") as lf:
                 lf.write(msg)
     return written
+
+
+def validate_daily_forcing(df, start=None, end=None, allow_missing_srad=False):
+    """Require ordered, gap-free dates and finite, physical core forcing."""
+    if df.empty:
+        raise ValueError("Empty weather history")
+    codes = df["DATE"].astype(str)
+    times = pd.to_datetime(codes, format="%Y%j", errors="raise")
+    if list(times.dt.strftime("%Y%j")) != list(codes):
+        raise ValueError("Invalid weather date code")
+    expected = pd.date_range(start or times.iloc[0], end or times.iloc[-1], freq="D")
+    if list(times) != list(expected):
+        raise ValueError("Weather calendar is incomplete, duplicated or unordered")
+    core = ["TMAX", "TMIN", "RAIN"] + ([] if allow_missing_srad else ["SRAD"])
+    values = df[core].apply(pd.to_numeric, errors="coerce")
+    if not np.isfinite(values.to_numpy()).all() or (values == -99).any().any():
+        raise ValueError("Missing core weather forcing")
+    if (df["TMAX"] < df["TMIN"]).any() or (df["RAIN"] < 0).any() or (not allow_missing_srad and (df["SRAD"] < 0).any()):
+        raise ValueError("Invalid core weather forcing")
+
+
+def atomic_write_weather(path, content):
+    directory = os.path.dirname(path) or "."
+    handle, stage = tempfile.mkstemp(prefix=".weather-", dir=directory)
+    try:
+        with os.fdopen(handle, "w") as fh:
+            fh.write(content)
+        os.replace(stage, path)
+    finally:
+        if os.path.exists(stage): os.unlink(stage)

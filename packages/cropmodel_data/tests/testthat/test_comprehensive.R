@@ -34,17 +34,12 @@ test_that("process_weather_openmeteo runs successfully with mocks", {
     GET = function(...) {
       mock_response <- list(
         status_code = 200,
-        content = charToRaw('{"daily": {
-          "time": ["2010-01-01", "2010-01-02"],
-          "temperature_2m_max": [25.0, 26.0],
-          "temperature_2m_min": [15.0, 16.0],
-          "precipitation_sum": [0.0, 1.2],
-          "shortwave_radiation_sum": [18.0, 19.0],
-          "wind_speed_10m_mean": [3.0, 4.0],
-          "dew_point_2m_mean": [12.0, 13.0],
-          "relative_humidity_2m_mean": [70.0, 72.0]
-        }}')
-      )
+        content = charToRaw(jsonlite::toJSON(list(daily = list(
+          time = format(seq(as.Date("2010-01-01"),as.Date("2010-12-31"),by="day"),"%Y-%m-%d"),
+          temperature_2m_max = rep(25,365), temperature_2m_min = rep(15,365),
+          precipitation_sum = rep(1.2,365), shortwave_radiation_sum = rep(18,365),
+          wind_speed_10m_mean = rep(3,365), dew_point_2m_mean = rep(12,365), relative_humidity_2m_mean = rep(70,365)
+        )),auto_unbox=TRUE))      )
       class(mock_response) <- "response"
       mock_response
     },
@@ -68,7 +63,7 @@ test_that("process_weather_openmeteo runs successfully with mocks", {
   wth <- file.path(work_dir, "TEST1.WTH")
   assert_wth_valid(wth)
   lines <- readLines(wth)
-  expect_length(lines[grepl("^\\s*2010", lines)], 2L)
+  expect_length(lines[grepl("^\\s*2010", lines)], 365L)
   expect_true(any(grepl("12\\.0\\s+70\\.0", lines)))
 })
 
@@ -99,18 +94,9 @@ test_that("process_weather_nasapower runs successfully with mocks", {
   
   local_mocked_bindings(
     get_power = function(community, lonlat, pars, dates, temporal_api) {
-      data.frame(
-        YEAR = c(2010, 2010),
-        MM = c(1, 1),
-        DOY = c(1, 2),
-        T2M_MAX = c(25.0, 26.0),
-        T2M_MIN = c(15.0, 16.0),
-        ALLSKY_SFC_SW_DWN = c(18.0, 19.0),
-        PRECTOTCORR = c(0.0, 1.2),
-        T2MDEW = c(12.0, 13.0),
-        RH2M = c(80.0, 82.0),
-        WS2M = c(3.0, 4.0)
-      )
+      d <- seq(as.Date(dates[1]), as.Date(dates[2]), by = "day")
+      data.frame(YEAR=as.integer(format(d,"%Y")), MM=as.integer(format(d,"%m")), DOY=as.integer(format(d,"%j")),
+        T2M_MAX=25, T2M_MIN=15, ALLSKY_SFC_SW_DWN=18, PRECTOTCORR=1.2, T2MDEW=12, RH2M=80, WS2M=3)
     },
     .package = "nasapower"
   )
@@ -139,21 +125,14 @@ test_that("process_weather_daymet runs successfully with mocks", {
   log_file <- file.path(work_dir, "error.log")
   
   local_mocked_bindings(
-    download_daymet = function(lat, lon, start, end, internal, silent) {
-      list(
-        data = data.frame(
-          year = c(2010, 2010),
-          yday = c(1, 2),
-          tmax..deg.c. = c(25.0, 26.0),
-          tmin..deg.c. = c(15.0, 16.0),
-          prcp..mm.day. = c(0.0, 1.2),
-          srad..W.m.2. = c(200.0, 210.0),
-          dayl..s. = c(43200, 43200),
-          vp..Pa. = c(1200, 1250)
-        )
+     .daymet_download_range = function(lat, lon, start_year, end_year) {
+      data.frame(
+          year = rep(2010,365), yday = 1:365,
+          tmax..deg.c. = rep(25,365), tmin..deg.c. = rep(15,365), prcp..mm.day. = rep(1.2,365),
+          srad..W.m.2. = rep(200,365), dayl..s. = rep(43200,365), vp..Pa. = rep(1200,365)
       )
     },
-    .package = "daymetr"
+    .package = "cropmodeldata"
   )
   
   process_weather_daymet(
@@ -199,18 +178,9 @@ test_that("process_weather_nasapower_chirps runs successfully with mocks", {
   
   local_mocked_bindings(
     get_power = function(community, lonlat, pars, dates, temporal_api) {
-      data.frame(
-        YEAR = c(2010, 2010),
-        MM = c(1, 1),
-        DOY = c(1, 2),
-        T2M_MAX = c(25.0, 26.0),
-        T2M_MIN = c(15.0, 16.0),
-        ALLSKY_SFC_SW_DWN = c(18.0, 19.0),
-        PRECTOTCORR = c(0.0, 1.2),
-        T2MDEW = c(12.0, 13.0),
-        RH2M = c(80.0, 82.0),
-        WS2M = c(3.0, 4.0)
-      )
+      d <- seq(as.Date(dates[1]), as.Date(dates[2]), by = "day")
+      data.frame(YEAR=as.integer(format(d,"%Y")), MM=as.integer(format(d,"%m")), DOY=as.integer(format(d,"%j")),
+        T2M_MAX=25, T2M_MIN=15, ALLSKY_SFC_SW_DWN=18, PRECTOTCORR=1.2, T2MDEW=12, RH2M=80, WS2M=3)
     },
     .package = "nasapower"
   )
@@ -248,18 +218,9 @@ test_that("process_weather_nasapower_chirps_v3 runs successfully with mocks", {
   
   local_mocked_bindings(
     get_power = function(community, lonlat, pars, dates, temporal_api) {
-      data.frame(
-        YEAR = c(2010, 2010),
-        MM = c(1, 1),
-        DOY = c(1, 2),
-        T2M_MAX = c(25.0, 26.0),
-        T2M_MIN = c(15.0, 16.0),
-        ALLSKY_SFC_SW_DWN = c(18.0, 19.0),
-        PRECTOTCORR = c(0.0, 1.2),
-        T2MDEW = c(12.0, 13.0),
-        RH2M = c(80.0, 82.0),
-        WS2M = c(3.0, 4.0)
-      )
+      d <- seq(as.Date(dates[1]), as.Date(dates[2]), by = "day")
+      data.frame(YEAR=as.integer(format(d,"%Y")), MM=as.integer(format(d,"%m")), DOY=as.integer(format(d,"%j")),
+        T2M_MAX=25, T2M_MIN=15, ALLSKY_SFC_SW_DWN=18, PRECTOTCORR=1.2, T2MDEW=12, RH2M=80, WS2M=3)
     },
     .package = "nasapower"
   )
@@ -340,69 +301,20 @@ test_that("process_weather_agera5 runs successfully with mocks", {
   assert_wth_valid(file.path(work_dir, "TEST1.WTH"))
 })
 
-test_that("process_weather_gridmet runs successfully with mocks", {
-  work_dir <- tempfile()
-  dir.create(work_dir)
-  on.exit(unlink(work_dir, recursive = TRUE))
-  
-  shapefile <- data.frame(ID = "TEST1", LAT = 40.0, LONG = -90.0)
-  log_file <- file.path(work_dir, "error.log")
-  
-  local_mocked_bindings(
-    GET = function(...) {
-      mock_response <- list(status_code = 200)
-      class(mock_response) <- "response"
-      mock_response
-    },
-    write_disk = function(...) "mock_disk",
-    .package = "httr"
-  )
-  
-  local_mocked_bindings(
-    rast = function(...) {
-      structure(list(), class = "MockSpatRaster")
-    },
-    cellFromXY = function(...) 1,
-    nlyr = function(...) 365,
-    ext = function(...) c(-125, -66.5, 25, 49.5),
-    extract = function(...) matrix(c(280.0, 281.0), nrow = 1),
-    .package = "terra"
-  )
-  
-  `[.MockSpatRaster` <- function(x, i, j, ...) {
-    matrix(c(280.0, 281.0), nrow = 1)
+test_that("process_weather_gridmet runs with complete provider variables", {
+  work <- tempfile(); dir.create(work)
+  on.exit(unlink(work, recursive = TRUE))
+  dates <- seq(as.Date("2010-01-01"), as.Date("2010-12-31"), by = "day")
+  cache <- file.path(work, "cache"); dir.create(cache)
+  values <- c(tmmn=280, tmmx=295, pr=2, srad=150, vs=2, rmin=30, rmax=80)
+  for (v in names(values)) {
+    raster <- terra::rast(nrows=3, ncols=3, nlyrs=365, xmin=-91, xmax=-89, ymin=39, ymax=41, crs="EPSG:4326")
+    terra::values(raster) <- values[[v]]
+    terra::time(raster) <- dates
+    terra::writeCDF(raster, file.path(cache,paste0(v,"_2010.nc")), varname=v, overwrite=TRUE)
   }
-  registerS3method("[", "MockSpatRaster", `[.MockSpatRaster`, envir = parent.frame())
-  
-  local_mocked_bindings(
-    st_transform = function(x, ...) x,
-    st_as_sf = function(x, ...) x,
-    st_coordinates = function(x, ...) matrix(c(-90.0, 40.0), nrow = 1),
-    .package = "sf"
-  )
-  
-  # GridMET downloads files into gridmet_cache_dir and checks if they exist.
-  # Let's create dummy files for all 4 variables so that the existence check passes and downloading is bypassed/mocked.
-  cache_dir <- file.path(work_dir, "gridmet_cache")
-  dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
-  for (var in c("tmmn", "tmmx", "pr", "srad")) {
-    writeLines("", file.path(cache_dir, paste0(var, "_2010.nc")))
-  }
-  
-  process_weather_gridmet(
-    shapefile = shapefile,
-    start_year = 2010,
-    end_year = 2010,
-    output_dir = work_dir,
-    id_col = "ID",
-    lat_col = "LAT",
-    lon_col = "LONG",
-    n_cores = 1,
-    log_file = log_file,
-    gridmet_cache_dir = cache_dir
-  )
-  
-  assert_wth_valid(file.path(work_dir, "TEST1.WTH"))
+  process_weather_gridmet(data.frame(ID="TEST1",LAT=40,LONG=-90),2010,2010,work,"ID","LAT","LONG",1,file.path(work,"error.log"),cache)
+  assert_wth_valid(file.path(work,"TEST1.WTH"))
 })
 
 # ===================================================================
@@ -764,13 +676,13 @@ test_that("process_weather_era5_land runs successfully with mocks", {
     .cropmodeldata_ensure_cds_credentials = function(...) invisible(NULL),
     .download_era5_land_point_csv = function(latitude, longitude, start_date, end_date, target_file, ...) {
       df <- data.frame(
-        time = seq(as.POSIXct("2010-01-01 00:00:00", tz = "UTC"), as.POSIXct("2010-01-02 23:00:00", tz = "UTC"), by = "hour"),
-        `2m_temperature` = runif(48, 280, 295),
-        `2m_dewpoint_temperature` = runif(48, 275, 285),
-        `total_precipitation` = runif(48, 0, 0.005),
-        `surface_solar_radiation_downwards` = runif(48, 1e5, 1e6),
-        `10m_u_component_of_wind` = runif(48, -5, 5),
-        `10m_v_component_of_wind` = runif(48, -5, 5),
+        time = seq(as.POSIXct("2010-01-01 00:00:00", tz = "UTC"), as.POSIXct("2010-12-31 23:00:00", tz = "UTC"), by = "hour"),
+        `2m_temperature` = runif(8760, 280, 295),
+        `2m_dewpoint_temperature` = runif(8760, 275, 285),
+        `total_precipitation` = runif(8760, 0, 0.005),
+        `surface_solar_radiation_downwards` = runif(8760, 1e5, 1e6),
+        `10m_u_component_of_wind` = runif(8760, -5, 5),
+        `10m_v_component_of_wind` = runif(8760, -5, 5),
         check.names = FALSE
       )
       readr::write_csv(df, target_file)

@@ -53,6 +53,30 @@ def _records(spec, tables):
         if table not in tables:
             raise ValueError(f'Required output table missing: {table}')
         df = tables[table]
+        if mapping.get('aggregate'):
+            aggregation = mapping['aggregate']
+            method = aggregation['method']
+            groups = aggregation['group_by']
+            if method not in ('sum', 'mean', 'min', 'max', 'first', 'last') or not groups or set(groups) - set(df):
+                raise ValueError('Invalid explicit report aggregation')
+            if mapping.get('filter'):
+                for key, value in mapping['filter'].items():
+                    df = df[df[key].astype(str) == str(value)]
+            if mapping['column'] not in df:
+                raise ValueError('Missing aggregation column')
+            df = df.copy()
+            df[mapping['column']] = pd.to_numeric(df[mapping['column']], errors='coerce')
+            if not df[mapping['column']].map(lambda x: pd.notna(x) and math.isfinite(float(x))).all():
+                raise ValueError('Aggregation cannot hide missing report values')
+            if aggregation.get('require_full_year'):
+                if 'date' not in df or 'year' not in groups:
+                    raise ValueError('Full-year aggregation requires dates and year groups')
+                for _, group in df.groupby(groups):
+                    dates = pd.to_datetime(group.date).sort_values()
+                    expected = pd.date_range(f'{int(group.year.iloc[0])}-01-01', f'{int(group.year.iloc[0])}-12-31')
+                    if list(dates) != list(expected):
+                        raise ValueError('Incomplete calendar year in daily report')
+            df = df.groupby(groups, as_index=False)[mapping['column']].agg(method)
         required = [mapping['column']]
         required += [mapping[k] for k in ('date_column', 'cycle_column', 'simulation_column', 'treatment_column') if k in mapping]
         missing = set(required) - set(df.columns)
@@ -62,7 +86,7 @@ def _records(spec, tables):
             raise ValueError(f'Empty required output table: {table}')
         before = len(rows)
         for _, row in df.iterrows():
-            if mapping.get('filter') and any(str(row.get(k)) != str(v) for k, v in mapping['filter'].items()):
+            if not mapping.get('aggregate') and mapping.get('filter') and any(str(row.get(k)) != str(v) for k, v in mapping['filter'].items()):
                 continue
             value = pd.to_numeric(row[mapping['column']], errors='coerce')
             if mapping.get('value_type') == 'date':
@@ -87,6 +111,11 @@ def _records(spec, tables):
                 cycle=_identity(row[mapping['cycle_column']]) if 'cycle_column' in mapping else '1',
                 kind=mapping['kind'], date=date, variable=mapping['variable'], value=value,
                 unit=mapping['unit']))
+            for key in ('source_unit', 'carbon_fraction', 'soc_depth_cm', 'period_basis'):
+                if mapping.get(key) is not None:
+                    rows[-1][key] = mapping[key]
+            if mapping.get('aggregate'):
+                rows[-1]['aggregation'] = mapping['aggregate']['method']
         if len(rows) == before:
             raise ValueError(f'No rows matched required output mapping: {table}/{mapping["variable"]}')
     keys = [(r['task_id'], r['simulation'], r['treatment'], r['cycle'], r['kind'], r['date'], r['variable']) for r in rows]

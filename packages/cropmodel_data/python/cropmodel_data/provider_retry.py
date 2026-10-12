@@ -1,6 +1,7 @@
 """Bounded network backoff and bounded submission for large provider queues."""
 import re
 import time
+import math
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 
 class ProviderConnectivityError(RuntimeError):
@@ -9,7 +10,12 @@ class ProviderConnectivityError(RuntimeError):
 def provider_transient(error):
     return bool(re.search(r"resolve host|resolv.*host|name resolution|nodename nor servname|connection|connect to|timed? ?out|timeout|429|50[234]|temporarily unavailable", str(error), re.I))
 
-def provider_retry(operation, attempts=3, delay_seconds=5, sleep=time.sleep):
+def provider_retry(operation, attempts=5, delay_seconds=5, sleep=time.sleep,
+                   max_delay_seconds=60):
+    if (not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 1
+            or not math.isfinite(delay_seconds) or delay_seconds < 0
+            or not math.isfinite(max_delay_seconds) or max_delay_seconds < 0):
+        raise ValueError("Retry attempts must be a positive integer and delays finite and nonnegative")
     for attempt in range(attempts):
         try:
             return operation()
@@ -18,7 +24,7 @@ def provider_retry(operation, attempts=3, delay_seconds=5, sleep=time.sleep):
                 raise
             if attempt + 1 == attempts:
                 raise ProviderConnectivityError(f"Provider connectivity unavailable after bounded retries: {exc}") from exc
-            delay = min(delay_seconds * 2**attempt, 30)
+            delay = min(delay_seconds * 2**attempt, max_delay_seconds)
             print(f"Provider connection failed; retry {attempt + 2}/{attempts} in {delay} seconds")
             sleep(delay)
 

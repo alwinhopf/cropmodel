@@ -1,6 +1,39 @@
 library(testthat)
 library(cropmodeldata)
 
+test_that("masked cells preserve coastal tiles without nearest-cell substitution", {
+  path <- tempfile(fileext = ".csv")
+  out <- tempfile("masked-output-"); dir.create(out)
+  cache <- tempfile("masked-cache-"); dir.create(cache)
+  on.exit(unlink(c(path, out, cache), recursive = TRUE), add = TRUE)
+  land <- read.csv(test_path("..", "fixtures", "agera5_2001_complete.csv"), check.names = FALSE)
+  masked <- land; masked$latitude <- 40.1
+  cols <- vapply(cropmodeldata:::.agera5_timeseries_vars, `[[`, character(1), "col")
+  masked[cols] <- NA_real_
+  tile <- rbind(land, masked); write.csv(tile, path, row.names = FALSE)
+  expect_true(cropmodeldata:::.agera5_validate_timeseries_csv(path, 2001))
+  points <- data.frame(ID = c("land", "sea"), LAT = c(40, 40.1), LONG = -90)
+  testthat::with_mocked_bindings({
+    cropmodeldata:::.process_weather_agera5_timeseries(
+      points, 2001, 2001, out, "ID", "LAT", "LONG", 1L,
+      file.path(out, "errors.log"), cache, cache_only = TRUE)
+  }, .agera5_download_timeseries_job = function(job) path, .package = "cropmodeldata")
+  expect_true(file.exists(file.path(out, "land.WTH")))
+  expect_false(file.exists(file.path(out, "sea.WTH")))
+  write.csv(rbind(land, masked[-1, ]), path, row.names = FALSE)
+  expect_false(cropmodeldata:::.agera5_validate_timeseries_csv(path, 2001))
+  tile[nrow(land) + 1L, cols[1]] <- 300
+  write.csv(tile, path, row.names = FALSE)
+  messages <- capture_messages(expect_false(
+    cropmodeldata:::.agera5_validate_timeseries_csv(path, 2001, report = TRUE)))
+  expect_match(paste(messages, collapse = " "), "partially missing or non-finite forcing")
+  write.csv(masked, path, row.names = FALSE)
+  expect_false(cropmodeldata:::.agera5_validate_timeseries_csv(path, 2001))
+  masked[cols] <- "corrupt"
+  write.csv(rbind(land, masked), path, row.names = FALSE)
+  expect_false(cropmodeldata:::.agera5_validate_timeseries_csv(path, 2001))
+})
+
 test_that("final AgERA5 gridded downloader is self-contained for PSOCK export", {
   body_txt <- paste(deparse(body(cropmodeldata:::.agera5_download_job)), collapse = "\n")
   expect_match(body_txt, "target = basename\\(job\\$zip_dest\\)")

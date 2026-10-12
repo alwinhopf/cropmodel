@@ -55,6 +55,7 @@ XAVIER_VARS <- c(TMAX = "Tmax", TMIN = "Tmin", RAIN = "pr",
 }
 
 .xavier_write_wth <- function(df, pid, lat, lon, output_dir) {
+  weather_validate_daily_forcing(df)
   tavg <- (df$TMAX + df$TMIN) / 2
   tav <- mean(tavg, na.rm = TRUE)
   mon <- tapply(tavg, list(df$YEAR, df$MM), mean, na.rm = TRUE)
@@ -69,12 +70,13 @@ XAVIER_VARS <- c(TMAX = "Tmax", TMIN = "Tmin", RAIN = "pr",
                    d$DATE, .format_wth_value(d$SRAD), .format_wth_value(d$TMAX), .format_wth_value(d$TMIN),
                    .format_wth_value(d$RAIN), .format_wth_value(d$TDEW), .format_wth_value(d$RH2M), .format_wth_value(.weather_wind_run(d$WIND)))
   lines <- gsub("-99.0", "  -99", lines, fixed = TRUE)
-  writeLines(c(header, lines), file.path(output_dir, sprintf("%s.WTH", pid)))
+  weather_atomic_write(c(header, lines), file.path(output_dir, sprintf("%s.WTH", pid)))
 }
 
 process_weather_xavier <- function(shapefile, start_year, end_year, output_dir,
                                    id_col, lat_col, lon_col, n_cores, log_file,
                                    xavier_nc_dir = "") {
+  provider_prepare_output(output_dir, "process_weather_xavier")
   dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
   end_year <- min(end_year, as.integer(format(Sys.Date(), "%Y")))
   if (!nzchar(xavier_nc_dir) || !dir.exists(xavier_nc_dir))
@@ -117,6 +119,7 @@ process_weather_xavier <- function(shapefile, start_year, end_year, output_dir,
       tmean <- (df$TMAX + df$TMIN) / 2
       df$TDEW <- if (all(is.na(df$RH2M))) -99 else .xavier_tdew_from_rh(tmean, df$RH2M)
       df <- df[!is.na(df$TMAX) & !is.na(df$TMIN), ]
+      weather_validate_daily_forcing(df, sprintf("%d-01-01", start_year), min(as.Date(sprintf("%d-12-31", end_year)), Sys.Date()))
       .xavier_write_wth(df, pid, lat, lon, output_dir)
       written <- written + 1
     }, error = function(e) {

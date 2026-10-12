@@ -126,6 +126,8 @@ def test_partial_response_retried_before_cache_write(tmp_path, monkeypatch):
 def test_existing_weather_preserved_on_failure(tmp_path, monkeypatch):
     path = tmp_path / "wth/P1.WTH"
     path.parent.mkdir()
+    from cropmodel_data.provider_cache import prepare_provider_output
+    prepare_provider_output(str(path.parent), "process_weather_prism")
     path.write_bytes(b"previous successful weather")
     monkeypatch.setattr(prism.requests, "post", Mock(return_value=response([])))
     run_point(tmp_path)
@@ -169,7 +171,7 @@ def test_r_python_share_cache_and_wth_behavior(tmp_path, monkeypatch):
     # Read Python's cache in R, regenerate WTH, then read R's serialization in Python.
     script = tmp_path / "parity.R"
     script.write_text('''a <- commandArgs(TRUE)
-for (name in c("weather_prism.R", "weather_gridded_common.R", "weather_format.R", "weather_solar.R", "weather_validation.R", "utils.R")) source(file.path(a[1], name))
+for (name in c("provider_cache.R", "weather_prism.R", "weather_gridded_common.R", "weather_format.R", "weather_solar.R", "weather_validation.R", "utils.R")) source(file.path(a[1], name))
 assignInNamespace("POST", function(...) stop("Network must not be used"), ns="httr")
 f <- .prism_acis_cache_file(file.path(a[2],"cache","acis"),30.5,-84.5,"2020-01-01","2020-12-31")
 mat <- .prism_fetch_acis_point(30.5,-84.5,"2020-01-01","2020-12-31",f)

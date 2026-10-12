@@ -151,6 +151,7 @@ DWD_STATION_DESC <- "KL_Tageswerte_Beschreibung_Stationen.txt"
 
 # --- .WTH writer (shared format with the other weather modules) ---------------
 .dwd_write_wth <- function(df, pid, lat, lon, elev, output_dir) {
+  weather_validate_daily_forcing(df)
   tavg <- (df$TMAX + df$TMIN) / 2
   tav <- mean(tavg, na.rm = TRUE)
   mon <- tapply(tavg, list(df$YEAR, df$MM), mean, na.rm = TRUE)
@@ -166,7 +167,7 @@ DWD_STATION_DESC <- "KL_Tageswerte_Beschreibung_Stationen.txt"
                    d$DATE, .format_wth_value(d$SRAD), .format_wth_value(d$TMAX), .format_wth_value(d$TMIN),
                    .format_wth_value(d$RAIN), .format_wth_value(d$TDEW), .format_wth_value(d$RH2M), .format_wth_value(.weather_wind_run(d$WIND)))
   lines <- gsub("-99.0", "  -99", lines, fixed = TRUE)
-  writeLines(c(header, lines), file.path(output_dir, sprintf("%s.WTH", pid)))
+  weather_atomic_write(c(header, lines), file.path(output_dir, sprintf("%s.WTH", pid)))
 }
 
 
@@ -174,6 +175,7 @@ DWD_STATION_DESC <- "KL_Tageswerte_Beschreibung_Stationen.txt"
 process_weather_dwd <- function(shapefile, start_year, end_year, output_dir,
                                 id_col, lat_col, lon_col, n_cores, log_file,
                                 dwd_cache_dir, max_station_km = 70) {
+  provider_prepare_output(output_dir, "process_weather_dwd")
   dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
   dir.create(dwd_cache_dir, recursive = TRUE, showWarnings = FALSE)
   end_year <- min(end_year, as.integer(format(Sys.Date(), "%Y")))
@@ -215,7 +217,8 @@ process_weather_dwd <- function(shapefile, start_year, end_year, output_dir,
         daily <- get_daily(sid)
         if (!is.data.frame(daily) || nrow(daily) == 0) next
         f <- .dwd_build_frame(daily, stations$lat[j], start_year, end_year)
-        if (nrow(f) >= 30 && sum(is.na(f$RAIN)) < nrow(f)) {
+        valid <- tryCatch({weather_validate_daily_forcing(f, sprintf("%d-01-01", start_year), min(as.Date(sprintf("%d-12-31", end_year)), Sys.Date())); TRUE}, error = function(e) FALSE)
+        if (valid) {
           frame <- f; used <- stations[j, ]; break
         }
       }

@@ -304,7 +304,7 @@ def test_anusplin_refuses_incomplete_standalone_forcing(tmp_path):
     with pytest.raises(FileNotFoundError, match="requires SRAD"):
         cropmodel_data.process_weather_anusplin(
             POINTS, YEAR, YEAR, str(tmp_path / "wth"), "ID", "LAT", "LONG", 1,
-            str(tmp_path / "weather.log"), anusplin_nc_dir=str(nc_dir),
+            str(tmp_path / "weather.log"), anusplin_nc_dir=str(nc_dir), srad_method=None,
         )
 
 
@@ -616,7 +616,7 @@ def test_process_soils_isdasoil_entrypoint(tmp_path):
 def test_process_soils_openlandmap_entrypoint(tmp_path):
     from cropmodel_data import process_soils_openlandmap
 
-    values = iter([22.0, 40.0, 38.0, 130.0, 60.0] * 3)
+    values = iter([22.0, 40.0, 38.0, 130.0, 4.0] * 3)
 
     def fake_sample(url, lats, lons):
         return np.full(len(lats), next(values), dtype=float)

@@ -131,6 +131,7 @@ test_that("ACIS failures preserve existing weather files", {
   tmp <- tempfile(); dir.create(tmp); dir.create(file.path(tmp, "wth"))
   on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
   f <- file.path(tmp, "wth/P1.WTH")
+  provider_prepare_output(file.path(tmp, "wth"), "process_weather_prism")
   writeLines("previous successful weather", f)
   expect_equal(.prism_test_run(tmp), 0)
   expect_equal(readLines(f), "previous successful weather")

@@ -428,6 +428,7 @@ process_weather_nasapower_chirps_v3 <- function(shapefile, start_year, end_year,
                                                 chirps_months = NULL,
                                                 chirps_gee_project = NULL,
                                                 timeout = NULL) {
+  provider_prepare_output(output_dir, "process_weather_nasapower_chirps_v3")
   opt <- .chirps_v3_options(chirps_product, chirps_stream,
                             chirps_fetch_mode, chirps_resolution)
   message(sprintf("--- Starting NASA-POWER + CHIRPS-v3 %s/%s (%s, Years: %d-%d) ---",
@@ -524,6 +525,7 @@ process_weather_nasapower_chirps_v3 <- function(shapefile, start_year, end_year,
         source_label = "NASA_POWER_CHIRPS_V3"
       )
 
+      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str)
       weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
       tav <- mean(weather_data$TAVG, na.rm = TRUE)
       monthly_temps <- weather_data %>% dplyr::group_by(YEAR, MM) %>%
@@ -541,7 +543,7 @@ process_weather_nasapower_chirps_v3 <- function(shapefile, start_year, end_year,
         DATE, .format_wth_value(SRAD), .format_wth_value(TMAX), .format_wth_value(TMIN),
         .format_wth_value(RAIN), .format_wth_value(TDEW), .format_wth_value(RH2M), .format_wth_value(.weather_wind_run(WIND))))
       weather_lines <- gsub("-99.0", "  -99", weather_lines, fixed = TRUE)
-      writeLines(c(wth_header, weather_lines), con = output_file)
+      weather_atomic_write(c(wth_header, weather_lines), output_file)
     }, error = function(e) {
       if (inherits(e, "dssat_connectivity_error")) stop(e)
       error_message <- sprintf(

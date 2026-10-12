@@ -48,7 +48,7 @@ def _sample(path: Optional[str], lats, lons, scale: float = 1.0):
                 continue
             if nodata is not None and float(v) == float(nodata):
                 continue
-            out[i] = float(v) * scale
+            out[i] = (float(v) * src.scales[0] + src.offsets[0]) * scale
     return out
 
 
@@ -94,10 +94,11 @@ def add_physics_texture(df):
     return df
 
 
-def normalize_bd(values):
-    arr = np.asarray(values, dtype=float)
-    # SoilGrids-style bdod often arrives in cg/cm3; SLGA/others may already be g/cm3.
-    return np.where(arr > 10, arr / 100.0, arr)
+def normalize_bd(values, units="g/cm3"):
+    scales = {"g/cm3": 1.0, "cg/cm3": 0.01, "kg/m3": 0.001}
+    if units not in scales:
+        raise ValueError(f"Unsupported bulk-density units: {units}")
+    return np.asarray(values, dtype=float) * scales[units]
 
 
 DEPTHS = _DEPTHS

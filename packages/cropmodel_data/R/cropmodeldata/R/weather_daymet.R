@@ -4,6 +4,7 @@
 # Wrap all your existing Daymet logic in a function
 process_weather_daymet <- function(shapefile, start_year, end_year, output_dir, 
                                    id_col, lat_col, lon_col, n_cores, log_file) {
+  provider_prepare_output(output_dir, "process_weather_daymet")
   
   message(sprintf("--- Starting DAYMET Download (Years: %d-%d) ---", start_year, end_year))
   
@@ -43,7 +44,7 @@ process_weather_daymet <- function(shapefile, start_year, end_year, output_dir,
   leap_years <- seq(start_year, end_year)[lubridate::leap_year(seq(start_year, end_year))]
   
   # This is your exact code from STEP 2, just inside a function
-  foreach(i = 1:nrow(shapefile), .export = c(".format_wth_value", ".weather_wind_run"), .packages = c("daymetr", "lubridate")) %dopar% {
+  outcomes <- foreach(i = 1:nrow(shapefile), .export = c(".format_wth_value", ".weather_wind_run", "weather_validate_daily_forcing", "weather_atomic_write"), .packages = c("daymetr", "lubridate")) %dopar% {
     
     latitude <- lats[i]
     longitude <- lons[i]
@@ -55,15 +56,8 @@ process_weather_daymet <- function(shapefile, start_year, end_year, output_dir,
     }
     
     tryCatch({
-      daymet_data <- cropmodeldata:::.provider_retry(function() daymetr::download_daymet(
-        lat = latitude,
-        lon = longitude,
-        start = start_year,
-        end = end_year,
-        internal = TRUE,
-        silent = TRUE
-      ))
-      
+      daymet_data <- list(data = cropmodeldata:::.daymet_download_range(latitude, longitude, start_year, end_year))
+
       weather_data <- daymet_data$data
       
       # Calculate TAV and AMP
@@ -99,6 +93,8 @@ process_weather_daymet <- function(shapefile, start_year, end_year, output_dir,
       
       weather_data <- weather_data[order(weather_data$year, weather_data$yday), ]
       
+      check <- data.frame(DATE = weather_data$DATE, TMAX = weather_data$`tmax..deg.c.`, TMIN = weather_data$`tmin..deg.c.`, RAIN = weather_data$`prcp..mm.day.`, SRAD = weather_data$srad_mj)
+      weather_validate_daily_forcing(check, sprintf("%d-01-01", start_year), sprintf("%d-12-31", end_year))
       # Format and write the .WTH file
       wth_header <- sprintf(
         "$WEATHER DATA: DayMet Data (Point ID: %s)\n@ INSI      LAT      LONG  ELEV   TAV   AMP REFHT WNDHT\n DMET  %8.4f %9.4f   -99 %5.1f %5.1f   -99   -99\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
@@ -116,7 +112,8 @@ process_weather_daymet <- function(shapefile, start_year, end_year, output_dir,
       
       weather_lines <- gsub("-99.0", "  -99", weather_lines, fixed = TRUE)
       wth_content <- c(wth_header, weather_lines)
-      writeLines(wth_content, con = output_file)
+      weather_atomic_write(wth_content, output_file)
+      list(point_id = point_id, status = "success", reason = "")
       
     },  
     error = function(e) {
@@ -126,11 +123,48 @@ process_weather_daymet <- function(shapefile, start_year, end_year, output_dir,
       )
       cat(error_message)
       write(error_message, file = log_file, append = TRUE)
+      text <- conditionMessage(e)
+      status <- if (grepl("outside.*coverage", text, ignore.case = TRUE)) "outside_coverage" else cropmodeldata:::classify_provider_error(e)
+      list(point_id = point_id, status = status, reason = text)
     })
   } # End foreach loop
+  for (outcome in outcomes) if (!is.null(outcome)) do.call(record_provider_outcome, c(list(output_dir = output_dir), outcome))
   
   if (exists("cl", inherits = FALSE)) {
     parallel::stopCluster(cl)
   }
   message(sprintf("\nDaymet processing complete. Check the '%s' directory.\n", output_dir))
+}
+
+
+.daymet_request_range <- function(lat, lon, start_year, end_year) {
+  response <- httr::GET("https://daymet.ornl.gov/single-pixel/api/data",
+    query=list(lat=lat, lon=lon, vars="dayl,prcp,srad,tmax,tmin,vp",
+               start=sprintf("%d-01-01",start_year), end=sprintf("%d-12-31",end_year)),
+    httr::timeout(120))
+  status <- httr::status_code(response)
+  body <- httr::content(response, as="text", encoding="UTF-8")
+  if (status == 400 && grepl("outside.*coverage", body, ignore.case=TRUE))
+    stop("Requested point is outside Daymet spatial coverage")
+  if (status >= 400) {
+    error <- simpleError(sprintf("Daymet HTTP %d at %.6f,%.6f for %d-%d: %s", status, lat, lon, start_year, end_year, substr(body,1,160)))
+    error$http_status <- status
+    stop(error)
+  }
+  lines <- strsplit(body,"\n",fixed=TRUE)[[1]]
+  header <- which(grepl("^year,",trimws(lines),ignore.case=TRUE))[1]
+  if (is.na(header)) stop("Daymet response has no CSV header")
+  read.csv(text=paste(lines[header:length(lines)],collapse="\n"), check.names=TRUE)
+}
+
+.daymet_download_range <- function(lat, lon, start_year, end_year) {
+  result <- tryCatch(.daymet_request_range(lat,lon,start_year,end_year), error=function(e)e)
+  if (!inherits(result,"error")) return(result)
+  if (start_year < end_year && !is.null(result$http_status) && result$http_status >= 500) {
+    message(sprintf("Daymet HTTP %d for %d-%d; retrying individual years at the same coordinates",result$http_status,start_year,end_year))
+    return(do.call(rbind,lapply(seq.int(start_year,end_year),function(year)
+      .provider_retry(function() .daymet_request_range(lat,lon,year,year)))))
+  }
+  if (classify_provider_error(result)=="no_data") stop(result)
+  .provider_retry(function() .daymet_request_range(lat,lon,start_year,end_year))
 }

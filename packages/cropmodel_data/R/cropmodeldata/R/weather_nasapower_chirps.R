@@ -63,6 +63,7 @@ process_weather_nasapower_chirps <- function(shapefile, start_year, end_year,
                                              output_dir, id_col, lat_col, lon_col,
                                              n_cores, log_file, chirps_cache_dir,
                                              timeout = NULL) {
+  provider_prepare_output(output_dir, "process_weather_nasapower_chirps")
 
   res <- if (exists("CHIRPS_RESOLUTION")) CHIRPS_RESOLUTION else "p25"
   chirps_lat_limit <- 50.0
@@ -188,6 +189,7 @@ process_weather_nasapower_chirps <- function(shapefile, start_year, end_year,
         sprintf("CHIRPS(%s) where available, %d days; NASA-POWER otherwise", res, n_chirps)
       else "NASA-POWER (CHIRPS unavailable here)"
 
+      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str)
       weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
       tav <- mean(weather_data$TAVG, na.rm = TRUE)
       monthly_temps <- weather_data %>% dplyr::group_by(YEAR, MM) %>%
@@ -207,7 +209,7 @@ process_weather_nasapower_chirps <- function(shapefile, start_year, end_year,
         DATE, .format_wth_value(SRAD), .format_wth_value(TMAX), .format_wth_value(TMIN),
         .format_wth_value(RAIN), .format_wth_value(TDEW), .format_wth_value(RH2M), .format_wth_value(.weather_wind_run(WIND))))
       weather_lines <- gsub("-99.0", "  -99", weather_lines, fixed = TRUE)
-      writeLines(c(wth_header, weather_lines), con = output_file)
+      weather_atomic_write(c(wth_header, weather_lines), output_file)
 
     }, error = function(e) {
       error_message <- sprintf(

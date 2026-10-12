@@ -141,6 +141,8 @@ def process_soils_lucas(
     Mirrors ``process_soils_ssurgo`` (signature + smart-resume + failure log),
     plus *lucas_csv* (the downloaded ESDAC LUCAS table) and *max_dist_km*.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir_individual, "process_soils_lucas")
     print("Starting LUCAS Topsoil Processing (Smart Resume Mode)...")
     if not lucas_csv or not os.path.exists(lucas_csv):
         raise FileNotFoundError(

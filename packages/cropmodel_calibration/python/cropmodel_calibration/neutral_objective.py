@@ -59,6 +59,10 @@ def _adapter_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.
                 matches = exact
             elif kind != "timeseries":
                 matches = matches[matches["kind"].astype(str).isin([kind, "scalar", "phenology"])]
+                # Runtime events can be dated scalars (e.g. multiple harvests).
+                # Keep the full identity instead of matching every event in a cycle.
+                if kind == 'scalar' and pd.notna(date) and 'date' in matches:
+                    matches = matches[pd.to_datetime(matches['date'], errors='coerce') == date]
         if len(matches) > 1:
             raise ValueError(f"Ambiguous simulation identity: {exp_id}/{treatment}/{simulated_var}/{date}")
         if not matches.empty and observation.get("unit") and matches.iloc[0].get("unit"):

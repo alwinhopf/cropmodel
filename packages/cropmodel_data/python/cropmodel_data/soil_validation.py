@@ -35,9 +35,14 @@ def _soil_lines_issue(lines):
                 for field, start, end in zip(fields, starts, ends):
                     if field.group() == "SLMH":
                         continue  # horizon names may be text
-                    value = float(row[start:end])
+                    try:
+                        value = float(row[start:end])
+                    except ValueError:
+                        return (f"SOIL.SOL has invalid fixed-width layer fields: {field.group()} "
+                                f"at {depth:g} cm is {row[start:end].strip()!r}; regenerate the derived SOL")
                     if not math.isfinite(value):
-                        raise ValueError
+                        return (f"SOIL.SOL has invalid fixed-width layer fields: {field.group()} "
+                                f"at {depth:g} cm is nonfinite; regenerate the derived SOL")
                 if any(len(row) > end and not row[end].isspace() for end in ends[:-1]):
                     raise ValueError
             except (ValueError, IndexError):
@@ -50,6 +55,8 @@ def _soil_lines_issue(lines):
             depths.append(int(depth))
         if not depths:
             return "SOIL.SOL has no parseable SLB layer depths"
+        if any("POLARIS" in line.upper() for line in lines[:h]) and depths != [5, 15, 30, 60, 100, 200]:
+            return "Incomplete POLARIS profile: expected unique depth bottoms 5,15,30,60,100,200 cm"
         if len(depths) > 19:
             return f"SOIL.SOL has {len(depths)} layers; DSSAT accepts at most 19"
         if any(b <= a for a, b in zip(depths, depths[1:])):
@@ -72,7 +79,7 @@ def soil_file_issue(path):
 
 
 def repair_soil_file_format(input_path, output_path):
-    """Recover ONLY known row shifts / overflowing -99.00 sentinels.
+    """Recover known row shifts, overflowing sentinels, and optional NA tokens.
 
     Does not change numerical properties. Writes a new file exclusively, after
     full validation; the caller owns backup/publication into a working cache.
@@ -91,6 +98,15 @@ def repair_soil_file_format(input_path, output_path):
             continue
         # A six-character missing sentinel exceeded a five-character field.
         candidate = re.sub(r"(?<= )-99\.00(?= |$)", "  -99", row)
+        # Historic SoilGrids writers emitted NA/nan instead of DSSAT -99 for
+        # optional silt/coarse fragments. Never repair missing required physics.
+        fields = list(re.finditer(r"\S+", header))[1:]
+        ends = [f.end() for f in fields]
+        starts = [0] + [end + 1 for end in ends[:-1]]
+        for field, start, end in zip(fields, starts, ends):
+            if field.group() in ("SLSI", "SLCF") and candidate[start:end].strip().lower() in (
+                    "na", "nan", "inf", "+inf", "-inf"):
+                candidate = candidate[:start] + "-99".rjust(end - start) + candidate[end:]
         candidates = [candidate]
         if candidate.startswith(" "):
             candidates.append(candidate[1:])  # historical cat(vector) shift

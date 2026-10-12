@@ -22,6 +22,12 @@ soil_file_issue <- function(path) {
       token_depth <- suppressWarnings(as.numeric(token))
       values <- suppressWarnings(as.numeric(substring(row, starts, ends)))
       separators <- substring(row, head(ends, -1L) + 1L, head(ends, -1L) + 1L)
+      bad_fields <- which(fields != "SLMH" & !is.finite(values))
+      if (is.finite(depth) && depth > 0 && length(bad_fields)) {
+        bad <- bad_fields[1]
+        return(sprintf("SOIL.SOL has invalid fixed-width layer fields: %s at %g cm is '%s'; regenerate the derived SOL",
+                       fields[bad], depth, trimws(substring(row, starts[bad], ends[bad]))))
+      }
       if (!is.finite(depth) || !is.finite(token_depth) || depth != token_depth ||
           depth <= 0 || depth != floor(depth) || any(!is.finite(values[fields != "SLMH"])) ||
           any(nzchar(separators) & !grepl("^\\s$", separators))) {
@@ -34,13 +40,16 @@ soil_file_issue <- function(path) {
       depths <- c(depths, depth)
     }
     if (!length(depths)) return("SOIL.SOL has no parseable SLB layer depths")
+    if (any(grepl("POLARIS", lines[seq_len(h)], ignore.case=TRUE)) &&
+        !identical(as.numeric(depths), c(5,15,30,60,100,200)))
+      return("Incomplete POLARIS profile: expected unique depth bottoms 5,15,30,60,100,200 cm")
     if (length(depths) > 19) return(sprintf("SOIL.SOL has %d layers; DSSAT accepts at most 19", length(depths)))
     if (any(diff(depths) <= 0)) return(paste0("SOIL.SOL layer depths are not strictly increasing: ", paste(depths, collapse = ",")))
   }
   NULL
 }
 
-# Recover only known row shifts and overflowing missing sentinels, to a NEW file.
+# Recover known row shifts, overflowing sentinels and optional NA tokens to a NEW file.
 repair_soil_file_format <- function(input_path, output_path) {
   if (file.exists(output_path)) stop("output_path must not exist")
   lines <- readLines(input_path, warn = FALSE)
@@ -61,6 +70,15 @@ repair_soil_file_format <- function(input_path, output_path) {
     if (!active || !nzchar(trimws(row)) || grepl("^\\s*!", row)) next
     if (is.null(check_rows(c(header, row)))) next
     candidate <- gsub("(?<= )-99\\.00(?= |$)", "  -99", row, perl = TRUE)
+    matches <- gregexpr("\\S+", header)[[1]]
+    ends <- (matches + attr(matches, "match.length") - 1L)[-1]
+    fields <- regmatches(header, list(matches))[[1]][-1]
+    starts <- c(1L, head(ends, -1L) + 2L)
+    for (field in which(fields %in% c("SLSI", "SLCF"))) {
+      token <- tolower(trimws(substring(candidate, starts[field], ends[field])))
+      if (token %in% c("na", "nan", "inf", "+inf", "-inf"))
+        substring(candidate, starts[field], ends[field]) <- sprintf("%*s", ends[field] - starts[field] + 1L, "-99")
+    }
     candidates <- candidate
     if (startsWith(candidate, " ")) candidates <- c(candidates, substring(candidate, 2))
     valid <- candidates[vapply(candidates, function(x) is.null(check_rows(c(header, x))), logical(1))]

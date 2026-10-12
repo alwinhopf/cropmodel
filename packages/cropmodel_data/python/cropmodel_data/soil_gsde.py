@@ -19,10 +19,14 @@ def process_soils_gsde(
     grid_points, gsde_raster_dir: str, output_csv_path: str, output_sol_dir: str,
     id_col: str = "ID", lat_col: str = "LAT", long_col: str = "LONG",
     depth_specs=None,
+    soc_units="percent", bulk_density_units="g/cm3",
 ) -> None:
     """Build DSSAT .SOL files from local GSDE per-property/per-layer rasters."""
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_sol_dir, "process_soils_gsde")
     return process_soils_slga(
         grid_points, gsde_raster_dir, output_csv_path, output_sol_dir,
         id_col=id_col, lat_col=lat_col, long_col=long_col,
+        soc_units=soc_units, bulk_density_units=bulk_density_units,
         depth_specs=depth_specs or _GSDE_DEPTHS,
         source_name="GSDE (Global Soil Dataset for ESM)", source_tag="GSDE local rasters")

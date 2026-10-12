@@ -4,6 +4,10 @@ Independent weather and soil providers, validation, fixed-width DSSAT inputs, ne
 it requires no `dssatcalibrator`, `dssatengine`, `dssatutils`, or
 `cropmodelcalibrator` repository or installed package.
 
+DayCent revision-491 weather, soil/site writers, layer refinement and staging are
+available in Python and through the R data bridge. See the repository's
+[DayCent guide](../../DAYCENT_GUIDE.md) for units, required properties and provenance.
+
 The cropmodel stack has three installable Python packages and three R packages:
 `cropmodel_data` / `cropmodeldata`, `cropmodel_runtime` / `cropmodelruntime`, and
 `cropmodel_calibration` / `cropmodelcalibration`. They share functionality with
@@ -33,6 +37,18 @@ Run `scripts/pre-push.sh` for the exact offline Python CI gate and
 Live providers and real model binaries are tested in separate scheduled/manual lanes.
 
 ## R/Python parity note
+
+SoilGrids optional missing silt/coarse-fragment fields use fixed-width DSSAT
+`-99` in both writers; required physical values must remain finite. The offline
+`repair_soil_file_format` helper can recover older optional `NA`/`nan` tokens to
+a new file without inventing physical values. Soil diagnostics identify the
+invalid field and depth. POLARIS tile ownership and raster sampling tolerate
+sub-millimetre coordinate/extent roundoff at integer tile edges, while preserving
+interior coordinates and genuine outside-coverage locations.
+Negative raw SoilGrids property samples are treated as missing before unit
+conversion. All-null depths remain represented, so missing required layers
+cannot silently shorten a profile. Writers reject invalid required physical
+values and hydraulic ordering instead of publishing unusable files.
 
 Native DSSAT/provider/calibration functions retain their R and Python implementations.
 Native APSIM calibration is implemented in both languages. RunSpec execution,
@@ -100,7 +116,9 @@ It requests PRISM daily maximum/minimum temperature in degrees C and precipitati
 in mm from RCC ACIS GridData (grid 21). `backend="nacse"` retains the CONUS raster
 reader and requires `prism_cache_dir`. ACIS does not retrieve dewpoint, humidity
 or wind; those optional columns remain -99. Solar radiation retains the existing
-Bristow-Campbell estimate; `srad_method="none"` disables that estimate.
+Bristow-Campbell estimate by default; `srad_method="prism"` retrieves native
+`soltotal` grids (already MJ/m2/day) alongside either backend and requires a raster
+cache. `srad_method="none"` emits missing SRAD and is unsuitable as complete model forcing.
 
 ACIS cache entries under `<prism_cache_dir>/acis/` use the actual four-decimal
 request coordinates, grid, dates and version, with matching elements/units recorded
@@ -122,3 +140,203 @@ R/Python parity note: cache schema, acceptance checks, units and WTH behavior ar
 mirrored and tested with shared offline fixtures and cross-language cache replay.
 R processes points sequentially; Python uses up to four threads when `n_cores > 1`.
 The native cropmodel implementation has no dependency on the DSSAT-named packages.
+
+
+## Provider corrections and cache migration (8 October 2026)
+
+Both R and Python now use organic matter **percent** in Saxton-Rawls equations
+(sand/clay remain fractions), excluding missing USDA attributes from each
+property's weighted denominator. OpenLandMap organic carbon uses stored value / 2
+for percent; bulk density uses / 100 for g/cm3. Alderman's field-capacity fallback
+is intentionally unchanged at the user's request. See [the repair record](PROVIDER_AUDIT_FIXES.md).
+
+Converted inputs now carry a per-provider conversion-schema marker. Legacy WTH/SOL
+files without this identity are preserved and rejected for automatic reuse.
+Regenerate into **new weather/soil directories and new mapping CSV paths**, while
+reusing the original raw provider cache. Keep old inputs and simulation results
+for comparison. A run resumed against old installed code is not repaired by these
+source changes; install the corrected package and regenerate inputs for a new run.
+Do not copy the new provenance marker onto old inputs. Existing runs and their
+installed libraries are not modified by this repair.
+
+Daily publication requires ordered complete requested calendars, finite core
+TMAX/TMIN/RAIN/SRAD, nonnegative rain/radiation, and TMAX >= TMIN. Writers stage
+content and replace the final file only after validation. The explicitly selected
+PRISM/GHCN `srad_method="none"` mode produces missing radiation and is not complete
+DSSAT forcing. Optional dewpoint, RH and wind can remain missing. ERA5-Land requires
+24 distinct hourly records for daily core aggregation; absent fluxes remain missing,
+and the existing neighbor-repair diagnostics record any subsequent imputation.
+Nonzero UTC offsets request an extra boundary day on each side. Hourly time-series
+fluxes are already deaccumulated and are summed without differencing.
+
+GridMET now downloads `vs`, `rmin` and `rmax`: WIND is 10 m wind converted from
+m/s to DSSAT km/day exactly once, RH2M is the mean of daily RH extrema, and TDEW
+is derived from paired temperature/RH extrema (FAO-56 vapor-pressure convention).
+These derived humidity conventions are stated in the WTH header. PRISM `soltotal`
+is provider modeled horizontal solar irradiance, rather than a station measurement.
+Its national grids cover CONUS; they do not cover Alaska/Hawaii or all US territories.
+The radiation default remains explicit Bristow-Campbell for compatibility.
+
+PRISM raster mode defaults to 32 points per extraction batch, with reusable,
+coordinate/date/variable-keyed point extraction caches. Complete extracted batches
+are staged before caching; incomplete batches are retried. Python NPZ and native R
+RDS caches are separate; raw national raster caches are reusable by both. Memory
+scales with batch size and history length, rather than total grid size. ZIP archives
+and existing rasters are retained. National storage remains substantial; the first
+pass can reread cached rasters for successive batches. No full national benchmark
+or archive download was performed during repair.
+
+Local daily adapters recursively match whole filename tokens (including `max_temp`)
+and read all matching annual chunks. Overlaps, subdaily inputs, mixed units and
+out-of-domain points are rejected. Raw archives requiring daily preprocessing still
+need harmonization. TerraClimate requires all requested months and supplied SRAD;
+its monthly-to-daily expansion remains a screening approximation. MSWEP/APHRODITE/
+TAMSAT hybrids require full replacement rainfall, with the replacement declared in
+headers. CHIRPS v3 GEE includes December 31, validates each complete cache year,
+and supports the final stream only. CHIRPS hybrids retain their explicitly labeled
+NASA fallback where replacement is unavailable.
+
+E-OBS local mode reads all annual files. CDS cache names include rounded request
+bounds (six decimal places), years and the selected release; corrupt/non-NetCDF
+responses cannot become valid cache hits. `eobs_version="30.0e"` remains an explicit
+release pin, not a claim to be the newest release. Choose a release supported by
+CDS and accept its licence before requesting it. MERRA-2 SRAD accepts downward
+shortwave (`SWGDN`) and rejects net/clear-sky substitutes (`SWGNT`, `SWGDNCLR`).
+
+SLGA and China/GSDE/ESDB/SLC/WISE wrappers consume harmonized local profiles with
+explicit `soc_units="percent"` or `"g/kg"`, and `bulk_density_units="g/cm3"`,
+`"cg/cm3"` or `"kg/m3"`. Defaults are percent and g/cm3; magnitude-based guessing
+has been removed. Raster scale/offset metadata is applied before declared unit
+conversion (terra applies it natively; rasterio applies it explicitly). All required
+layers must exist for a published profile. HiHydroSoil uses the same hydraulic guard
+order in both languages and derives density from the repaired porosity. Its declared
+hydraulic `integer_scale` default is 0.0001 and absent OM still assumes 1% carbon;
+verify encoding for the supplied harmonized product rather than assuming all raw
+HiHydroSoil releases share that scale.
+
+WoSIS/FEBR infer consecutive horizon tops before midpoint/root-growth calculation.
+`max_distance_km=100` is a configurable matching limit, not an assertion that a
+profile 100 km away is representative. More distant requests fail explicitly;
+mapping provenance sidecars record selected source profiles and distances.
+
+SoilGrids VRT extraction now reopens each layer with bounded network timeouts,
+retries transport errors and missing samples up to three times, and retains
+finite samples recovered across attempts. Diagnostics name the property, depth,
+URL, attempt, affected point IDs and underlying read error. GDAL transport/read
+warnings are failures, rather than valid zero or nodata values. An exhausted
+required sand/clay/SOC/density layer aborts before mapping or soil publication;
+optional silt/coarse-fragment failures remain explicit missing values. Clean
+nodata remains missing and is not automatically classified as geographic exclusion.
+Both R and Python have the same recovery policy; public signatures are unchanged.
+
+
+Download recovery: transient provider requests use five bounded attempts with
+5/10/20/40-second default waits (configurable helper cap: 60 seconds). The R and
+Python weather drivers catch exhausted connectivity errors, recheck completed
+files, and retry only missing or invalid points within the configured batch
+budget. Non-transient configuration errors remain fatal. Exhausted weather
+points stay retryable; download-only runs report partial coverage with exit 2.
+SoilGrids batch retries preserve existing profiles and do not treat historical
+SKIPPED log entries as permanent geographic exclusions. Required raster layers
+must succeed before any new profiles are published. The Bioenergy scheduler
+continues independent source/resolution tasks after a child failure and reports
+all failures in its final summary.
+
+AgERA5 time-series caches allow fully masked cells alongside complete cells in a coastal tile. Partial missing data and incomplete calendars still fail validation; each site keeps its nearest cell and requires complete forcing.
+
+
+## Optional bounded land sampling
+
+When disabled, extraction uses the configured point. Both R and Python can
+optionally retry a missing soil or weather input at land-mask pixel centres,
+ordered by geodesic distance. Every accepted candidate must produce one complete,
+validated soil profile or the entire requested weather period at the same location.
+The model point and ID remain unchanged. Values from different locations are never
+mixed. Transport, authentication and corrupt-raster errors remain retryable errors;
+they do not justify a geographic substitution.
+
+```yaml
+input_fallback_enabled: false
+input_fallback_land_mask: ""
+input_fallback_land_values: []
+input_fallback_max_distance_m: 500
+input_fallback_max_candidates: 10000
+input_fallback_within_cell: true
+input_fallback_cell_crs: "EPSG:5070"
+```
+
+To enable land mode, provide a readable categorical raster and its explicit valid land
+classes. For example, NLCD class 82 means cultivated crops; codes from another
+land-cover product must be chosen from that product's legend. The search is
+bounded by distance, candidate count and, by default, the original square study
+cell. A count limit can stop the search before the full radius is exhausted.
+Candidates are centres of the supplied mask, rather than necessarily centres of
+the source raster. Station and prebuilt-profile sources retain their native
+matching rules. This feature therefore finds the nearest *tested mask location*
+that returns a valid input; it does not establish equivalent soil or climate.
+
+The policy creates distinct input-cache directories. Shifts and failures are
+written to run logs; no soil/weather provenance sidecars are added. Changing the
+contents of a mask at the same path requires clearing the affected input cache.
+NoData alone does not establish that the original point is water or a quarry.
+A cropland centroid can also fall outside cultivated land.
+
+SOILGRIDS_ONLINE samples the native product. SOILGRIDS_10K selects prebuilt source
+profiles; it does not calculate an area-weighted mean over the current study grid
+cell. Optional relocation preserves these source-specific extraction rules.
+
+
+## Sampling mode selection (11 October 2026)
+
+`input_fallback_enabled: false` disables geographic fallback. When enabled,
+`input_fallback_mode` selects one of:
+
+- `nearest_valid`: no land mask required. Test locations on a local metric lattice
+  (`input_fallback_search_step_m: 50`) in increasing distance order, bounded by
+  radius, candidate cap and study cell. This finds the nearest valid *tested
+  location*, not necessarily the exact nearest source pixel. It does not establish
+  that the replacement is land or cropland.
+- `nearest_valid_land`: require `input_fallback_land_mask` and explicit
+  `input_fallback_land_values`; test eligible mask pixel centres as previously.
+
+Both modes require complete validated inputs at one replacement location and
+retain the same network/error safeguards. The Bioenergy study configuration now
+activates `nearest_valid` with a 500 m radius and 50 m step. Change the mode to
+`nearest_valid_land` and supply mask/classes to enable filtering; set enabled to
+false to disable. Policy keys separate caches for the modes and search spacing.
+Existing files remain untouched; running processes need a relaunch to adopt it.
+
+
+R/Python cache and fallback behavior: converted soil/weather directories are
+reusable without conversion-provenance sidecars. Old markers are preserved but
+ignored; providers still perform their content checks. Corrected scientific inputs
+must be regenerated explicitly when needed. Native R fallback wrappers eagerly
+bind each provider and its options when registered in a loop; Python already binds
+function arguments eagerly. Both languages have provider-identity regressions.
+
+
+Fallback recovery treats explicit per-point NoData/outside-coverage outcomes
+independently of connection failures reported for other points in the same batch.
+Unknown failures remain retryable. The exact SoilGrids all-null response permits
+spatial fallback; it does not establish permanent geographic exclusion.
+
+
+### Input recovery and independent relocation switches
+
+Regional input preparation and sweeps use the top-level `input_fallback_enabled`
+setting. Set it to `false` to download at the configured original grid points
+without searching nearby coordinates. Point validation independently uses
+`validation_pipeline.input_fallback_enabled`; set that to `false` for direct
+site/selected-point downloads or `true` for the configured nearest-valid mode.
+An explicit `INPUT_FALLBACK_ENABLED` environment override takes precedence.
+Disabling relocation does not request entire provider raster archives: the
+configured sources, points, years and provider cache mechanisms still apply.
+Relocated and direct-point inputs use separate cache identities.
+
+Configured weather repairs are applied before deciding to search for another
+coordinate. DAYMET multi-year HTTP 5xx failures are retried as individual years
+at the same coordinate. POLARIS no-data and Alderman query failures retain
+distinct missing-data versus retryable outcomes. The Alderman field-capacity
+fallback is unchanged. R and Python use a shared operating-system file lock
+per input directory while preparing inputs; it is released when the process
+exits. All concurrent processes must use the updated package and drivers.

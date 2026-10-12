@@ -114,6 +114,17 @@ def resolve_config_path(path, base=CODE_ROOT_DIR) -> str:
     return str(p.resolve())
 
 
+# Dispatch before DSSAT-specific setup, imports or executable discovery.
+if __name__ == '__main__' and str(cfg_get('model', 'dssat')).lower() == 'daycent':
+    from cropmodel_runtime import run_daycent_study
+    study = resolve_config_path(cfg_get('daycent_study_config', ''))
+    if not study:
+        raise ValueError('DayCent requires daycent_study_config')
+    result = run_daycent_study(study)
+    print(json.dumps(result, indent=2))
+    sys.exit(1 if result.get('failed', 0) or result.get('failures') else 0)
+
+
 DSSAT_BASE = os.environ.get(
     "DSSAT_BASE", resolve_config_path(cfg_get("dssat_base", DSSAT_BASE))
 )
@@ -263,6 +274,8 @@ EXTERNAL_SOIL_FILE = cfg_get("external_soil_file",
 # SOILGRIDS_ONLINE only: "REST" (JSON API, rate-limited, no extra deps) or
 # "VRT" (GDAL virtual rasters via rasterio; batch-friendly, better coverage).
 SOILGRIDS_MODE     = str(cfg_get("soilgrids_mode", "REST")).upper()
+SOIL_DOWNLOAD_RETRIES = max(1, int(cfg_get("soil_download_retries", 3)))
+CHECK_SOIL_DOWNLOADS = bool(cfg_get("check_soil_downloads", False))
 # POLARIS only (CONUS 30 m): which statistic layer to build the profile from.
 # "p50" (median) is the deterministic drop-in; p5/p95 are reserved for a future
 # soil-uncertainty ensemble. Optional polaris_cache_dir caches the GeoTIFF tiles.
@@ -290,6 +303,9 @@ AGCFSR_NC_DIR      = cfg_get("agcfsr_nc_dir", os.path.join(INPUT_ROOT_DIR, "agcf
 SILO_NC_DIR        = cfg_get("silo_nc_dir", os.path.join(INPUT_ROOT_DIR, "silo_netcdf"))
 PRISM_CACHE_DIR    = cfg_get("prism_cache_dir", os.path.join(INPUT_ROOT_DIR, "prism_cache"))
 PRISM_BACKEND      = cfg_get("prism_backend", "acis")
+PRISM_SRAD_METHOD = cfg_get("prism_srad_method", "bristow_campbell")
+PRISM_POINT_CHUNK_SIZE = int(cfg_get("prism_point_chunk_size", 32))
+EOBS_VERSION = str(cfg_get("eobs_version", "30.0e"))
 MSWX_NC_DIR        = cfg_get("mswx_nc_dir", os.path.join(INPUT_ROOT_DIR, "mswx_netcdf"))
 MSWEP_NC_DIR       = cfg_get("mswep_nc_dir", os.path.join(INPUT_ROOT_DIR, "mswep_netcdf"))
 CRUJRA_NC_DIR      = cfg_get("crujra_nc_dir", os.path.join(INPUT_ROOT_DIR, "crujra_netcdf"))
@@ -304,7 +320,11 @@ WOSIS_PROFILE_CSV      = cfg_get("wosis_profile_csv", os.path.join(INPUT_ROOT_DI
 
 # Constructed names
 _CACHE_IDENTITY = re.sub(r"[^A-Za-z0-9_-]", "_", str(cfg_get("cache_identity", "")).strip())
-_CACHE_SUFFIX = f"_{_CACHE_IDENTITY[:16]}" if _CACHE_IDENTITY else ""
+_CACHE_SUFFIX = f"_{_CACHE_IDENTITY[:48]}" if _CACHE_IDENTITY else ""
+from cropmodel_data.spatial_fallback import fallback_policy_key
+_sampling_key = fallback_policy_key({'input_fallback_mode':cfg_get('input_fallback_mode','nearest_valid_land'),'input_fallback_search_step_m':cfg_get('input_fallback_search_step_m',50),'input_fallback_enabled': cfg_get('input_fallback_enabled', False), 'input_fallback_land_mask': cfg_get('input_fallback_land_mask', ''), 'input_fallback_land_values': cfg_get('input_fallback_land_values', []), 'input_fallback_max_distance_m': cfg_get('input_fallback_max_distance_m', 500), 'input_fallback_max_candidates': cfg_get('input_fallback_max_candidates', 10000), 'input_fallback_within_cell': cfg_get('input_fallback_within_cell', True), 'input_fallback_cell_crs': cfg_get('input_fallback_cell_crs', 'EPSG:5070')})
+if _sampling_key and not _CACHE_IDENTITY.endswith(_sampling_key):
+    _CACHE_SUFFIX += "_" + _sampling_key
 SOIL_BASENAME    = f"{GRID_BASE_NAME}_{SOIL_SOURCE}{_CACHE_SUFFIX}"
 WEATHER_DIR_NAME = f"{GRID_BASE_NAME}_{WEATHER_SOURCE}{_CACHE_SUFFIX}"
 SCENARIO_ID      = f"{GRID_BASE_NAME}_{WEATHER_SOURCE}_{SOIL_SOURCE}"
@@ -452,6 +472,7 @@ ZIP_FOR_HPC         = bool(cfg_get("zip_for_hpc", False))
 RUN_STEP_1_SOILS    = bool(cfg_get("run_step_1_soils", True))
 RUN_STEP_2_WEATHER  = bool(cfg_get("run_step_2_weather", True))
 DOWNLOAD_ONLY       = bool(cfg_get("download_only", False))
+CHECK_PROVENANCE = bool(cfg_get("check_provenance", True))
 RUN_DSSAT_EXECUTION = bool(cfg_get("run_dssat_execution", True))
 CLEANUP_RUN_FOLDERS = bool(cfg_get("cleanup_run_folders", False))
 ARCHIVE_FAILED_RUN_FOLDERS = bool(cfg_get("archive_failed_run_folders", False))
@@ -585,7 +606,7 @@ RUN_PROVENANCE = {
     "weather": {"source": WEATHER_SOURCE, "years": [WEATHER_START_YEAR, WEATHER_END_YEAR],
                 "chirps": [CHIRPS_RESOLUTION, CHIRPS_V3_PRODUCT, CHIRPS_V3_STREAM,
                             CHIRPS_V3_FETCH_MODE, CHIRPS_V3_RESOLUTION, CHIRPS_V3_MONTHS]},
-    "soil": {"source": SOIL_SOURCE, "external_sha256": _sha256_file(EXTERNAL_SOIL_FILE),
+    "soil": {"source": SOIL_SOURCE, "external_sha256": (_sha256_file(EXTERNAL_SOIL_FILE) if CHECK_PROVENANCE else None),
              "soilgrids_mode": SOILGRIDS_MODE, "polaris_stat": POLARIS_STAT},
     "model": {"template": TEMPLATE_FILE_NAME, "template_sha256": _sha256_file(TEMPLATE_FILE_PATH),
               "crop": CROP_EXTENSION, "mode": RUN_MODE,
@@ -830,6 +851,21 @@ except ImportError as exc:
         "Install the corrected local checkout before running; preserve existing caches."
     ) from exc
 
+
+def clean_invalid_soils(directory, ids):
+    """Discard only unusable derived profiles so resume can fetch them again.
+
+    Required fixed-column/hydraulic checks apply even when optional download
+    checking is disabled. No source rasters or valid profiles are removed.
+    """
+    for soil_id in ids:
+        path = os.path.join(directory, str(soil_id) + ".SOL")
+        if os.path.isfile(path):
+            issue = soil_file_issue(path)
+            if issue:
+                print(f"Removing invalid derived soil profile {soil_id}: {issue}")
+                os.remove(path)
+
 from cropmodel_data.weather_daymet        import process_weather_daymet
 from cropmodel_data.weather_nasapower     import process_weather_nasapower
 from cropmodel_data.weather_gridmet       import process_weather_gridmet
@@ -918,6 +954,28 @@ from cropmodel_data.soil_hihydrosoil      import process_soils_hihydrosoil
 from cropmodel_data.soil_slga             import process_soils_slga
 from cropmodel_data.soil_wise30sec        import process_soils_wise30sec
 from cropmodel_data.soil_wosis            import process_soils_wosis
+
+
+# Optional land-mask-constrained nearest-valid sampling. Model coordinates stay fixed.
+from cropmodel_data.spatial_fallback import spatial_fallback_provider, repair_fallback_weather
+from cropmodel_data.input_lock import acquire_input_lock, release_input_lock
+_fallback_repair_config = {k: cfg_get(k, None) for k in ("repair_weather_missing_values","repair_weather_date_gaps","repair_weather_temperature_inversions","weather_repair_max_gap_days","weather_repair_window_days","weather_repair_variables","weather_repair_inversion_method","weather_repair_max_inversion_c") if cfg_get(k, None) is not None}
+_fallback_options = dict(
+    repair=lambda directory, ids: repair_fallback_weather(directory, ids, _fallback_repair_config),
+    enabled=bool(cfg_get("input_fallback_enabled", False)),
+    mode=str(cfg_get("input_fallback_mode", "nearest_valid_land")),
+    search_step_m=float(cfg_get("input_fallback_search_step_m", 50)),
+    land_mask=resolve_config_path(str(cfg_get("input_fallback_land_mask", "")), CODE_ROOT_DIR),
+    land_values=list(cfg_get("input_fallback_land_values", [])),
+    max_distance_m=float(cfg_get("input_fallback_max_distance_m", 500)),
+    max_candidates=int(cfg_get("input_fallback_max_candidates", 10000)),
+    cell_size_m=GRID_SPACING_METERS if bool(cfg_get("input_fallback_within_cell", True)) else None,
+    cell_crs=str(cfg_get("input_fallback_cell_crs", "EPSG:5070")),
+    log_file=os.path.join(RESULTS_ROOT_DIR, "sampling_fallback.log"),
+)
+for _provider_name, _provider in list(globals().items()):
+    if _provider_name.startswith(("process_weather_", "process_soils_")) and callable(_provider):
+        globals()[_provider_name] = spatial_fallback_provider(_provider, _fallback_options)
 
 print(f"Sourcing helper modules from: {PY_SCRIPTS_DIR}")
 
@@ -1153,7 +1211,7 @@ if __name__ == '__main__':
                     if reasons is not None and len(reasons) > i and str(reasons[i]).strip()
                     else "unresolvable_or_out_of_bounds"
                 )
-                status = "permanent" if rsn.startswith(("no-soil:", "no-layers:", "no-coverage:", "no-tabular:")) else "retryable"
+                status = "permanent" if rsn.startswith(("no-soil:", "no-layers:", "no-coverage:", "no-tabular:", "outside_coverage")) else "retryable"
                 existing[pid] = {"reason": rsn, "status": status, "updated_at": tstr}
             with open(cache_path, "w", encoding="utf-8") as fh:
                 json.dump(existing, fh, indent=2)
@@ -1185,8 +1243,12 @@ if __name__ == '__main__':
     # =============================================================================
     print("=" * 60)
     print("STEP 1: PROCESSING SOIL DATA")
+    input_soil_lock = acquire_input_lock(os.path.join(SOIL_ROOT_DIR, SOIL_BASENAME + "_individual_SOL"))
     print("=" * 60)
 
+    # Completion exclusions exist even when providers are disabled and inputs are reused.
+    soil_unresolvable_file = os.path.join(SOIL_ROOT_DIR,f"{SOIL_BASENAME}_unresolvable.json")
+    unresolvable_soil_ids = load_soil_exclusions(soil_unresolvable_file)
     if RUN_STEP_1_SOILS:
         os.makedirs(SOIL_ROOT_DIR, exist_ok=True)
         soilfile_prefix    = os.path.join(SOIL_ROOT_DIR, SOIL_BASENAME)
@@ -1196,6 +1258,7 @@ if __name__ == '__main__':
         os.makedirs(individual_sol_dir, exist_ok=True)
         soil_unresolvable_file = os.path.join(SOIL_ROOT_DIR, f"{SOIL_BASENAME}_unresolvable.json")
         unresolvable_soil_ids = load_soil_exclusions(soil_unresolvable_file)
+        clean_invalid_soils(individual_sol_dir, gridfile[POINT_ID_COLUMN].astype(str))
 
         # Harvest provider failure CSV if present
         soil_fail_csv = os.path.join(SOIL_ROOT_DIR, f"{SOIL_BASENAME}_download_failures.csv")
@@ -1213,11 +1276,13 @@ if __name__ == '__main__':
             except Exception:
                 pass
 
-        if SOIL_SOURCE in _PER_POINT_SOIL:
+        # File naming and provider dispatch are separate contracts.
+        if SOIL_SOURCE in ("SSURGO", "GNATSGO", "ISDASOIL", "LUCAS", "SSURGO_ALDERMAN"):
             # These sources all write one Saxton-&-Rawls .SOL per point named by
             # the point ID, so the combine step below is shared. gNATSGO fills
             # SSURGO's US gaps; iSDAsoil = Africa 30 m; LUCAS = EU topsoil.
             all_ids = set(gridfile[POINT_ID_COLUMN].astype(str))
+            clean_invalid_soils(individual_sol_dir, all_ids)
             existing_sol = {os.path.splitext(f)[0] for f in os.listdir(individual_sol_dir) if f.endswith(".SOL")}
             accounted_sol = existing_sol | unresolvable_soil_ids
             missing_sol = all_ids - accounted_sol
@@ -1246,7 +1311,7 @@ if __name__ == '__main__':
                     process_soils_gnatsgo(**_soil_kwargs)
                 elif SOIL_SOURCE == "ISDASOIL":
                     process_soils_isdasoil(**_soil_kwargs)
-                else:  # LUCAS
+                elif SOIL_SOURCE == "LUCAS":
                     process_soils_lucas(**_soil_kwargs, lucas_csv=LUCAS_CSV)
 
                 # Re-harvest failure CSV after download attempt
@@ -1261,6 +1326,7 @@ if __name__ == '__main__':
                     except Exception:
                         pass
 
+                clean_invalid_soils(individual_sol_dir, all_ids)
                 existing_sol = {os.path.splitext(f)[0] for f in os.listdir(individual_sol_dir) if f.endswith(".SOL")}
                 missing_after = all_ids - (existing_sol | unresolvable_soil_ids)
                 if missing_after:
@@ -1298,6 +1364,7 @@ if __name__ == '__main__':
             # samples all points, so it scales better and avoids rate limits, but
             # needs rasterio). Set via config key `soilgrids_mode`.
             all_ids = set(gridfile[POINT_ID_COLUMN].astype(str))
+            clean_invalid_soils(individual_sol_dir, all_ids)
             existing_sol = {os.path.splitext(f)[0] for f in os.listdir(individual_sol_dir) if f.endswith(".SOL")}
             accounted_sol = existing_sol | unresolvable_soil_ids
             missing_sol = all_ids - accounted_sol
@@ -1312,40 +1379,31 @@ if __name__ == '__main__':
                 import cropmodel_data.soil_soilgrids_online as _sg_mod
                 _sg_mod.USE_REST_API = (SOILGRIDS_MODE != "VRT")
                 print(f"SoilGrids online mode: {'VRT' if SOILGRIDS_MODE == 'VRT' else 'REST API'}")
-                try:
+                last_error = None
+                new_existing = existing_sol
+                for soil_attempt in range(max(1, SOIL_DOWNLOAD_RETRIES)):
+                    if not missing_sol:
+                        break
                     points_to_fetch = gridfile.loc[gridfile[POINT_ID_COLUMN].astype(str).isin(missing_sol)].reset_index(drop=True)
-                    process_soils_soilgrids_online(
-                        gridfile=points_to_fetch if not points_to_fetch.empty else gridfile,
-                        soilfile_csv_path=soilfile_CSV,
-                        output_sol_dir=individual_sol_dir,
-                        id_col=POINT_ID_COLUMN,
-                    )
-                except Exception as exc:
-                    valid_ids = {
-                        os.path.splitext(f)[0]
-                        for f in os.listdir(individual_sol_dir)
-                        if f.upper().endswith(".SOL")
-                    }
-                    valid_ids &= {str(x) for x in gridfile[POINT_ID_COLUMN].tolist()}
-                    if not valid_ids:
-                        raise
-                    print(
-                        "WARNING: SoilGrids online extraction failed, but "
-                        f"{len(valid_ids)}/{len(gridfile)} existing valid profile(s) "
-                        f"are available; missing IDs will be skipped. Cause: {exc}"
-                    )
-                    if not os.path.exists(soilfile_CSV):
-                        pd.DataFrame({
-                            POINT_ID_COLUMN: gridfile[POINT_ID_COLUMN].astype(str),
-                            "SOIL_ID": gridfile[POINT_ID_COLUMN].astype(str),
-                        }).to_csv(soilfile_CSV, index=False)
-
-                # Record any remaining missing IDs
-                new_existing = {os.path.splitext(f)[0] for f in os.listdir(individual_sol_dir) if f.endswith(".SOL")}
-                missing_after = all_ids - (new_existing | unresolvable_soil_ids)
-                if missing_after:
-                    save_unresolvable_point_ids(soil_unresolvable_file, list(missing_after), "soilgrids_online_missing_layers")
-                    unresolvable_soil_ids |= missing_after
+                    try:
+                        process_soils_soilgrids_online(
+                            gridfile=points_to_fetch, soilfile_csv_path=soilfile_CSV,
+                            output_sol_dir=individual_sol_dir, id_col=POINT_ID_COLUMN)
+                    except Exception as exc:
+                        last_error = exc
+                        print(f"SoilGrids online attempt {soil_attempt + 1}/{max(1, SOIL_DOWNLOAD_RETRIES)} failed: {exc}")
+                    clean_invalid_soils(individual_sol_dir, list(missing_sol))
+                    new_existing = {os.path.splitext(f)[0] for f in os.listdir(individual_sol_dir) if f.endswith(".SOL")}
+                    remove_unresolvable_point_ids(soil_unresolvable_file, list(new_existing & all_ids))
+                    missing_sol = all_ids - (new_existing | unresolvable_soil_ids)
+                if missing_sol:
+                    save_unresolvable_point_ids(soil_unresolvable_file, sorted(missing_sol),
+                                               f"failed_after_{max(1, SOIL_DOWNLOAD_RETRIES)}_retries")
+                if not (new_existing & all_ids):
+                    raise RuntimeError("SOILGRIDS_ONLINE produced no valid .SOL files after bounded retries") from last_error
+                # Rebuild the complete point mapping after subset retries.
+                pd.DataFrame({POINT_ID_COLUMN: gridfile[POINT_ID_COLUMN].astype(str),
+                              "SOIL_ID": gridfile[POINT_ID_COLUMN].astype(str)}).to_csv(soilfile_CSV, index=False)
 
         elif SOIL_SOURCE == "POLARIS":
             # POLARIS = 30 m probabilistic disaggregation of SSURGO (CONUS).
@@ -1353,6 +1411,7 @@ if __name__ == '__main__':
             # by point ID + a CSV, streamed via GDAL /vsicurl. Water limits come
             # from POLARIS's van Genuchten curve (stat=p50 deterministic).
             all_ids = set(gridfile[POINT_ID_COLUMN].astype(str))
+            clean_invalid_soils(individual_sol_dir, all_ids)
             existing_sol = {os.path.splitext(f)[0] for f in os.listdir(individual_sol_dir) if f.endswith(".SOL")}
             accounted_sol = existing_sol | unresolvable_soil_ids
             missing_sol = all_ids - accounted_sol
@@ -1375,6 +1434,7 @@ if __name__ == '__main__':
                         cache_dir=POLARIS_CACHE_DIR,
                     )
                 except Exception as exc:
+                    clean_invalid_soils(individual_sol_dir, all_ids)
                     valid_ids = {
                         os.path.splitext(f)[0]
                         for f in os.listdir(individual_sol_dir)
@@ -1394,11 +1454,13 @@ if __name__ == '__main__':
                             "SOIL_ID": gridfile[POINT_ID_COLUMN].astype(str),
                         }).to_csv(soilfile_CSV, index=False)
 
+                clean_invalid_soils(individual_sol_dir, all_ids)
                 new_existing = {os.path.splitext(f)[0] for f in os.listdir(individual_sol_dir) if f.endswith(".SOL")}
                 missing_after = all_ids - (new_existing | unresolvable_soil_ids)
                 if missing_after:
-                    save_unresolvable_point_ids(soil_unresolvable_file, list(missing_after), "polaris_raster_read_failed")
-                    unresolvable_soil_ids |= missing_after
+                    # Missing POLARIS reads are retryable, never permanent coverage.
+                    remove_unresolvable_point_ids(soil_unresolvable_file, list(missing_after))
+                    print(f"POLARIS retryable missing profiles: {len(missing_after)}")
 
         elif SOIL_SOURCE == "HWSD":
             process_soils_hwsd(
@@ -1459,10 +1521,12 @@ if __name__ == '__main__':
     # STEP 2 - WEATHER DATA
     # =============================================================================
     print("=" * 60)
+    release_input_lock(input_soil_lock)
     print("STEP 2: DOWNLOADING WEATHER DATA")
     print("=" * 60)
 
     weather_dir = os.path.join(WEATHER_ROOT_DIR, WEATHER_DIR_NAME)
+    input_weather_lock = acquire_input_lock(weather_dir)
     def apply_weather_repairs(target_ids=None):
         if not os.path.isdir(weather_dir):
             return
@@ -1526,6 +1590,10 @@ if __name__ == '__main__':
         apply_weather_repairs(weather_ids.tolist())
 
 
+    # Completion exclusions exist even when weather download is disabled.
+    weather_unresolvable_file = os.path.join(weather_dir,"unresolvable_points.json")
+    weather_retryable_file = os.path.join(weather_dir,"retryable_weather_points.json")
+    unresolvable_weather_ids = load_weather_exclusions(weather_unresolvable_file)
     if RUN_STEP_2_WEATHER:
         os.makedirs(WEATHER_ROOT_DIR, exist_ok=True)
         os.makedirs(weather_dir, exist_ok=True)
@@ -1625,7 +1693,7 @@ if __name__ == '__main__':
                     **common_args,
                     eobs_nc_dir=EOBS_NC_DIR,
                     eobs_cache_dir=EOBS_CACHE_DIR,
-                    eobs_use_cds=EOBS_USE_CDS,
+                    eobs_use_cds=EOBS_USE_CDS, eobs_version=EOBS_VERSION,
                 )
             elif WEATHER_SOURCE == "XAVIER":
                 process_weather_xavier(**common_args, xavier_nc_dir=XAVIER_NC_DIR)
@@ -1640,7 +1708,7 @@ if __name__ == '__main__':
             elif WEATHER_SOURCE == "SILO":
                 process_weather_silo(**common_args, silo_nc_dir=SILO_NC_DIR)
             elif WEATHER_SOURCE == "PRISM":
-                process_weather_prism(**common_args, prism_cache_dir=PRISM_CACHE_DIR, backend=PRISM_BACKEND)
+                process_weather_prism(**common_args, prism_cache_dir=PRISM_CACHE_DIR, backend=PRISM_BACKEND, srad_method=PRISM_SRAD_METHOD, point_chunk_size=PRISM_POINT_CHUNK_SIZE)
             elif WEATHER_SOURCE == "MSWX":
                 process_weather_mswx(**common_args, mswx_nc_dir=MSWX_NC_DIR)
             elif WEATHER_SOURCE == "MSWEP":
@@ -1669,8 +1737,29 @@ if __name__ == '__main__':
                     )
                 else:
                     print(f"Processing {len(points_to_process)} weather points...")
-                process_weather_points(points_to_process)
+                try:
+                    process_weather_points(points_to_process)
+                except Exception as exc:
+                    from cropmodel_data.provider_retry import ProviderConnectivityError, provider_transient
+                    if not isinstance(exc, ProviderConnectivityError) and not provider_transient(exc):
+                        raise
+                    msg = (f"Weather provider {WEATHER_SOURCE} attempt {attempt + 1}/"
+                           f"{WEATHER_DOWNLOAD_RETRIES} interrupted: {exc}. "
+                           "Rechecking completed files before retry.")
+                    print(msg)
+                    with open(os.path.join(weather_dir, "download_errors.log"), "a", encoding="utf-8") as log:
+                        log.write(msg + "\n")
                 attempt += 1
+
+                from cropmodel_data.spatial_fallback import provider_outcomes
+                _outcomes = provider_outcomes(weather_dir)
+                _outside = [str(pid) for pid in points_to_process[POINT_ID_COLUMN]
+                            if _outcomes.get(str(pid), {}).get("status") == "outside_coverage"]
+                if _outside:
+                    save_unresolvable_point_ids(weather_unresolvable_file, _outside, "outside_coverage")
+                    remove_unresolvable_point_ids(weather_retryable_file, _outside)
+                    unresolvable_weather_ids.update(_outside)
+                    points_to_process = points_to_process.loc[~points_to_process[POINT_ID_COLUMN].astype(str).isin(_outside)].reset_index(drop=True)
 
                 # Apply repairs to newly downloaded/extracted points before validation
                 apply_weather_repairs(points_to_process[POINT_ID_COLUMN].astype(str).tolist())
@@ -1770,6 +1859,7 @@ if __name__ == '__main__':
                 f"does not exist: {weather_dir}"
             )
 
+    release_input_lock(input_weather_lock)
     if DOWNLOAD_ONLY:
         coverage = {}
         point_ids = list(gridfile[POINT_ID_COLUMN].astype(str))
@@ -1841,9 +1931,9 @@ if __name__ == '__main__':
         "output_metric_schema": 2,
     }
     RUN_PROVENANCE["resolved_inputs"] = {
-        "weather_wth_sha256": _sha256_file_collection(_weather_repo.glob("*.WTH")),
-        "soil_sol_sha256": _sha256_file_collection(_soil_folder.glob("*.SOL")),
-        "soil_mapping_sha256": _sha256_file(str(_soil_mapping)),
+        "weather_wth_sha256": (_sha256_file_collection(_weather_repo.glob("*.WTH")) if CHECK_PROVENANCE else None),
+        "soil_sol_sha256": (_sha256_file_collection(_soil_folder.glob("*.SOL")) if CHECK_PROVENANCE else None),
+        "soil_mapping_sha256": (_sha256_file(str(_soil_mapping)) if CHECK_PROVENANCE else None),
         "dssat_executable_sha256": _sha256_file(DSSAT_EXE_PATH),
         "dssatpro_sha256": _sha256_file(
             os.path.join(os.path.dirname(DSSAT_EXE_PATH), "DSSATPRO.V48")
@@ -2089,6 +2179,15 @@ if __name__ == '__main__':
             for d in existing_dirs:
                 shutil.rmtree(os.path.join(DSSAT_RUN_DIR, d), ignore_errors=True)
 
+    from python_scripts.scenario_completion import restore_aggregate_points, publish_completion, validate_cached_point_results, point_input_signatures, start_completion, atomic_json
+    _expected_treatments = list(TREATMENT_LIST) if TREATMENT_LIST else list(range(TREATMENT_START, TREATMENT_END + 1))
+    _point_signatures = point_input_signatures(gridfile, POINT_ID_COLUMN, _soil_folder, _weather_repo) if CHECK_PROVENANCE else {}
+    if RESUME_DSSAT_RUNS:
+        restore_aggregate_points(FINAL_RESULTS_PATH, DSSAT_RUN_DIR, RUN_PROVENANCE,
+                                 _expected_treatments, points[POINT_ID_COLUMN].astype(str), _point_signatures)
+    validate_cached_point_results(DSSAT_RUN_DIR, points[POINT_ID_COLUMN].astype(str), _expected_treatments)
+    if RUN_DSSAT_EXECUTION:
+        start_completion(FINAL_RESULTS_PATH)
     print("Building DSSAT run folders...")
     for i in range(len(points)):
         _create_folders_and_files(i)
@@ -2290,6 +2389,7 @@ if __name__ == '__main__':
                 point_attrs = point_attrs.rename(columns={POINT_ID_COLUMN: "point_id"})
                 point_attrs["point_id"] = point_attrs["point_id"].astype(str)
                 final_data["point_id"] = final_data["point_id"].astype(str)
+                final_data = final_data.drop(columns=[c for c in point_cols if c in final_data], errors="ignore")
                 final_data = final_data.merge(point_attrs, on="point_id", how="left")
                 if "cell_ha" in final_data.columns:
                     final_data["gridcell_area_ha"] = final_data["cell_ha"]
@@ -2303,11 +2403,12 @@ if __name__ == '__main__':
                     final_data["top_weight_production_kg"] = (
                         final_data["top_weight_kg_ha"] * final_data["cropland_ha"]
                     )
-            final_data.to_csv(FINAL_RESULTS_PATH, index=False, na_rep="")
-            Path(FINAL_RESULTS_PATH + ".manifest.json").write_text(
-                json.dumps(RUN_PROVENANCE, indent=2, sort_keys=True, default=str) + "\n",
-                encoding="utf-8",
-            )
+            _result_stage = FINAL_RESULTS_PATH + f".{os.getpid()}.tmp"
+            final_data.to_csv(_result_stage, index=False, na_rep="")
+            os.replace(_result_stage, FINAL_RESULTS_PATH)
+            publish_completion(FINAL_RESULTS_PATH, final_data, gridfile[POINT_ID_COLUMN].astype(str), _expected_treatments,
+                               unresolvable_soil_ids | unresolvable_weather_ids, RUN_PROVENANCE, _point_signatures)
+            atomic_json(RUN_PROVENANCE, FINAL_RESULTS_PATH + ".manifest.json")
             print(f"Results combined -> {FINAL_RESULTS_PATH}")
         else:
             diagnostic_location = (
@@ -2396,7 +2497,8 @@ if __name__ == '__main__':
     # =============================================================================
     # STEP 4 - VISUALIZE RESULTS
     # =============================================================================
-    if RUN_DSSAT_EXECUTION and os.path.exists(FINAL_RESULTS_PATH):
+    # Single-point validation runs do not need a spatial yield map.
+    if RUN_DSSAT_EXECUTION and len(gridfile) > 1 and os.path.exists(FINAL_RESULTS_PATH):
         print("=" * 60)
         print("STEP 4: VISUALIZING RESULTS")
         print("=" * 60)

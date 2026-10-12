@@ -48,8 +48,7 @@ def _sda_query(sql: str, max_retries: int = 3, delay: float = 5.0) -> Optional[p
             if attempt < max_retries - 1:
                 time.sleep(delay)
             else:
-                warnings.warn(f"SDA query failed: {exc}")
-                return None
+                raise RuntimeError(f"SDA query failed after bounded retries: {exc}") from exc
 
 
 def _sda_spatial_mukeys(lat: float, lon: float, max_retries: int = 3, delay: float = 5.0, STATSGO: bool = False) -> Optional[list]:
@@ -939,6 +938,8 @@ def _process_point(args: dict) -> Optional[pd.DataFrame]:
             profile = _build_simple_fallback_profile(lat, lon, point_id, mukeys, comp_df, log_file, STATSGO=STATSGO)
 
     if profile is None:
+        from .spatial_fallback import record_provider_outcome
+        record_provider_outcome(output_dir, point_id, "no_data", "No soil profile after successful SDA queries")
         _soil_helper_log(log_file, "ERROR", "SSURGO_POINT", "No soil profile could be generated for this point", point_id)
         return None
 
@@ -1126,6 +1127,8 @@ def process_soils_ssurgo_alderman(
     Query SSURGO using full-profile Alderman logic (dominant component, measured tension
     fallbacks, Saxton & Rawls PTFs) for every point in *grid_points*, write per-point .SOL files.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir_individual, "process_soils_ssurgo_alderman")
     print("Starting SSURGO Processing (dominant component/measured tension fallbacks)...")
     _soil_helper_log(log_file, "INFO", "SSURGO_MAIN", "Starting SSURGO Processing (dominant component/measured tension fallbacks)")
 
@@ -1218,6 +1221,8 @@ def process_soils_ssurgo_alderman(
                     if res is not None:
                         results.append(res)
                 except Exception as exc:
+                    from .spatial_fallback import record_provider_outcome
+                    record_provider_outcome(output_dir_individual, pid, "retryable", exc)
                     warnings.warn(f"Point {pid} failed: {exc}")
                     _soil_helper_log(log_file, "ERROR", "SSURGO_POINT", f"Processing failed: {exc}", pid)
 

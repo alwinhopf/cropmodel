@@ -14,6 +14,15 @@
 local({
   is_mapping <- function(x) is.list(x) && !is.null(names(x))
 
+  read_config <- function(path) {
+    # Read UTF-8 bytes directly: Windows startup locales can reject file
+    # connection conversion even when yaml::read_yaml uses UTF-8.
+    value <- rawToChar(readBin(path, "raw", n = file.info(path)$size))
+    Encoding(value) <- "UTF-8"
+    value <- sub("^\ufeff", "", value)
+    yaml::yaml.load(value)
+  }
+
   deep_merge <- function(base, override) {
     if (!is.list(base)) base <- list()
     if (!is.list(override)) return(base)
@@ -55,11 +64,11 @@ local({
   if (!requireNamespace("yaml", quietly = TRUE)) {
     stop("Package 'yaml' is required to load the central config.yml.")
   }
-  cfg <- yaml::read_yaml(base_path)
+  cfg <- read_config(base_path)
   if (!is.list(cfg)) stop("Top level must be a YAML mapping: ", base_path)
   loaded <- base_path
   if (nzchar(env_path) && normalizePath(env_path) != normalizePath(base_path)) {
-    override <- yaml::read_yaml(env_path)
+    override <- read_config(env_path)
     if (!is.list(override)) stop("Top level must be a YAML mapping: ", env_path)
     validate_overlay(cfg, override)
     cfg <- deep_merge(cfg, override)

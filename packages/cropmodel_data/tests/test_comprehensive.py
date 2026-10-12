@@ -297,6 +297,9 @@ class TestComprehensive(unittest.TestCase):
         lon = np.array([-90.5, -90.0, -89.5])  # 3 lon cells
 
         var_configs = {
+            "rmin": ("RHMIN", np.full((n, 3, 3), 30.0)),
+            "rmax": ("RHMAX", np.full((n, 3, 3), 80.0)),
+            "vs": ("WIND", np.full((n, 3, 3), 2.0)),
             "tmmn": ("TMIN", np.random.uniform(273, 288, (n, 3, 3))),  # Kelvin
             "tmmx": ("TMAX", np.random.uniform(293, 308, (n, 3, 3))),  # Kelvin
             "pr":   ("RAIN", np.random.uniform(0, 15, (n, 3, 3))),     # mm/day
@@ -399,7 +402,7 @@ class TestComprehensive(unittest.TestCase):
 
         def mock_download_side_effect(latitude, longitude, start_date_str, end_date_str, target_file, cds_user):
             # Create a synthetic hourly dataset for 2 days
-            dates = pd.date_range("2010-01-01 00:00:00", "2010-01-02 23:00:00", freq="h")
+            dates = pd.date_range("2010-01-01 00:00:00", "2010-12-31 23:00:00", freq="h")
             n = len(dates)
             df = pd.DataFrame({
                 "time": dates,

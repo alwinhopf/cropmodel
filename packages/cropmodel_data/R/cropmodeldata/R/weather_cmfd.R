@@ -73,6 +73,7 @@ CMFD_TOKENS <- c("temp", "prec", "srad", "shum", "pres", "wind")
 }
 
 .cmfd_write_wth <- function(df, pid, lat, lon, output_dir) {
+  weather_validate_daily_forcing(df)
   tavg <- (df$TMAX + df$TMIN) / 2
   tav <- mean(tavg, na.rm = TRUE)
   mon <- tapply(tavg, list(df$YEAR, df$MM), mean, na.rm = TRUE)
@@ -87,12 +88,13 @@ CMFD_TOKENS <- c("temp", "prec", "srad", "shum", "pres", "wind")
                    d$DATE, .format_wth_value(d$SRAD), .format_wth_value(d$TMAX), .format_wth_value(d$TMIN),
                    .format_wth_value(d$RAIN), .format_wth_value(d$TDEW), .format_wth_value(d$RH2M), .format_wth_value(.weather_wind_run(d$WIND)))
   lines <- gsub("-99.0", "  -99", lines, fixed = TRUE)
-  writeLines(c(header, lines), file.path(output_dir, sprintf("%s.WTH", pid)))
+  weather_atomic_write(c(header, lines), file.path(output_dir, sprintf("%s.WTH", pid)))
 }
 
 process_weather_cmfd <- function(shapefile, start_year, end_year, output_dir,
                                  id_col, lat_col, lon_col, n_cores, log_file,
                                  cmfd_nc_dir = "") {
+  provider_prepare_output(output_dir, "process_weather_cmfd")
   dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
   end_year <- min(end_year, as.integer(format(Sys.Date(), "%Y")))
   if (!nzchar(cmfd_nc_dir) || !dir.exists(cmfd_nc_dir))

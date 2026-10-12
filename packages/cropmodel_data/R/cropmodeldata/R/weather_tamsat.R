@@ -4,33 +4,38 @@
 process_weather_tamsat <- function(shapefile, start_year, end_year, output_dir,
                                    id_col, lat_col, lon_col, n_cores, log_file,
                                    tamsat_nc_dir) {
+  provider_prepare_output(output_dir, "process_weather_tamsat")
   message(sprintf("--- Starting NASA-POWER + TAMSAT Processing (Years: %d-%d) ---", start_year, end_year))
-  process_weather_nasapower(shapefile, start_year, end_year, output_dir,
-                            id_col, lat_col, lon_col, n_cores, log_file)
   pts <- sf::st_transform(shapefile, 4326)
   ids <- as.character(sf::st_drop_geometry(pts)[[id_col]])
-  p <- weather_find_nc_file(tamsat_nc_dir, c("tamsat", "rfe", "rain", "precip"))
-  if (is.na(p)) stop(sprintf("TAMSAT rainfall NetCDF not found in %s", tamsat_nc_dir))
+  p <- weather_find_nc_files(tamsat_nc_dir, c("tamsat", "rfe", "rain", "precip"))
+  if (!length(p)) stop(sprintf("TAMSAT rainfall NetCDF not found in %s", tamsat_nc_dir))
   rain <- weather_extract_netcdf_series(p, ids, terra::vect(pts), start_year, end_year, "rain")
+  expected <- format(seq(as.Date(sprintf("%d-01-01", start_year)), as.Date(sprintf("%d-12-31", end_year)), by = "day"), "%Y%j")
   for (pid in ids) {
-    rf <- rain[[pid]]
-    if (is.null(rf) || !length(rf)) next
-    f <- file.path(output_dir, paste0(pid, ".WTH"))
+    vals <- rain[[pid]][expected]
+    if (length(vals) != length(expected) || any(!is.finite(vals)) || any(vals < 0)) stop("Incomplete or invalid TAMSAT replacement rainfall")
+  }
+  stage <- tempfile(".hybrid-", tmpdir = output_dir)
+  dir.create(stage)
+  on.exit(unlink(stage, recursive = TRUE), add = TRUE)
+  process_weather_nasapower(shapefile, start_year, end_year, stage, id_col, lat_col, lon_col, n_cores, log_file)
+  xy <- sf::st_coordinates(pts)
+  for (i in seq_along(ids)) {
+    pid <- ids[i]
+    f <- file.path(stage, paste0(pid, ".WTH"))
     if (!file.exists(f)) next
     ln <- readLines(f, warn = FALSE)
-    data_idx <- grep("^\\s*[0-9]{7}\\s+", ln)
-    for (ii in data_idx) {
-      parts <- as.character(.weather_repair_parse_daily_rows(ln[ii])[1, ])
-      if (length(parts) >= 5 && parts[1] %in% names(rf)) {
-        parts[5] <- sprintf("%.1f", as.numeric(rf[[parts[1]]]))
-        ln[ii] <- sprintf("%7s%s%s%s%s%s%s%s",
-                          parts[1], .format_wth_value(as.numeric(parts[2])), .format_wth_value(as.numeric(parts[3])),
-                          .format_wth_value(as.numeric(parts[4])), .format_wth_value(as.numeric(parts[5])),
-                          .format_wth_value(as.numeric(parts[6])), .format_wth_value(as.numeric(parts[7])),
-                          .format_wth_value(as.numeric(parts[8])))
-      }
-    }
-    writeLines(ln, f)
+    rows <- ln[grepl("^\\s*[0-9]{7}\\s+", ln)]
+    df <- .weather_repair_parse_daily_rows(rows)
+    names(df) <- c("DATE", "SRAD", "TMAX", "TMIN", "RAIN", "TDEW", "RH2M", "WIND")
+    df$DATE <- as.character(df$DATE)
+    for (v in setdiff(names(df), "DATE")) df[[v]] <- as.numeric(df[[v]])
+    # Already serialized wind is km/day: convert back to internal m/s once.
+    df$WIND[df$WIND >= 0] <- df$WIND[df$WIND >= 0]/86.4
+    df$RAIN <- as.numeric(rain[[pid]][df$DATE])
+    df$YEAR <- as.integer(substr(df$DATE, 1, 4)); df$MM <- as.integer(format(as.Date(df$DATE, "%Y%j"), "%m"))
+    weather_validate_daily_forcing(df, sprintf("%d-01-01", start_year), sprintf("%d-12-31", end_year))
+    weather_write_wth(df, pid, xy[i,2], xy[i,1], output_dir, "NASA-POWER + TAMSAT rain (100% replacement)", "TAMS")
   }
-  message(sprintf("\nNASA-POWER + TAMSAT processing complete. Check '%s'.\n", output_dir))
 }

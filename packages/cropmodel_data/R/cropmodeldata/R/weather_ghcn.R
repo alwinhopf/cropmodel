@@ -53,7 +53,8 @@ GHCN_USER_AGENT <- "cropmodeldata/0.4 (DSSAT weather pipeline; research use)"
 
 process_weather_ghcn <- function(shapefile, start_year, end_year, output_dir,
                                  id_col, lat_col, lon_col, n_cores, log_file,
-                                 ghcn_cache_dir, max_candidates = 8) {
+                                 ghcn_cache_dir, max_candidates = 8, srad_method = "bristow_campbell") {
+  provider_prepare_output(output_dir, "process_weather_ghcn")
   old_ua <- getOption("HTTPUserAgent")
   options(HTTPUserAgent = GHCN_USER_AGENT)
   on.exit(options(HTTPUserAgent = old_ua), add = TRUE)
@@ -71,12 +72,18 @@ process_weather_ghcn <- function(shapefile, start_year, end_year, output_dir,
       frame <- NULL; chosen <- NA_character_
       for (j in ord[seq_len(min(max_candidates, length(ord)))]) {
         frame <- .ghcn_fetch_station(stations$sid[j], start_year, end_year)
-        if (!is.null(frame) && nrow(frame)) { chosen <- stations$sid[j]; break }
+        if (!is.null(frame) && nrow(frame)) {
+          valid <- tryCatch({weather_validate_daily_forcing(frame, sprintf("%d-01-01", start_year), min(as.Date(sprintf("%d-12-31", end_year)), Sys.Date()), allow_missing_srad = TRUE); TRUE}, error = function(e) FALSE)
+          if (!valid) {frame <- NULL; next}
+          if (srad_method == "bristow_campbell") frame$SRAD <- estimate_srad_bristow_campbell(frame$DATE, frame$TMAX, frame$TMIN, stations$lat[j])
+          else if (srad_method != "none") stop("srad_method must be bristow_campbell or none")
+          chosen <- stations$sid[j]; break
+        }
       }
       if (is.null(frame) || !nrow(frame))
         stop(sprintf("no GHCN station with Tmax/Tmin near (%.3f,%.3f)", lat, lon))
       weather_write_wth(frame, pid, lat, lon, output_dir,
-                        sprintf("GHCN-Daily %s", chosen), "GHCN")
+                        sprintf("GHCN-Daily %s (SRAD: %s)", chosen, srad_method), "GHCN", allow_missing_srad = srad_method == "none")
       written <- written + 1
     }, error = function(e) {
       msg <- sprintf("\n--- ERROR ---\nGHCN point %s (%.3f,%.3f): %s\n", pid, lat, lon, conditionMessage(e))

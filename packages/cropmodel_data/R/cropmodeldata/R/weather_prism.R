@@ -66,10 +66,12 @@ ACIS_PRISM_GRID <- "21"
 .prism_publish_acis_wth <- function(df, pid, lat, lon, output_dir, source_label,
                                    sdate, edate, srad_method) {
   required <- c("TMAX", "TMIN", "RAIN", if (srad_method != "none") "SRAD")
+  valid <- tryCatch({weather_validate_daily_forcing(df, sdate, edate, allow_missing_srad = srad_method == "none"); TRUE}, error = function(e) FALSE)
+  if (!valid) return(FALSE)
   stage <- tempfile(".prism-", tmpdir = output_dir)
   dir.create(stage)
   on.exit(unlink(stage, recursive = TRUE), add = TRUE)
-  weather_write_wth(df, pid, lat, lon, stage, source_label, "PRSM", wndht = -99)
+  weather_write_wth(df, pid, lat, lon, stage, source_label, "PRSM", wndht = -99, allow_missing_srad = srad_method == "none")
   path <- file.path(stage, paste0(pid, ".WTH"))
   if (!is_wth_valid(path, start_date = sdate, end_date = edate, required_columns = required)) return(FALSE)
   if (!file.rename(path, file.path(output_dir, paste0(pid, ".WTH")))) {
@@ -201,7 +203,8 @@ ACIS_PRISM_GRID <- "21"
 process_weather_prism <- function(shapefile, start_year, end_year, output_dir,
                                   id_col, lat_col, lon_col, n_cores, log_file,
                                   prism_cache_dir = NULL, srad_method = "bristow_campbell",
-                                  backend = "acis") {
+                                  backend = "acis", point_chunk_size = 32) {
+  provider_prepare_output(output_dir, "process_weather_prism")
   backend_norm <- tolower(trimws(as.character(if (is.null(backend) || !length(backend)) "acis" else backend)[[1]]))
   if (!backend_norm %in% c("acis", "point", "nacse", "grid")) {
     stop(sprintf("Unknown PRISM backend: '%s'. Expected 'acis' or 'nacse'.", backend))
@@ -209,9 +212,12 @@ process_weather_prism <- function(shapefile, start_year, end_year, output_dir,
   if (backend_norm %in% c("nacse", "grid") && (is.null(prism_cache_dir) || !nzchar(prism_cache_dir))) {
     stop("prism_cache_dir is required for the NACSE grid backend")
   }
-  if (!srad_method %in% c("bristow_campbell", "none")) {
-    stop(sprintf("Unknown srad_method: '%s'. Expected 'bristow_campbell' or 'none'.", srad_method))
+  if (!srad_method %in% c("bristow_campbell", "none", "prism")) {
+    stop(sprintf("Unknown srad_method: '%s'. Expected 'bristow_campbell', 'prism' or 'none'.", srad_method))
   }
+  if (srad_method == "prism" && (is.null(prism_cache_dir) || !nzchar(prism_cache_dir))) stop("prism_cache_dir is required for native soltotal grids")
+  if (!is.finite(point_chunk_size) || point_chunk_size < 1) stop("point_chunk_size must be positive")
+  if (start_year < 1981) stop("PRISM daily data starts in 1981")
   dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
   if (!is.null(prism_cache_dir) && nzchar(as.character(prism_cache_dir))) {
     dir.create(prism_cache_dir, recursive = TRUE, showWarnings = FALSE)
@@ -225,13 +231,15 @@ process_weather_prism <- function(shapefile, start_year, end_year, output_dir,
   source_label <- if (srad_method == "bristow_campbell") {
     "PRISM 4km (SRAD estimated: Bristow-Campbell 1984)"
   } else {
-    "PRISM 4km"
+    if (srad_method == "prism") "PRISM 4km (SRAD: native soltotal)" else "PRISM 4km (SRAD unavailable)"
   }
 
   if (backend_norm %in% c("acis", "point")) {
     message(sprintf("--- Starting PRISM ACIS Point Processing (Years: %d-%d) ---", start_year, end_year))
     if (srad_method == "bristow_campbell") {
       message("  PRISM: Estimating solar radiation using Bristow-Campbell (1984)")
+    } else if (srad_method == "prism") {
+      message("  PRISM: Fetching native soltotal solar grids (MJ/m2/day)")
     } else {
       message("  PRISM: Solar radiation estimation disabled (srad_method='none')")
     }
@@ -265,6 +273,14 @@ process_weather_prism <- function(shapefile, start_year, end_year, output_dir,
         next
       }
       df <- .prism_parse_acis_matrix(mat, lat, srad_method)
+      if (srad_method == "prism") {
+        solar_dates <- seq(as.Date(sdate), as.Date(edate), by = "day")
+        pv <- terra::vect(data.frame(lon = lon, lat = lat), geom = c("lon", "lat"), crs = "EPSG:4326")
+        df$SRAD <- vapply(seq_along(solar_dates), function(di) {
+          p <- .prism_download_grid("soltotal", solar_dates[di], prism_cache_dir)
+          if (is.na(p)) NA_real_ else as.numeric(terra::extract(terra::rast(p), pv, ID = FALSE)[1, 1])
+        }, numeric(1))
+      }
       if (is.null(df) || nrow(df) == 0) {
         write(sprintf("PRISM point %s: no valid TMAX/TMIN data extracted", pid), file = log_file, append = TRUE)
         next
@@ -286,47 +302,47 @@ process_weather_prism <- function(shapefile, start_year, end_year, output_dir,
                by = "day")
   pts <- sf::st_transform(shapefile, 4326)
   pts_vect <- terra::vect(pts)
-  frames <- setNames(vector("list", length(ids)), ids)
-  for (i in seq_along(frames)) frames[[i]] <- list()
-  message(sprintf("--- Starting PRISM Processing (Years: %d-%d) ---", start_year, end_year))
-  if (srad_method == "bristow_campbell") {
-    message("  PRISM: Estimating solar radiation using Bristow-Campbell (1984)")
-  } else {
-    message("  PRISM: Solar radiation estimation disabled (srad_method='none')")
-  }
-  for (di in seq_along(dates)) {
-    day <- dates[di]
-    day_vals <- list()
-    for (var in names(PRISM_VARS)) {
-      p <- .prism_download_grid(var, day, prism_cache_dir)
-      if (!is.na(p)) day_vals[[PRISM_VARS[[var]]]] <- as.numeric(terra::extract(terra::rast(p), pts_vect, ID = FALSE)[, 1])
-    }
-    for (i in seq_along(ids)) {
-      frames[[i]][[length(frames[[i]]) + 1]] <- data.frame(
-        DATE = sprintf("%d%03d", as.integer(format(day, "%Y")), as.integer(format(day, "%j"))),
-        YEAR = as.integer(format(day, "%Y")), MM = as.integer(format(day, "%m")),
-        SRAD = -99, TMAX = if (!is.null(day_vals$TMAX)) day_vals$TMAX[i] else NA,
-        TMIN = if (!is.null(day_vals$TMIN)) day_vals$TMIN[i] else NA,
-        RAIN = if (!is.null(day_vals$RAIN)) day_vals$RAIN[i] else NA,
-        TDEW = if (!is.null(day_vals$TDEW)) day_vals$TDEW[i] else -99,
-        RH2M = -99, WIND = -99)
-    }
-  }
   written <- 0
-  for (i in seq_along(ids)) {
-    df <- do.call(rbind, frames[[i]])
-    df <- df[!is.na(df$TMAX) & !is.na(df$TMIN), ]
-    if (!nrow(df)) {
-      write(sprintf("PRISM point %s: no valid TMAX/TMIN data extracted", ids[i]), file = log_file, append = TRUE)
-      next
+  variables <- PRISM_VARS
+  if (srad_method == "prism") variables <- c(variables, soltotal = "SRAD")
+  for (offset in seq(1, length(ids), by = as.integer(point_chunk_size))) {
+    indices <- offset:min(length(ids), offset + as.integer(point_chunk_size) - 1)
+    request <- list(schema = 1L, dates = as.character(c(dates[1], tail(dates,1))), lats = lats[indices], lons = lons[indices], variables = variables)
+    key_file <- tempfile(); saveRDS(request, key_file, version = 2)
+    key <- unname(tools::md5sum(key_file)); unlink(key_file)
+    extraction_dir <- file.path(prism_cache_dir, "point-extractions", "R")
+    dir.create(extraction_dir, recursive = TRUE, showWarnings = FALSE)
+    extracted <- file.path(extraction_dir, paste0(key, ".rds"))
+    cached <- if (file.exists(extracted)) tryCatch(readRDS(extracted), error = function(e) NULL) else NULL
+    required <- c("TMAX", "TMIN", "RAIN", if (srad_method == "prism") "SRAD")
+    arrays <- if (is.list(cached) && identical(cached$request, request)) cached$arrays else NULL
+    if (!is.null(arrays) && any(vapply(arrays, function(a) !identical(dim(a), c(length(dates), length(indices))), logical(1)))) arrays <- NULL
+    if (!is.null(arrays) && (!all(required %in% names(arrays)) || any(vapply(arrays[required], function(a) any(!is.finite(a)), logical(1))))) arrays <- NULL
+    if (is.null(arrays)) {
+      arrays <- setNames(lapply(variables, function(v) matrix(NA_real_, length(dates), length(indices))), variables)
+      for (di in seq_along(dates)) {
+        for (var in names(variables)) {
+          p <- .prism_download_grid(var, dates[di], prism_cache_dir)
+          if (!is.na(p)) arrays[[variables[[var]]]][di, ] <- as.numeric(terra::extract(terra::rast(p), pts_vect[indices], ID = FALSE)[, 1])
+        }
+      }
+      if (all(vapply(arrays[required], function(a) all(is.finite(a)), logical(1)))) {
+        stage <- tempfile(".extract-", tmpdir = extraction_dir)
+        saveRDS(list(request = request, arrays = arrays), stage, version = 2)
+        if (!file.rename(stage, extracted)) {unlink(stage); stop("Cannot publish point extraction cache")}
+      }
     }
-    if (srad_method == "bristow_campbell") {
-      df$SRAD <- estimate_srad_bristow_campbell(df$DATE, df$TMAX, df$TMIN, lats[i])
-    } else {
-      df$SRAD <- -99
+    for (j in seq_along(indices)) {
+      i <- indices[j]
+      df <- as.data.frame(lapply(arrays, function(x) x[, j]))
+      df$DATE <- format(dates, "%Y%j"); df$YEAR <- as.integer(format(dates, "%Y")); df$MM <- as.integer(format(dates, "%m"))
+      df$RH2M <- -99; df$WIND <- -99
+      if (srad_method == "bristow_campbell") df$SRAD <- estimate_srad_bristow_campbell(df$DATE, df$TMAX, df$TMIN, lats[i])
+      if (srad_method == "none") df$SRAD <- -99
+      if (.prism_publish_acis_wth(df, ids[i], lats[i], lons[i], output_dir, source_label, as.character(dates[1]), as.character(tail(dates, 1)), srad_method)) written <- written + 1
+      else write(sprintf("PRISM point %s: incomplete or invalid raster forcing; not published", ids[i]), log_file, append = TRUE)
     }
-    weather_write_wth(df, ids[i], lats[i], lons[i], output_dir, source_label, "PRSM", wndht = -99)
-    written <- written + 1
   }
-  message(sprintf("\nPRISM processing complete: %d/%d point(s) written.\n", written, length(ids)))
+  message(sprintf("PRISM processing complete: %d/%d point(s) written.", written, length(ids)))
+  invisible(written)
 }

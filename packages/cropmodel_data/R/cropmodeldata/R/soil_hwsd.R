@@ -94,6 +94,7 @@
 process_soils_hwsd <- function(grid_points, hwsd_raster_file, hwsd_db_file,
                                output_csv_path, output_sol_dir,
                                id_col = "ID", lat_col = "LAT", long_col = "LONG") {
+  provider_prepare_output(output_sol_dir, "process_soils_hwsd")
   message("--- Starting HWSD2 Extraction ---")
   for (f in c(hwsd_raster_file, hwsd_db_file)) {
     if (!file.exists(f)) stop(sprintf("HWSD2 file not found: %s", f))

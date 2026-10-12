@@ -25,7 +25,7 @@ def test_network_recovery_is_bounded_and_preserves_errors():
         raise RuntimeError('Could not resolve hostname [example.org]')
     with pytest.raises(ProviderConnectivityError):
         provider_retry(fail, sleep=sleeps.append)
-    assert len(attempts) == 3 and sleeps == [5, 10]
+    assert len(attempts) == 5 and sleeps == [5, 10, 20, 40]
     calls = []
     def ordinary():
         calls.append(1)

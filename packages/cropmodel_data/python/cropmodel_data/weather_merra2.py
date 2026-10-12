@@ -11,7 +11,7 @@ _VARS = {
     "TMIN": {"tokens": ["t2mmin", "tmin", "tasmin"], "kind": "temp", "required": True},
     "TMEAN": {"tokens": ["t2mmean", "t2m", "tas"], "kind": "temp"},
     "RAIN": {"tokens": ["prectot", "precip", "pr"], "kind": "rain", "required": True},
-    "SRAD": {"tokens": ["swgdn", "swgnt", "rsds", "srad"], "kind": "srad", "required": True},
+    "SRAD": {"tokens": ["swgdn", "rsds", "srad"], "kind": "srad", "required": True},
     "WIND": {"tokens": ["speed", "wind", "sfcwind"], "kind": "wind"},
     "RH2M": {"tokens": ["rh2m", "rh", "hurs"], "kind": "rh"},
 }
@@ -23,6 +23,8 @@ def process_weather_merra2(
     merra2_nc_dir: str,
 ) -> None:
     """Write DSSAT .WTH files from local MERRA-2 daily NetCDF files (1980-present)."""
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_merra2")
     print(f"--- Starting MERRA-2 Processing (Years: {start_year}-{end_year}) ---")
     written = process_local_netcdf_weather(
         shapefile, max(int(start_year), 1980), int(end_year), output_dir,

@@ -3,6 +3,7 @@
 # Define the function with the *exact same arguments* as the Daymet one
 process_weather_nasapower <- function(shapefile, start_year, end_year, output_dir,
                                       id_col, lat_col, lon_col, n_cores, log_file) {
+  provider_prepare_output(output_dir, "process_weather_nasapower")
   
   message(sprintf("--- Starting NASA-POWER Download (Years: %d-%d) ---", start_year, end_year))
   
@@ -55,7 +56,7 @@ process_weather_nasapower <- function(shapefile, start_year, end_year, output_di
     "WS2M"               # Wind speed at 2 m height (m/s)
   )
   
-  foreach(i = 1:nrow(shapefile), .export = c(".format_wth_value", ".weather_wind_run"), .packages = c("nasapower", "lubridate", "dplyr")) %dopar% {
+  foreach(i = 1:nrow(shapefile), .export = c(".format_wth_value", ".weather_wind_run", "weather_validate_daily_forcing", "weather_atomic_write"), .packages = c("nasapower", "lubridate", "dplyr")) %dopar% {
     
     latitude  <- lats[i]
     longitude <- lons[i]
@@ -109,6 +110,7 @@ process_weather_nasapower <- function(shapefile, start_year, end_year, output_di
       
       # Calculate TAV and AMP
       weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
+      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str)
       tav <- mean(weather_data$TAVG, na.rm = TRUE)
       
       monthly_temps <- weather_data %>%
@@ -140,7 +142,7 @@ process_weather_nasapower <- function(shapefile, start_year, end_year, output_di
       
       weather_lines <- gsub("-99.0", "  -99", weather_lines, fixed = TRUE)
       wth_content   <- c(wth_header, weather_lines)
-      writeLines(wth_content, con = output_file)
+      weather_atomic_write(wth_content, output_file)
       
     },
     error = function(e) {

@@ -112,6 +112,8 @@ def _extract_points(paths, dssat_var, ids, lats, lons, year_start, year_end):
 
 
 def _write_wth(df, pid, lat, lon, output_dir):
+    from .weather_gridded_common import validate_daily_forcing
+    validate_daily_forcing(df)
     tav = _calc_tav(df)
     amp = _calc_amp(df)
     header = (
@@ -130,9 +132,8 @@ def _write_wth(df, pid, lat, lon, output_dir):
         line = line.replace(" -99.0", "   -99")
         lines.append(line)
     out_path = os.path.join(output_dir, f"{pid}.WTH")
-    with open(out_path, "w") as fh:
-        fh.write(header + "\n")
-        fh.write("\n".join(lines) + "\n")
+    from .weather_gridded_common import atomic_write_weather
+    atomic_write_weather(out_path, header + "\n" + "\n".join(lines) + "\n")
     return out_path
 
 
@@ -147,6 +148,8 @@ def process_weather_xavier(
     (Tmax/Tmin/pr/Rs/RH/u2). TMAX/TMIN/RAIN required; SRAD is taken directly
     (already MJ/m^2/day); TDEW is derived from mean temperature + RH.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_xavier")
     os.makedirs(output_dir, exist_ok=True)
     end_year = min(end_year, date.today().year)
     if not xavier_nc_dir or not os.path.isdir(xavier_nc_dir):
@@ -194,6 +197,8 @@ def process_weather_xavier(
                     frame[need] = -99.0
             frame = frame[frame["TMAX"].notna() & frame["TMIN"].notna()].reset_index(drop=True)
             frame = frame.fillna(-99)
+            from .weather_gridded_common import validate_daily_forcing
+            validate_daily_forcing(frame, f"{start_year}-01-01", min(pd.Timestamp(end_year, 12, 31), pd.Timestamp.today().normalize()))
             _write_wth(frame, pid, lat, lon, output_dir)
             written += 1
         except Exception as exc:  # noqa: BLE001

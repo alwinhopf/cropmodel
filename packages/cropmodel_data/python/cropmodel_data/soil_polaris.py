@@ -69,9 +69,27 @@ def _polaris_tile(lat: float, lon: float) -> str:
     (42.35, -93.40) -> ``lat4243_lon-94-93``; (35.91, -101.40) ->
     ``lat3536_lon-102-101``.
     """
+    # Adjacent tiles own their west/south edges. Projection roundoff must not
+    # send a nominal integer coordinate to the other tile.
+    lat = round(lat) if abs(lat - round(lat)) <= 1e-9 else lat
+    lon = round(lon) if abs(lon - round(lon)) <= 1e-9 else lon
     s = math.floor(lat)
     w = math.floor(lon)
     return f"lat{s}{s + 1}_lon{w}{w + 1}"
+
+
+def _polaris_sample_points(src, points):
+    """Resolve sub-millimetre extent differences without moving interior points."""
+    bounds = src.bounds
+    def inside(value, lower, upper, resolution):
+        inset = max(abs(resolution) * 1e-7, 1e-10)
+        if abs(value - lower) <= 1e-9:
+            return lower + inset
+        if abs(value - upper) <= 1e-9:
+            return upper - inset
+        return value
+    return [(inside(x, bounds.left, bounds.right, src.res[0]),
+             inside(y, bounds.bottom, bounds.top, src.res[1])) for x, y in points]
 
 
 def _backtransform(var: str, value: float) -> float:
@@ -98,7 +116,7 @@ def _vg_theta(psi_kpa: float, theta_r: float, theta_s: float,
 def _saxton_rawls(sand_pct: float, clay_pct: float, om_pct: float) -> Dict[str, float]:
     """Saxton & Rawls (2006) fallback when POLARIS van Genuchten params are
     missing for a layer. Identical formulation to soil_soilgrids_online.py."""
-    S, C, OM = sand_pct / 100.0, clay_pct / 100.0, om_pct / 100.0
+    S, C, OM = sand_pct / 100.0, clay_pct / 100.0, om_pct
     t1500 = (-0.024 * S + 0.487 * C + 0.006 * OM + 0.005 * S * OM
              - 0.013 * C * OM + 0.068 * S * C + 0.031)
     lll = t1500 + (0.14 * t1500 - 0.02)
@@ -158,10 +176,15 @@ def _format_dssat_sol_file(site_data: pd.DataFrame, output_dir: str,
     """Write one DSSAT .SOL file from per-layer POLARIS-derived properties."""
     if site_data.empty:
         raise ValueError("No soil layers found for this ID.")
+    depths = site_data["depth_bottom"].to_numpy(dtype=float)
+    if len(depths) != 6 or sorted(depths.tolist()) != [5, 15, 30, 60, 100, 200]:
+        raise ValueError("Incomplete POLARIS profile: expected unique depth bottoms 5,15,30,60,100,200 cm")
     # Columns actually written to the profile; any all-NA among these is fatal.
     critical = ["clay", "silt", "bd"]
-    if site_data[critical].isna().all().any():
+    if not np.isfinite(site_data[critical].to_numpy(dtype=float)).all():
         raise ValueError("Critical soil data (clay/silt/bulk density) all NA.")
+    if (site_data["bd"] <= 0).any() or ((site_data[["clay", "silt"]] < 0) | (site_data[["clay", "silt"]] > 100)).any().any():
+        raise ValueError("Invalid POLARIS bulk density or texture; no profile published")
 
     hydraulic = site_data[["SLLL", "SDUL", "SSAT"]].to_numpy(dtype=float)
     if (not len(hydraulic) or not np.isfinite(hydraulic).all() or
@@ -201,8 +224,18 @@ def _format_dssat_sol_file(site_data: pd.DataFrame, output_dir: str,
             f"   -99 {slhw:5.1f}   -99   -99   -99"
         )
     lines.append("")
-    with open(path, "w") as fh:
-        fh.write("\n".join(lines) + "\n")
+    import tempfile
+    from .soil_validation import soil_file_issue
+    fd, stage = tempfile.mkstemp(prefix=".profile-", dir=output_dir)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+        issue = soil_file_issue(stage)
+        if issue:
+            raise ValueError(issue)
+        os.replace(stage, path)
+    finally:
+        if os.path.exists(stage): os.unlink(stage)
 
 
 # --------------------------------------------------------------------------- #
@@ -220,15 +253,41 @@ def _tile_source(var: str, stat: str, depth_label: str, tile: str,
     if not cache_dir:
         return f"/vsicurl/{url}"
     local = os.path.join(cache_dir, var, stat, depth_label, f"{tile}.tif")
+    from .provider_cache import cache_file_lock
+    os.makedirs(os.path.dirname(local), exist_ok=True)
+    with cache_file_lock(local + '.lock'):
+        return _cached_tile_source(url, local)
+
+
+def _cached_tile_source(url, local):
+    if os.path.exists(local):
+        try:
+            import rasterio
+            with rasterio.open(local) as src:
+                if not src.crs or src.count != 1 or not src.width or not src.height:
+                    raise ValueError("Invalid POLARIS raster metadata")
+                src.read(1, window=rasterio.windows.Window(0, 0, 1, 1))
+        except Exception:
+            os.unlink(local)
     if not os.path.exists(local):
         os.makedirs(os.path.dirname(local), exist_ok=True)
         with requests.get(url, stream=True, timeout=180) as r:
             r.raise_for_status()
-            tmp = local + ".tmp"
-            with open(tmp, "wb") as fh:
-                for chunk in r.iter_content(chunk_size=1 << 20):
-                    fh.write(chunk)
-            os.replace(tmp, local)
+            import tempfile
+            fd, tmp = tempfile.mkstemp(prefix=".polaris-", suffix=".tif", dir=os.path.dirname(local))
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    for chunk in r.iter_content(chunk_size=1 << 20):
+                        fh.write(chunk)
+                import rasterio
+                with rasterio.open(tmp) as src:
+                    if not src.crs or src.count != 1:
+                        raise ValueError("Invalid downloaded POLARIS raster")
+                    src.read(1, window=rasterio.windows.Window(0, 0, 1, 1))
+                os.replace(tmp, local)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
     return local
 
 
@@ -257,16 +316,37 @@ def _fetch_polaris(gridfile, id_col: str, stat: str,
         tiles.setdefault(_polaris_tile(la, lo), []).append(i)
 
     records = []
+    retryable_ids = set()
     for tile, idxs in tiles.items():
         pts = [(float(lons[i]), float(lats[i])) for i in idxs]
         for var in _VARS:
             for d, dlabel in enumerate(_DEPTH_LABELS):
-                try:
-                    src_path = _tile_source(var, stat, dlabel, tile, cache_dir)
-                    with rasterio.open(src_path) as src:
-                        sampled = list(src.sample(pts, masked=True))
-                except Exception as exc:  # missing tile (e.g. offshore) etc.
-                    warnings.warn(f"POLARIS skip {var}/{stat}/{dlabel}/{tile}: {exc}")
+                sampled = None
+                src_path = None
+                for attempt in range(3):
+                    try:
+                        src_path = _tile_source(var, stat, dlabel, tile, cache_dir)
+                        from contextlib import nullcontext
+                        from .provider_cache import cache_file_lock
+                        guard = nullcontext() if src_path.startswith('/vsicurl/') else cache_file_lock(src_path + '.lock')
+                        with guard:
+                            try:
+                                with rasterio.open(src_path) as src:
+                                    sampled = list(src.sample(_polaris_sample_points(src, pts), masked=True))
+                            except Exception:
+                                # Remove the failed generation while still holding its lock.
+                                if not src_path.startswith('/vsicurl/') and os.path.exists(src_path):
+                                    os.unlink(src_path)
+                                raise
+                        break
+                    except Exception as exc:
+                        if attempt == 2:
+                            warnings.warn(f"POLARIS read failed after 3 attempts {var}/{stat}/{dlabel}/{tile}: {exc}")
+                        else:
+                            import time
+                            time.sleep(min(2**attempt, 4))
+                if sampled is None:
+                    retryable_ids.update(str(ids[k]) for k in idxs)
                     continue
                 for k, cell in zip(idxs, sampled):
                     v = cell[0] if cell is not None else None
@@ -280,7 +360,9 @@ def _fetch_polaris(gridfile, id_col: str, stat: str,
                         "depth_center": _DEPTH_CENTERS[d],
                         "value": val,
                     })
-    return pd.DataFrame(records)
+    result = pd.DataFrame(records)
+    result.attrs["retryable_ids"] = retryable_ids
+    return result
 
 
 # --------------------------------------------------------------------------- #
@@ -315,6 +397,8 @@ def process_soils_polaris(
     cache_dir : str, optional
         If given, POLARIS tiles are downloaded here once and reused.
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_sol_dir, "process_soils_polaris")
     if stat not in ("p50", "mean", "mode", "p5", "p95"):
         raise ValueError(f"Unknown POLARIS statistic: {stat!r}")
     if not hasattr(gridfile, "geometry"):
@@ -325,7 +409,38 @@ def process_soils_polaris(
     grid_wgs84["lon_wgs84"] = grid_wgs84.geometry.x
     grid_wgs84["lat_wgs84"] = grid_wgs84.geometry.y
 
+    tile_keys = [_polaris_tile(p.y, p.x) for p in grid_wgs84.geometry]
+    if len(set(tile_keys)) > 1:
+        # Publish each complete tile immediately; interruption cannot discard
+        # finished points while later remote tiles are still being fetched.
+        import tempfile
+        mapping_frames = []
+        if os.path.exists(soilfile_csv_path):
+            mapping_frames.append(pd.read_csv(soilfile_csv_path, dtype=str))
+        for tile in dict.fromkeys(tile_keys):
+            subset = gridfile.iloc[[i for i, key in enumerate(tile_keys) if key == tile]].copy()
+            fd, mapping = tempfile.mkstemp(prefix=".polaris-map-", dir=os.path.dirname(os.path.abspath(soilfile_csv_path)))
+            os.close(fd); os.unlink(mapping)
+            try:
+                process_soils_polaris(subset, mapping, output_sol_dir, id_col, stat, cache_dir)
+            except Exception as exc:
+                from .spatial_fallback import record_provider_outcome, classify_provider_error
+                for pid in subset[id_col].astype(str):
+                    record_provider_outcome(output_sol_dir, pid, classify_provider_error(exc), exc)
+                warnings.warn(f"POLARIS tile {tile} failed; preserving completed tiles: {exc}")
+            finally:
+                if os.path.exists(mapping):
+                    mapping_frames.append(pd.read_csv(mapping, dtype=str)); os.unlink(mapping)
+            if mapping_frames:
+                merged = pd.concat(mapping_frames, ignore_index=True).drop_duplicates(id_col, keep="last")
+                stage = soilfile_csv_path + f".{os.getpid()}.tmp"
+                merged.to_csv(stage, index=False); os.replace(stage, soilfile_csv_path)
+        return
+
     long_df = _fetch_polaris(gridfile, id_col, stat, cache_dir)
+    from .spatial_fallback import record_provider_outcome
+    for pid in long_df.attrs.get("retryable_ids", set()):
+        record_provider_outcome(output_sol_dir, pid, "retryable", "POLARIS transport/raster read failed")
     if long_df.empty:
         raise RuntimeError("No POLARIS data extracted (coords outside CONUS, or "
                            "the Duke server is unreachable).")
@@ -348,6 +463,8 @@ def process_soils_polaris(
               f"skipped: {', '.join(map(str, skipped[:10]))}"
               + (" ..." if len(skipped) > 10 else ""))
     if wide.empty:
+        if long_df.attrs.get("retryable_ids"):
+            raise RuntimeError("POLARIS transport/raster read failed; retry required.")
         raise RuntimeError("No usable POLARIS data for any point.")
 
     # derived organic carbon (om already back-transformed to % by _backtransform)
@@ -366,7 +483,7 @@ def process_soils_polaris(
     # 2. per-point .SOL files with error logging
     os.makedirs(output_sol_dir, exist_ok=True)
     log_path = os.path.join(output_sol_dir, "soil_processing_errors.log")
-    with open(log_path, "w") as lf:
+    with open(log_path, "a") as lf:
         lf.write(f"Log started: {datetime.now()}\n")
 
     success = errors = 0

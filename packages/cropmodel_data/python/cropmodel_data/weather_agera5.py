@@ -2,13 +2,13 @@
 # ---------------------------------------------------------------------------
 # Weather source: AgERA5 (ECMWF agrometeorological reanalysis) -> DSSAT .WTH.
 #
-# WHY: AgERA5 is ERA5 reprocessed *specifically for agriculture* — global,
-# 0.1° (~10 km), daily, 1979–present, with the exact daily statistics crop
+# WHY: AgERA5 is ERA5 reprocessed *specifically for agriculture* â€” global,
+# 0.1Â° (~10 km), daily, 1979â€“present, with the exact daily statistics crop
 # models need (24 h max/min/mean temperature, daily solar radiation flux,
 # precipitation flux, RH, wind, dewpoint). It covers the poles (unlike CHIRPS)
 # and is higher-resolution than NASA POWER.
 #
-# ACCESS (requires a free key — NOT keyless like the other global sources):
+# ACCESS (requires a free key â€” NOT keyless like the other global sources):
 #   1. Register at the Copernicus Climate Data Store: https://cds.climate.copernicus.eu/
 #   2. Put your key in ~/.cdsapirc  (see https://cds.climate.copernicus.eu/how-to-api):
 #        url: https://cds.climate.copernicus.eu/api
@@ -60,7 +60,7 @@ logger = logging.getLogger(__name__)
 _AGERA5_VARS = {
     "TMAX": ("2m_temperature", "statistic", "24_hour_maximum"),       # K
     "TMIN": ("2m_temperature", "statistic", "24_hour_minimum"),       # K
-    "SRAD": ("solar_radiation_flux", None, None),                     # J/m²/day
+    "SRAD": ("solar_radiation_flux", None, None),                     # J/mÂ²/day
     "RAIN": ("precipitation_flux", None, None),                       # mm/day
     "TDEW": ("2m_dewpoint_temperature", "statistic", "24_hour_mean"), # K
     "RH2M": ("2m_relative_humidity", "time", "15_00"),                # %  (mid-afternoon)
@@ -338,15 +338,20 @@ def _agera5_release_lock(lock) -> None:
         local.release()
 
 
-def _valid_agera5_timeseries_csv(path: str, expected_year: int | None = None, bounds=None, area=None) -> bool:
-    if not path or not os.path.isfile(path) or os.path.getsize(path) == 0:
+def _valid_agera5_timeseries_csv(path: str, expected_year: int | None = None, bounds=None, area=None, report=False) -> bool:
+    def reject(reason):
+        if report and path and os.path.isfile(path):
+            print(f"AgERA5 CSV rejected ({os.path.basename(path)}): {reason}")
         return False
+
+    if not path or not os.path.isfile(path) or os.path.getsize(path) == 0:
+        return reject("file missing or empty")
     try:
         df = pd.read_csv(path)
     except Exception:  # noqa: BLE001
-        return False
+        return reject("CSV cannot be read")
     if df.empty:
-        return False
+        return reject("CSV has no records")
 
     csv_cols_lower = {str(c).lower(): c for c in df.columns}
     req_cols = [
@@ -356,15 +361,15 @@ def _valid_agera5_timeseries_csv(path: str, expected_year: int | None = None, bo
         "wind_speed_10m_mean_24h"
     ]
     if not all(r in csv_cols_lower for r in req_cols):
-        return False
+        return reject("required columns missing")
 
     vt_col = csv_cols_lower["valid_time"]
     try:
         dates = pd.to_datetime(df[vt_col]).dt.date
     except Exception:  # noqa: BLE001
-        return False
+        return reject("dates cannot be parsed")
     if dates.isna().any():
-        return False
+        return reject("missing dates")
 
     lat_col = csv_cols_lower["latitude"]
     lon_col = csv_cols_lower["longitude"]
@@ -373,24 +378,37 @@ def _valid_agera5_timeseries_csv(path: str, expected_year: int | None = None, bo
         lat = pd.to_numeric(df[lat_col], errors="raise").to_numpy(dtype=float)
         lon = pd.to_numeric(df[lon_col], errors="raise").to_numpy(dtype=float)
     except (TypeError, ValueError):
-        return False
+        return reject("coordinates are not numeric")
     if not (np.isfinite(lat).all() and np.isfinite(lon).all()):
-        return False
+        return reject("coordinates are missing or non-finite")
     if (np.abs(lat) > 90).any() or (np.abs(lon) > 180).any():
-        return False
+        return reject("coordinates outside geographic bounds")
     if area is not None and ((lat > area[0] + 1e-6) | (lat < area[2] - 1e-6)
                              | (lon < area[1] - 1e-6) | (lon > area[3] + 1e-6)).any():
-        return False
-    for rc in req_cols[3:]:
-        col_name = csv_cols_lower[rc]
-        vals = pd.to_numeric(df[col_name], errors="coerce")
-        if (~np.isfinite(vals) | (vals == -99)).any():
-            return False
+        return reject("returned coordinates outside requested area")
+    # CDS area requests include fully masked cells. Preserve them in the raw
+    # cache, but reject partial missingness and never choose a different cell
+    # during point extraction to hide a missing nearest cell.
+    forcing = df[[csv_cols_lower[rc] for rc in req_cols[3:]]].apply(
+        pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+    raw_forcing = df[[csv_cols_lower[rc] for rc in req_cols[3:]]]
+    if (np.isnan(forcing) & ~raw_forcing.isna().to_numpy()).any():
+        return reject("non-numeric forcing values")  # Non-numeric text is not a provider mask.
+    masked = np.zeros(len(df), dtype=bool)
+    for _, indices in df.groupby([lat_col, lon_col]).groups.items():
+        indices = np.asarray(indices)
+        if np.isnan(forcing[indices]).all():
+            masked[indices] = True
+    if masked.all():
+        return reject("all cells are fully masked")
+    usable = forcing[~masked]
+    if (~np.isfinite(usable) | (usable == -99)).any():
+        return reject("partially missing or non-finite forcing")
 
     if expected_year is not None:
         bounds = bounds or _date_bounds_for_year(int(expected_year))
         if bounds is None:
-            return False
+            return reject("requested date bounds unavailable")
         exp_start = date.fromisoformat(bounds[0])
         exp_end = date.fromisoformat(bounds[1])
         expected_days = (exp_end - exp_start).days + 1
@@ -400,14 +418,14 @@ def _valid_agera5_timeseries_csv(path: str, expected_year: int | None = None, bo
             mask = (lat == float(cell[lat_col])) & (lon == float(cell[lon_col]))
             cell_dates = sorted(dates[mask].tolist())
             if len(cell_dates) != expected_days:
-                return False
+                return reject("cell has an incomplete calendar")
             if len(set(cell_dates)) != len(cell_dates):
-                return False
+                return reject("cell has duplicate dates")
             if cell_dates[0] != exp_start or cell_dates[-1] != exp_end:
-                return False
+                return reject("cell dates do not match requested bounds")
             for i in range(len(cell_dates) - 1):
                 if (cell_dates[i + 1] - cell_dates[i]).days != 1:
-                    return False
+                    return reject("cell has gaps in its calendar")
 
     return True
 
@@ -422,17 +440,17 @@ def _download_agera5_timeseries(year: int, area, cache_dir: str,
     if bounds is None:
         return None
     dest = _agera5_timeseries_cache_path(cache_dir, year, area, "csv")
-    valid = lambda path: _valid_agera5_timeseries_csv(path, year, bounds, area)
+    valid = lambda path, report=False: _valid_agera5_timeseries_csv(path, year, bounds, area, report=report)
     lock = _agera5_acquire_lock(dest + ".lock")
     if lock is None:
         print(f"AgERA5 cache busy (including possible legacy lock): {dest}")
         return None
     try:
-        if valid(dest):
+        if valid(dest, report=True):
             return dest
 
         def promote(source):
-            if not valid(source):
+            if not valid(source, report=True):
                 return False
             fd, stage = tempfile.mkstemp(prefix=".publish-", suffix=".csv", dir=cache_dir)
             os.close(fd)
@@ -740,9 +758,11 @@ def process_weather_agera5(
 
     Requires a configured CDS API key (~/.cdsapirc) plus cdsapi + xarray. Data
     is downloaded once per variable-year (subset to the grid bbox) into
-    *agera5_cache_dir* and reused. Unit conversions: temperature K→°C (−273.15),
-    solar radiation J/m²/day → MJ/m²/day (×1e-6).
+    *agera5_cache_dir* and reused. Unit conversions: temperature Kâ†’Â°C (âˆ’273.15),
+    solar radiation J/mÂ²/day â†’ MJ/mÂ²/day (Ã—1e-6).
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_agera5")
     backend = str(agera5_backend or "gridded").lower().replace("-", "_")
     if backend in ("timeseries", "time_series", "ts"):
         return _process_weather_agera5_timeseries(
@@ -770,14 +790,14 @@ def process_weather_agera5(
     lats = np.array([float(r[lat_col]) for _, r in shapefile.iterrows()])
     lons = np.array([float(r[lon_col]) for _, r in shapefile.iterrows()])
 
-    # Bounding box (pad by ~0.2° so nearest-cell sampling always has coverage).
+    # Bounding box (pad by ~0.2Â° so nearest-cell sampling always has coverage).
     pad = 0.2
     today = date.today()
     end_year = min(end_year, today.year)
     area = [float(lats.max() + pad), float(lons.min() - pad),
             float(lats.min() - pad), float(lons.max() + pad)]  # N, W, S, E
 
-    print(f"--- Starting AgERA5 Download (Years: {start_year}–{end_year}) ---")
+    print(f"--- Starting AgERA5 Download (Years: {start_year}â€“{end_year}) ---")
     print("  NOTE: AgERA5 requires a Copernicus CDS API key (~/.cdsapirc) and "
           "queues requests server-side; first run can be slow.")
 

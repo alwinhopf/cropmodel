@@ -237,16 +237,21 @@ AGERA5_CDS_REQUEST_CAP <- 4L
   if (!is.null(lock)) filelock::unlock(lock)
 }
 
-.agera5_validate_timeseries_csv <- function(path, expected_year = NULL, bounds = NULL, area = NULL) {
-  if (is.null(path) || !is.character(path) || !length(path) || !file.exists(path)) return(FALSE)
+.agera5_validate_timeseries_csv <- function(path, expected_year = NULL, bounds = NULL, area = NULL, report = FALSE) {
+  reject <- function(reason) {
+    if (isTRUE(report) && is.character(path) && length(path) && file.exists(path))
+      message(sprintf("AgERA5 CSV rejected (%s): %s", basename(path), reason))
+    FALSE
+  }
+  if (is.null(path) || !is.character(path) || !length(path) || !file.exists(path)) return(reject("file missing"))
   info <- file.info(path)
-  if (is.na(info$size) || info$size <= 0) return(FALSE)
+  if (is.na(info$size) || info$size <= 0) return(reject("file empty or inaccessible"))
 
   df <- tryCatch(
     utils::read.csv(path, check.names = FALSE, stringsAsFactors = FALSE),
     error = function(e) NULL
   )
-  if (is.null(df) || nrow(df) == 0L) return(FALSE)
+  if (is.null(df) || nrow(df) == 0L) return(reject("CSV cannot be read or has no records"))
 
   csv_cols_lower <- tolower(names(df))
   req_vars_lower <- tolower(c(
@@ -254,14 +259,14 @@ AGERA5_CDS_REQUEST_CAP <- 4L
     "Precipitation_Flux", "Dew_Point_Temperature_2m_Mean_24h", "Relative_Humidity_2m_15h",
     "Wind_Speed_10m_Mean_24h"
   ))
-  if (!all(req_vars_lower %in% csv_cols_lower)) return(FALSE)
+  if (!all(req_vars_lower %in% csv_cols_lower)) return(reject("required forcing columns missing"))
 
   date_col <- intersect("valid_time", csv_cols_lower)
-  if (!length(date_col)) return(FALSE)
+  if (!length(date_col)) return(reject("valid_time column missing"))
   lat_col <- intersect("latitude", csv_cols_lower)
-  if (!length(lat_col)) return(FALSE)
+  if (!length(lat_col)) return(reject("latitude column missing"))
   lon_col <- intersect("longitude", csv_cols_lower)
-  if (!length(lon_col)) return(FALSE)
+  if (!length(lon_col)) return(reject("longitude column missing"))
 
   date_col_name <- names(df)[which(csv_cols_lower == date_col[1])[1]]
   lat_col_name <- names(df)[which(csv_cols_lower == lat_col[1])[1]]
@@ -269,22 +274,35 @@ AGERA5_CDS_REQUEST_CAP <- 4L
 
   lat <- suppressWarnings(as.numeric(df[[lat_col_name]]))
   lon <- suppressWarnings(as.numeric(df[[lon_col_name]]))
-  if (any(!is.finite(lat) | !is.finite(lon) | abs(lat) > 90 | abs(lon) > 180)) return(FALSE)
+  if (any(!is.finite(lat) | !is.finite(lon) | abs(lat) > 90 | abs(lon) > 180)) return(reject("coordinates missing or outside geographic bounds"))
   if (!is.null(area) && any(lat > area[1] + 1e-6 | lat < area[3] - 1e-6 |
-                           lon < area[2] - 1e-6 | lon > area[4] + 1e-6)) return(FALSE)
+                           lon < area[2] - 1e-6 | lon > area[4] + 1e-6)) return(reject("returned coordinates outside requested area"))
   dates <- tryCatch(as.Date(df[[date_col_name]]), error = function(e) as.Date(NA))
-  if (any(is.na(dates))) return(FALSE)
+  if (any(is.na(dates))) return(reject("dates cannot be parsed"))
 
-  for (rv in req_vars_lower) {
+  # Keep fully masked CDS cells in raw tiles. Partial missingness still fails;
+  # point extraction must use the nearest cell, even when that cell is masked.
+  forcing <- vapply(req_vars_lower, function(rv) {
     col_name <- names(df)[which(csv_cols_lower == rv)[1]]
-    num_vals <- suppressWarnings(as.numeric(df[[col_name]]))
-    if (any(!is.finite(num_vals) | num_vals == -99)) return(FALSE)
+    suppressWarnings(as.numeric(df[[col_name]]))
+  }, numeric(nrow(df)))
+  forcing <- matrix(forcing, nrow = nrow(df))
+  raw_forcing <- df[, match(req_vars_lower, csv_cols_lower), drop = FALSE]
+  if (any(is.na(forcing) & !is.na(as.matrix(raw_forcing)))) return(reject("non-numeric forcing values"))
+  masked <- rep(FALSE, nrow(df))
+  cell_keys <- paste(lat, lon, sep = "_")
+  for (cell in unique(cell_keys)) {
+    idx <- which(cell_keys == cell)
+    if (all(is.na(forcing[idx, , drop = FALSE]))) masked[idx] <- TRUE
   }
+  if (all(masked)) return(reject("all cells are fully masked"))
+  usable <- forcing[!masked, , drop = FALSE]
+  if (any(!is.finite(usable) | usable == -99)) return(reject("partially missing or non-finite forcing"))
 
   if (!is.null(expected_year) && is.finite(as.numeric(expected_year))) {
     yr <- as.integer(expected_year)
     if (is.null(bounds)) bounds <- .agera5_date_bounds_for_year(yr)
-    if (is.null(bounds)) return(FALSE)
+    if (is.null(bounds)) return(reject("requested date bounds unavailable"))
     exp_start <- as.Date(bounds[1])
     exp_end <- as.Date(bounds[2])
     expected_days <- as.integer(exp_end - exp_start) + 1L
@@ -294,10 +312,10 @@ AGERA5_CDS_REQUEST_CAP <- 4L
     for (cell in cells) {
       idx <- which(cell_keys == cell)
       cell_dates <- sort(dates[idx])
-      if (length(cell_dates) != expected_days) return(FALSE)
-      if (anyDuplicated(cell_dates)) return(FALSE)
-      if (cell_dates[1] != exp_start || cell_dates[length(cell_dates)] != exp_end) return(FALSE)
-      if (length(cell_dates) > 1L && any(diff(cell_dates) != 1)) return(FALSE)
+      if (length(cell_dates) != expected_days) return(reject("cell has an incomplete calendar"))
+      if (anyDuplicated(cell_dates)) return(reject("cell has duplicate dates"))
+      if (cell_dates[1] != exp_start || cell_dates[length(cell_dates)] != exp_end) return(reject("cell dates do not match requested bounds"))
+      if (length(cell_dates) > 1L && any(diff(cell_dates) != 1)) return(reject("cell has gaps in its calendar"))
     }
   }
 
@@ -311,18 +329,18 @@ AGERA5_CDS_REQUEST_CAP <- 4L
   if (is.null(bounds)) bounds <- .agera5_date_bounds_for_year(job$year)
   if (is.null(bounds)) return(NULL)
   dest <- .agera5_timeseries_cache_path(job$cache_dir, job$year, job$area, data_format)
-  valid <- function(path) .agera5_validate_timeseries_csv(path, job$year, bounds, job$area)
+  valid <- function(path, report = FALSE) .agera5_validate_timeseries_csv(path, job$year, bounds, job$area, report = report)
   lock <- .agera5_acquire_lock(paste0(dest, ".lock"))
   if (is.null(lock)) {
     message("AgERA5 cache busy (including possible legacy lock): ", basename(dest))
     return(NULL)
   }
   on.exit(.agera5_release_lock(lock), add = TRUE)
-  if (valid(dest)) return(dest)
+  if (valid(dest, report = TRUE)) return(dest)
   # No mutations before acquiring ownership. Keep invalid canonical data until
   # a verified replacement is ready; cache-only reads never delete evidence.
   promote <- function(source) {
-    if (!valid(source)) return(FALSE)
+    if (!valid(source, report = TRUE)) return(FALSE)
     stage <- tempfile(".publish-", tmpdir = dirname(dest), fileext = ".csv")
     on.exit(unlink(stage), add = TRUE)
     if (!file.copy(source, stage) || !valid(stage)) return(FALSE)
@@ -432,6 +450,7 @@ AGERA5_CDS_REQUEST_CAP <- 4L
                                                 agera5_cache_dir, agera5_data_format = "csv",
                                                 agera5_timeseries_chunk_degrees = AGERA5_TIMESERIES_DEFAULT_CHUNK_DEG,
                                                 cache_only = FALSE) {
+  provider_prepare_output(output_dir, "process_weather_agera5_timeseries")
   if (tolower(agera5_data_format) != "csv") {
     stop("AgERA5 time-series backend currently supports data_format='csv'.", call. = FALSE)
   }
@@ -602,6 +621,7 @@ process_weather_agera5 <- function(shapefile, start_year, end_year, output_dir,
                                    agera5_data_format = "csv",
                                    agera5_timeseries_chunk_degrees = AGERA5_TIMESERIES_DEFAULT_CHUNK_DEG,
                                    cache_only = FALSE) {
+  provider_prepare_output(output_dir, "process_weather_agera5")
   backend <- gsub("-", "_", tolower(if (is.null(agera5_backend)) "gridded" else agera5_backend), fixed = TRUE)
   if (!backend %in% c("gridded", "grid", "classic", "timeseries", "time_series", "ts")) {
     stop("agera5_backend must be 'gridded' or 'timeseries'.", call. = FALSE)

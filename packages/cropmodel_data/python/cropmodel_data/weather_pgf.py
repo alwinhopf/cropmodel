@@ -22,6 +22,8 @@ def process_weather_pgf(
     pgf_nc_dir: str,
 ) -> None:
     """Write DSSAT .WTH files from local Princeton Global Forcing NetCDF files."""
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_dir, "process_weather_pgf")
     print(f"--- Starting PGF Processing (Years: {start_year}-{end_year}) ---")
     written = process_local_netcdf_weather(
         shapefile, int(start_year), int(end_year), output_dir,

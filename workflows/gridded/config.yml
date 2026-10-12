@@ -13,6 +13,8 @@
 # =============================================================================
 
 # --- Project / grid ---
+model:               "dssat"        # dssat or daycent
+daycent_study_config: ""             # explicit JSON/YAML study file; paths relative to that file
 project_name:         "dssat_spatial_demo"
 grid_spacing_meters:  20000          # 20 km demo; 5000-10000 for production
 crop_extension:       "MZ"           # MZ=maize, WH=wheat, SB=soybean, ...
@@ -114,6 +116,9 @@ agmerra_nc_dir:       ""
 agcfsr_nc_dir:        ""
 silo_nc_dir:          ""
 prism_cache_dir:      ""
+prism_srad_method:    "bristow_campbell" # "prism" fetches native soltotal; "none" emits missing SRAD
+prism_point_chunk_size: 32           # bounds raster extraction memory
+eobs_version:        "30.0e"         # explicit CDS release pin; select a supported release
 prism_backend:        "acis"          # ACIS point histories; "nacse" downloads CONUS rasters
 mswx_nc_dir:          ""
 mswep_nc_dir:         ""
@@ -207,3 +212,17 @@ check_weather_downloads:  false  # set to true to validate weather file contents
 weather_download_retries: 3      # max retries for failed weather downloads
 check_soil_downloads:     false  # set to true to validate soil profile files (.SOL) and retry failures
 soil_download_retries:    3      # max retries for failed soil downloads
+
+# Optional bounded search of explicit land-mask pixel centres. Off by default.
+input_fallback_enabled: false
+input_fallback_mode: "nearest_valid_land"
+input_fallback_search_step_m: 50
+input_fallback_land_mask: ""
+input_fallback_land_values: []
+input_fallback_max_distance_m: 500
+input_fallback_max_candidates: 10000
+input_fallback_within_cell: true
+input_fallback_cell_crs: "EPSG:5070"
+
+# Hash soil/weather contents for result and per-point resume identity.
+check_provenance: true

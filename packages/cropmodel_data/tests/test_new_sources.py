@@ -516,6 +516,7 @@ def test_terraclimate_monthly_disaggregated_to_daily():
         nc_dir = os.path.join(work, "nc"); os.makedirs(nc_dir)
         _da(30.0, "degC").to_dataset(name="tmmx").to_netcdf(os.path.join(nc_dir, "TerraClimate_tmmx_2001.nc"))
         _da(15.0, "degC").to_dataset(name="tmmn").to_netcdf(os.path.join(nc_dir, "TerraClimate_tmmn_2001.nc"))
+        _da(150.0, "W/m2").to_dataset(name="srad").to_netcdf(os.path.join(nc_dir, "TerraClimate_srad_2001.nc"))
         _da(31.0, "mm").to_dataset(name="ppt").to_netcdf(os.path.join(nc_dir, "TerraClimate_ppt_2001.nc"))
         out_dir = os.path.join(work, "wth")
         log = os.path.join(work, "log.txt")

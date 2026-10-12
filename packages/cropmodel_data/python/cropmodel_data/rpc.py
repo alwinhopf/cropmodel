@@ -12,13 +12,18 @@ def dispatch(request):
     allowed = {'read_dssat_weather', 'read_dssat_soil', 'weather_to_met',
                'nasa_power', 'soilgrids', 'stage_apsim_inputs', 'read_soil_csv',
                'validate_weather', 'validate_soil', 'write_met', 'write_wth',
-               'apsim_physical', 'dssat_soil_layers'}
+               'apsim_physical', 'dssat_soil_layers', 'validate_daycent_weather',
+               'write_daycent_weather', 'read_daycent_weather', 'validate_daycent_soil',
+               'write_daycent_soil', 'read_daycent_soil', 'daycent_soil_from_profile',
+               'update_daycent_site', 'stage_daycent_inputs', 'refine_daycent_soil'}
     if args['name'] not in allowed: raise ValueError('Unknown data operation')
     arguments = args['arguments']
     for name in ('weather', 'soil', 'df'):
         if name in arguments:
             arguments[name] = pd.DataFrame(arguments[name])
-            arguments[name].attrs['provenance'] = arguments.pop(name + '_provenance', {})
+            provenance = arguments.pop(name + '_provenance', {}) or {}
+            if not isinstance(provenance, dict): raise ValueError('Provenance must be an object')
+            arguments[name].attrs['provenance'] = provenance
     value = getattr(cropmodel_data, args['name'])(**arguments)
     if isinstance(value, pd.DataFrame):
         return {'records': value.to_dict('records'), 'provenance': value.attrs.get('provenance', {})}

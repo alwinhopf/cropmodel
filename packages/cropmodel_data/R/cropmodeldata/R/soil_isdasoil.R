@@ -98,7 +98,7 @@ format_dssat_soil_isdasoil <- function(profile_data, output_dir) {
 
 # --- Saxton & Rawls (2006) — identical to soil_ssurgo.R's inline formulas ------
 .isda_saxton_rawls <- function(sand_pct, clay_pct, om_pct, bd = 1.4) {
-  S <- sand_pct / 100; C <- clay_pct / 100; OM <- om_pct / 100
+  S <- sand_pct / 100; C <- clay_pct / 100; OM <- om_pct # Organic matter is percent in Saxton-Rawls.
   t1500 <- -0.024*S + 0.487*C + 0.006*OM + 0.005*(S*OM) - 0.013*(C*OM) + 0.068*(S*C) + 0.031
   # Floor wilting point at 0.02 (see soil_ssurgo.R): Saxton-Rawls can yield
   # SLLL <= 0 on very sandy soils, which SIGFPEs DSSAT's water balance.
@@ -117,6 +117,7 @@ format_dssat_soil_isdasoil <- function(profile_data, output_dir) {
 # --- Public entry point — signature mirrors process_soils_ssurgo --------------
 process_soils_isdasoil <- function(grid_points, output_dir_csv, output_dir_individual, n_cores,
                                    id_col, lat_col, long_col, format_sql_func = NULL) {
+  provider_prepare_output(output_dir_individual, "process_soils_isdasoil")
   message("Starting iSDAsoil Processing (Smart Resume Mode)...")
   dir.create(output_dir_individual, recursive = TRUE, showWarnings = FALSE)
 

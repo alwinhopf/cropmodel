@@ -54,7 +54,7 @@ def _calculate_soil_physics(sand_pct: float, clay_pct: float,
     """
     S  = sand_pct / 100.0
     C  = clay_pct / 100.0
-    OM = om_pct   / 100.0
+    OM = om_pct
 
     theta_1500t = (-0.024 * S + 0.487 * C + 0.006 * OM
                    + 0.005 * S * OM - 0.013 * C * OM
@@ -99,10 +99,30 @@ def _format_dssat_sol_file(site_data: pd.DataFrame, output_dir: str,
         raise ValueError("No soil layers found for this ID.")
 
     critical = ["sand", "clay", "bdod", "soc_pct"]
-    if site_data[critical].isna().any().any():
+    if not np.isfinite(site_data[critical].to_numpy(dtype=float)).all():
         raise ValueError(
-            "Critical soil physical data (Sand, Clay, Bulk Density, or OC) contains NAs."
+            "Critical soil physical data contains missing attributes: " + ", ".join(
+                f"{col} at {row.depth_bottom} cm" for col in critical
+                for row in site_data.loc[~np.isfinite(site_data[col].to_numpy(dtype=float))].itertuples())
         )
+
+    if ((site_data["bdod"] <= 0).any() or
+            ((site_data[["sand", "clay", "soc_pct"]] < 0) |
+             (site_data[["sand", "clay", "soc_pct"]] > 100)).any().any()):
+        raise ValueError("Invalid required soil physical attributes; source no-data must remain missing")
+    hydraulic = site_data[["SLLL", "SDUL", "SSAT"]].to_numpy(dtype=float)
+    if (not np.isfinite(hydraulic).all() or
+            ((hydraulic[:, 0] < 0) | (hydraulic[:, 0] >= hydraulic[:, 1]) |
+             (hydraulic[:, 1] >= hydraulic[:, 2]) | (hydraulic[:, 2] > 1)).any()):
+        raise ValueError("Invalid or missing soil hydraulic limits; regenerate from usable source data")
+
+    # Optional source attributes may be absent after an otherwise usable read.
+    # -99 must remain a five-character token, not the six-character -99.0.
+    def optional_field(value):
+        if pd.isna(value):
+            return "  -99"
+        value = float(value)
+        return f"{value:5.1f}" if np.isfinite(value) and value != -99 else "  -99"
 
     soil_id = str(site_data["ID"].iloc[0])
     lat     = float(site_data["latitude"].iloc[0])
@@ -144,7 +164,7 @@ def _format_dssat_sol_file(site_data: pd.DataFrame, output_dir: str,
             f"{int(layer['depth_bottom']):6d}   -99"
             f" {layer['SLLL']:5.3f} {layer['SDUL']:5.3f} {layer['SSAT']:5.3f}"
             f" {srgf:5.2f} {ssks:5.1f} {layer['bdod']:5.2f} {layer['soc_pct']:5.2f}"
-            f" {layer['clay']:5.1f} {layer['silt']:5.1f} {layer['cfvo']:5.1f}"
+            f" {layer['clay']:5.1f} {optional_field(layer.get('silt', np.nan))} {optional_field(layer.get('cfvo', np.nan))}"
             f"   -99   -99   -99   -99   -99"
         )
     lines.append("")
@@ -231,72 +251,73 @@ def _fetch_soilgrids_rest(lat: float, lon: float,
 # 4. VRT fetcher
 # ---------------------------------------------------------------------------
 
-def _fetch_soilgrids_vrt(gridfile, id_col: str) -> pd.DataFrame:
-    """
-    Extract SoilGrids values for all points using GDAL VRT virtual rasters.
-    Requires ``rasterio`` (with GDAL >= 3.x) or ``rioxarray``.
-    Mirrors ``fetch_soilgrids_vrt`` in R.
-    """
-    try:
-        import rasterio
-        from pyproj import Transformer
-    except ImportError as exc:
-        raise ImportError(
-            "rasterio and pyproj are required for VRT mode. "
-            "Install with: pip install rasterio pyproj"
-        ) from exc
+def _read_soilgrids_vrt_layer(vrt_url, lons, lats):
+    """Reopen one layer with bounded network timeouts and no stale curl cache."""
+    import rasterio
+    from pyproj import Transformer
+    with rasterio.Env(GDAL_HTTP_TIMEOUT="60", GDAL_HTTP_CONNECTTIMEOUT="15",
+                      GDAL_HTTP_MAX_RETRY="0", VSI_CACHE=False,
+                      CPL_VSIL_CURL_NON_CACHED=vrt_url):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with rasterio.open(vrt_url) as src:
+                if src.crs is None:
+                    raise ValueError("SoilGrids raster has no CRS")
+                xs, ys = Transformer.from_crs("EPSG:4326", src.crs, always_xy=True).transform(lons, lats)
+                values = list(src.sample(zip(xs, ys), masked=True))
+                result = np.array([np.ma.asarray(v, dtype=float).filled(np.nan)[0]
+                                   for v in values], dtype=float)
+            failures = [str(w.message) for w in caught if re.search(
+                r"HTTP|SSL|curl|failed|I/O|IReadBlock|TIFFRead|range downloading|connection|timed? out",
+                str(w.message), re.I)]
+            if failures:
+                raise IOError("GDAL read warning: " + "; ".join(failures))
+    return result
 
-    # Project points to IGH (Interrupted Goode's Homolosine) — SoilGrids native CRS
-    IGH_PROJ = ("+proj=igh +lat_0=0 +lon_0=0 +datum=WGS84 +units=m +no_defs")
 
-    import geopandas as gpd
+def _fetch_soilgrids_vrt(gridfile, id_col, attempts=3, retry_delay=2):
+    """Recover layer reads; abort failed required layers before publishing profiles."""
+    if attempts < 1 or retry_delay < 0:
+        raise ValueError("attempts must be positive and retry_delay nonnegative")
     gdf = gridfile.to_crs("EPSG:4326")
-    lons = gdf.geometry.x.values
-    lats = gdf.geometry.y.values
-
-    transformer = Transformer.from_crs("EPSG:4326", IGH_PROJ, always_xy=True)
-    xs, ys = transformer.transform(lons, lats)
-
+    ids = gridfile[id_col].astype(str).tolist()
+    lons, lats = gdf.geometry.x.values, gdf.geometry.y.values
     records = []
+    required = {"sand", "clay", "soc", "bdod"}
     for prop in _PROPS:
-        print(f"VRT: Extracting {prop}...")
         for i, depth in enumerate(_DEPTHS):
-            vrt_url = (
-                f"/vsicurl/{_ISRIC_VRT_ROOT}"
-                f"{prop}/{prop}_{depth}_mean.vrt"
-            )
-            try:
-                with rasterio.open(vrt_url) as src:
-                    # Sample at each point. masked=True returns a numpy masked
-                    # array so SoilGrids nodata (-32768, e.g. over ocean) becomes
-                    # masked rather than a raw sentinel. We convert masked/nodata
-                    # entries to NaN so such points are skipped downstream instead
-                    # of producing garbage soil values. (terra::extract in the R
-                    # version masks nodata automatically; rasterio.sample does not
-                    # unless masked=True is passed.)
-                    vals = list(src.sample(zip(xs, ys), masked=True))
-                    vals_flat = []
-                    for v in vals:
-                        cell = v[0] if v is not None else None
-                        if cell is None or cell is np.ma.masked or \
-                                (np.ma.is_masked(cell)):
-                            vals_flat.append(np.nan)
-                        else:
-                            vals_flat.append(float(cell))
-
-                for j, pid in enumerate(gridfile[id_col]):
-                    records.append({
-                        "ID": pid,
-                        "prop": prop,
-                        "depth_label": depth,
-                        "depth_bottom": _DEPTH_BOTTOMS[i],
-                        "depth_center": _DEPTH_CENTERS[i],
-                        "value": vals_flat[j],
-                        "VRT": True,
-                    })
-            except Exception as exc:
-                print(f"  Skip {prop} {depth}: {exc}")
-
+            vrt_url = f"/vsicurl/{_ISRIC_VRT_ROOT}{prop}/{prop}_{depth}_mean.vrt"
+            print(f"[SoilGrids] Reading {prop} {depth}: {len(ids)} points; URL={vrt_url}")
+            best = np.full(len(ids), np.nan)
+            clean_read = False
+            for attempt in range(1, attempts + 1):
+                try:
+                    vals = np.asarray(_read_soilgrids_vrt_layer(vrt_url, lons, lats), dtype=float)
+                    if vals.shape != best.shape:
+                        raise ValueError(f"Expected {len(ids)} samples, received shape {vals.shape}")
+                    best[np.isfinite(vals)] = vals[np.isfinite(vals)]
+                    clean_read = True
+                    detail = f"{np.isfinite(best).sum()}/{len(ids)} finite samples"
+                    if np.isfinite(best).all():
+                        break
+                except Exception as exc:
+                    detail = f"{type(exc).__name__}: {exc}"
+                print(f"[SoilGrids] {prop} {depth}, attempt {attempt}/{attempts}: {detail}; URL={vrt_url}")
+                if attempt < attempts:
+                    time.sleep(retry_delay * 2 ** (attempt - 1))
+            if not clean_read:
+                message = f"SoilGrids layer {prop} {depth} unavailable after {attempts} attempts: {detail}; URL={vrt_url}"
+                if prop in required:
+                    raise RuntimeError(message + "; required layer failed, no profiles published. Retry this task.")
+                print(message + "; optional values left missing.")
+            missing = [ids[j] for j in np.flatnonzero(~np.isfinite(best))]
+            if missing and clean_read:
+                print(f"[SoilGrids] {prop} {depth}: {len(missing)} missing samples after recovery; "
+                      f"IDs={','.join(missing[:10])}. Clean reads do not establish geographic exclusion.")
+            for j, pid in enumerate(gridfile[id_col]):
+                records.append({"ID": pid, "prop": prop, "depth_label": depth,
+                                "depth_bottom": _DEPTH_BOTTOMS[i], "depth_center": _DEPTH_CENTERS[i],
+                                "value": best[j], "VRT": True})
     return pd.DataFrame(records)
 
 
@@ -319,6 +340,8 @@ def process_soils_soilgrids_online(
       True  → JSON REST API (one request per point; rate-limited)
       False → VRT/GDAL virtual rasters (batch-friendly; requires GDAL)
     """
+    from .provider_cache import prepare_provider_output
+    prepare_provider_output(output_sol_dir, "process_soils_soilgrids_online")
     use_rest = (
         USE_REST_API
         if USE_REST_API is not None
@@ -368,12 +391,22 @@ def process_soils_soilgrids_online(
     # -----------------------------------------------------------------------
     print("Restructuring and calculating soil physics...")
 
+    full_df = full_df.copy()
+    full_df["value"] = pd.to_numeric(full_df["value"], errors="coerce")
+    # Every requested property is nonnegative. Unmasked raster no-data values
+    # (such as legacy -32768 samples) must never enter the physics calculation.
+    full_df.loc[~np.isfinite(full_df["value"]) | (full_df["value"] < 0), "value"] = np.nan
+
     wide_df = full_df.pivot_table(
         index=["ID", "depth_label", "depth_bottom", "depth_center"],
         columns="prop",
         values="value",
         aggfunc="first",
     ).reset_index()
+    # Retain all-null depths so a missing required layer cannot disappear and
+    # leave a misleadingly complete, shallower profile.
+    index_columns = ["ID", "depth_label", "depth_bottom", "depth_center"]
+    wide_df = full_df[index_columns].drop_duplicates().merge(wide_df, on=index_columns, how="left")
 
     # pivot_table silently DROPS a property column when every value for it is
     # null, and produces ZERO rows when a point returns all-null values (e.g. a

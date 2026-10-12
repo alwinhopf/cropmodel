@@ -10,6 +10,7 @@ process_soils_hihydrosoil <- function(grid_points, hihydrosoil_raster_dir,
                                       output_csv_path, output_sol_dir,
                                       id_col = "ID", lat_col = "LAT",
                                       long_col = "LONG", integer_scale = 0.0001) {
+  provider_prepare_output(output_sol_dir, "process_soils_hihydrosoil")
   if (!dir.exists(hihydrosoil_raster_dir))
     stop(sprintf("HiHydroSoil raster directory not found: %s", hihydrosoil_raster_dir))
   pts <- sf::st_transform(grid_points, 4326)
@@ -49,6 +50,8 @@ process_soils_hihydrosoil <- function(grid_points, hihydrosoil_raster_dir,
   if (!nrow(df)) stop("No usable HiHydroSoil data extracted. Check raster names, scaling, and coordinates.")
   df$SDUL <- pmax(df$SDUL, df$SLLL + 0.04)
   df$SSAT <- pmax(df$SSAT, df$SDUL + 0.04)
+  df$bdod <- (1 - df$SSAT) * 2.65
+  if (any(df$SLLL < 0 | df$SSAT > 1)) stop("Invalid HiHydroSoil water fractions after scaling")
   soil_write_mapping(ids, output_csv_path)
   soil_write_profiles(df, output_sol_dir, "HiHydroSoil v2.0", "local hydraulic rasters")
 }
