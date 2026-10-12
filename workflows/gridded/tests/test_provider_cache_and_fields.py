@@ -58,8 +58,10 @@ for(e in parse("dssat_main_pipeline.R")) {
  if(exists("PROVIDER_CACHE_ROOT")&&!nzchar(PROVIDER_CACHE_ROOT)) PROVIDER_CACHE_ROOT<-INPUT_ROOT_DIR
 }
 cat(jsonlite::toJSON(mget(keys[-1]),auto_unbox=TRUE))'''
-    result = subprocess.run([rscript, '--vanilla', '-e', code, str(input_root), str(output_root), override],
-                            cwd=ROOT, capture_output=True, text=True, check=True)
+    script = tmp_path / 'cache bindings.R'
+    script.write_text(code, encoding='utf-8')
+    result = subprocess.run([rscript, '--vanilla', str(script), str(input_root), str(output_root), override],
+                            cwd=ROOT, capture_output=True, text=True, check=True, timeout=30)
     assert {k: Path(v).resolve() for k, v in json.loads(result.stdout).items()} == {k: Path(v).resolve() for k, v in expected.items()}
 
 

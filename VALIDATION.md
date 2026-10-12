@@ -99,3 +99,29 @@ Local logs, JUnit reports and the audit summary are under
 No commits, pushes or default-branch changes were made. Hosted R 4.3 confirmation
 and real APSIM execution remain pending after publication. These are CI-tooling
 changes only; there is no change to the public R/Python model APIs.
+
+## Gridded CI follow-up — 13 October 2026
+
+Reviewed all six failed jobs in [run 38301701224](https://github.com/alwinhopf/cropmodel/actions/runs/38301701224)
+at `72bcf23`. The earlier CI platform regressions passed on every R platform.
+The remaining failures were in the gridded test harness:
+
+- Plotting tests omitted `gridfile`, now required by the single-point map guard.
+  Both language tests now supply actual point rows and check that two-point maps
+  render with available, missing, unreadable and existing-point backdrops, while
+  one-point runs produce no map.
+- PRISM dispatch tests omitted the radiation method and point chunk size. Both
+  twins now verify defaults and explicit overrides for both backends. Cache paths
+  are compared as paths, allowing R and Python's different Windows separators.
+- Windows cache-binding tests passed multiline R code via `-e`, producing invalid
+  JSON output. PRISM and cache-binding tests now run temporary R script files.
+
+The original focused suite reproduced all 12 failures locally before the fixes.
+After the fixes, the full offline gridded command passed on Windows with Python
+3.14 and R 4.5.2: **43 passed, 2 skipped, 14 deselected**. The two skips require an
+installed `cropmodeldata` R package; all changed R/Python checks ran and passed.
+`git diff --check` passed. The JUnit report is `workflows/gridded/test-results.xml`
+(ignored generated output).
+
+Changes are limited to tests and documentation on `fix/gridded-ci-72bcf23`.
+No commit or push was made. Hosted Python 3.11 / R 4.3 confirmation remains pending.

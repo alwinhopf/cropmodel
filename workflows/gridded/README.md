@@ -52,12 +52,16 @@ cropland shapefile. It is not a runnable fixture by itself.
 
 ## Tests
 
-The root pre-push gate runs the 33 offline gridded checks separately from the
+The root pre-push gate runs the offline gridded checks separately from the
 other suites. R contracts run when the required R packages are installed. Live
 provider and binary smoke tests are marked integration and excluded from this gate.
 The language-parity CI job repeats gridded checks after installing native R packages.
 The cache-path parity checks skip when R or its jsonlite package is unavailable;
 the Python cache-path assertions still execute before that optional R check.
+Plotting regressions cover multi-point maps and single-point map suppression in
+both languages. PRISM dispatch checks cover default and overridden radiation and
+chunk-size settings. Multiline R test programs run from script files for Windows
+compatibility; cache paths are compared by filesystem identity across languages.
 
 A complete, network-free one-point test of both pipeline twins is available from
 the monorepo root, using an existing DSSAT installation:
