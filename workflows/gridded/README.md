@@ -244,3 +244,17 @@ per input directory while preparing inputs; it is released when the process
 exits. All concurrent processes must use the updated package and drivers.
 
 With `check_provenance: false`, both sweep languages skip post-run input manifests, and the engine skips soil/weather content fingerprints (including per-point resume fingerprints). Model/grid identities and completion records remain active. Changing input contents will not invalidate saved results in this mode; remove obsolete results explicitly when needed. The study forwards this setting to regional and point-validation engines; `CHECK_PROVENANCE` overrides the configuration.
+
+
+## Shared SoilGrids raster cache
+
+The R/Python soil stages accept `soilgrids_cache_dir`, `soilgrids_cache_download`,
+`soilgrids_cache_scope` (region/world), `soilgrids_cache_bbox`, and
+`soilgrids_cache_buffer_degrees`. Blank directory keeps remote access; a relative
+directory resolves under `provider_cache_root` (default `input_root_dir`). Use `soilgrids_raster_cache` beside the weather caches. Region acquisition uses the full prepared grid's WGS84 bounds with a
+configurable margin; world acquisition is explicitly opt-in. Both use the shared
+`cropmodel_data` tile downloader; R acquisition uses its Python bridge, while
+R/Python extraction stays native. Failed acquisition is an explicit resumable
+soil-task error. Local tile reads never silently fall back to the network.
+The updated shared packages must be installed; historical remote pins do not yet
+include this unreleased feature. Existing caches and generated profiles are preserved.

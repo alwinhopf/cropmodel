@@ -275,18 +275,26 @@ def _read_soilgrids_vrt_layer(vrt_url, lons, lats):
     return result
 
 
-def _fetch_soilgrids_vrt(gridfile, id_col, attempts=3, retry_delay=2):
+def _fetch_soilgrids_vrt(gridfile, id_col, attempts=3, retry_delay=2, cache_dir=None):
     """Recover layer reads; abort failed required layers before publishing profiles."""
     if attempts < 1 or retry_delay < 0:
         raise ValueError("attempts must be positive and retry_delay nonnegative")
     gdf = gridfile.to_crs("EPSG:4326")
     ids = gridfile[id_col].astype(str).tolist()
     lons, lats = gdf.geometry.x.values, gdf.geometry.y.values
+    import os
+    from pathlib import Path
+    cache_dir = cache_dir or os.environ.get("SOILGRIDS_CACHE_DIR")
     records = []
     required = {"sand", "clay", "soc", "bdod"}
     for prop in _PROPS:
         for i, depth in enumerate(_DEPTHS):
-            vrt_url = f"/vsicurl/{_ISRIC_VRT_ROOT}{prop}/{prop}_{depth}_mean.vrt"
+            vrt_url = (str(Path(cache_dir).resolve() / prop / f"{prop}_{depth}_mean.vrt")
+                       if cache_dir else f"/vsicurl/{_ISRIC_VRT_ROOT}{prop}/{prop}_{depth}_mean.vrt")
+            if cache_dir:
+                if not Path(vrt_url).is_file():
+                    raise FileNotFoundError(f"Offline SoilGrids layer missing: {vrt_url}. Run download_soilgrids_cache first.")
+                attempts = 1
             print(f"[SoilGrids] Reading {prop} {depth}: {len(ids)} points; URL={vrt_url}")
             best = np.full(len(ids), np.nan)
             clean_read = False
@@ -301,6 +309,8 @@ def _fetch_soilgrids_vrt(gridfile, id_col, attempts=3, retry_delay=2):
                     if np.isfinite(best).all():
                         break
                 except Exception as exc:
+                    if cache_dir:
+                        raise RuntimeError(f"Offline SoilGrids cache incomplete or unreadable: {vrt_url}: {exc}") from exc
                     detail = f"{type(exc).__name__}: {exc}"
                 print(f"[SoilGrids] {prop} {depth}, attempt {attempt}/{attempts}: {detail}; URL={vrt_url}")
                 if attempt < attempts:
@@ -331,6 +341,7 @@ def process_soils_soilgrids_online(
     output_sol_dir: str,
     id_col: str,
     use_rest_api=None,
+    cache_dir=None,
 ) -> None:
     """
     Fetch SoilGrids data, compute DSSAT soil physics, write per-point .SOL
@@ -339,6 +350,7 @@ def process_soils_soilgrids_online(
     ``soil.soilgrids_online.use_rest_api`` in config.yml switches between:
       True  → JSON REST API (one request per point; rate-limited)
       False → VRT/GDAL virtual rasters (batch-friendly; requires GDAL)
+    ``cache_dir`` or SOILGRIDS_CACHE_DIR selects strictly local raster reads.
     """
     from .provider_cache import prepare_provider_output
     prepare_provider_output(output_sol_dir, "process_soils_soilgrids_online")
@@ -349,7 +361,13 @@ def process_soils_soilgrids_online(
     )
     if use_rest_api is not None:
         use_rest = bool(use_rest_api)
-    mode = "REST API" if use_rest else "VRT"
+    import os
+    cache_dir = cache_dir or os.environ.get("SOILGRIDS_CACHE_DIR")
+    if cache_dir:
+        if use_rest_api is not None and bool(use_rest_api):
+            raise ValueError("Local SoilGrids cache cannot be combined with REST mode")
+        use_rest = False
+    mode = "LOCAL" if cache_dir else ("REST API" if use_rest else "VRT")
     print(f"--- Starting SoilGrids Extraction (Mode: {mode}) ---")
 
     if not hasattr(gridfile, "geometry"):
@@ -379,7 +397,8 @@ def process_soils_soilgrids_online(
 
     # --- Branch: VRT ---
     else:
-        full_df = _fetch_soilgrids_vrt(gridfile, id_col)
+        full_df = (_fetch_soilgrids_vrt(gridfile, id_col, cache_dir=cache_dir)
+                   if cache_dir else _fetch_soilgrids_vrt(gridfile, id_col))
 
     if full_df is None or full_df.empty:
         raise RuntimeError(

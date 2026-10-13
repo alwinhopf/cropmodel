@@ -340,3 +340,33 @@ distinct missing-data versus retryable outcomes. The Alderman field-capacity
 fallback is unchanged. R and Python use a shared operating-system file lock
 per input directory while preparing inputs; it is released when the process
 exits. All concurrent processes must use the updated package and drivers.
+
+
+## Shared offline SoilGrids raster cache
+
+`download_soilgrids_cache()` now supports regional or worldwide acquisition of
+the 36 native mean layers, with pinned VRT indexes, per-tile validation/checksums,
+atomic publication, bounded retries and reuse across restarts and regions. Set
+`SOILGRIDS_CACHE_DIR` or pass `cache_dir` to the SoilGrids profile processor for
+strict local extraction. Missing tiles fail explicitly without remote fallback.
+See [SOILGRIDS_CACHE.md](SOILGRIDS_CACHE.md) for small live tests, regional/global
+commands, storage estimates, offline behavior and limitations.
+
+R/Python parity note: acquisition uses the existing R-to-Python bridge and one
+shared cache implementation; local extraction remains native in both languages.
+The matching Python package is required only for acquisition through R.
+
+
+## Shared offline SoilGrids raster cache
+
+`download_soilgrids_cache()` supports regional or worldwide acquisition of the
+36 native mean layers, with pinned VRT indexes, per-tile validation/checksums,
+atomic publication, bounded retries and reuse across restarts and regions. Set
+`SOILGRIDS_CACHE_DIR` or pass `cache_dir` to the SoilGrids profile processor for
+strict local extraction. Missing tiles fail explicitly without remote fallback.
+See [SOILGRIDS_CACHE.md](SOILGRIDS_CACHE.md) for small live tests, regional/global
+commands, storage estimates, offline behavior and limitations.
+
+R/Python parity note: acquisition uses the existing R-to-Python bridge and one
+shared cache implementation; local extraction remains native in both languages.
+The matching Python package is required only for acquisition through R.

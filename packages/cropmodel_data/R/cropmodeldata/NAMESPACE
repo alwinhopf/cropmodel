@@ -92,3 +92,7 @@ export(acquire_input_lock)
 export(release_input_lock)
 export(repair_fallback_weather)
 export(record_provider_outcome)
+
+export(download_soilgrids_cache)
+
+export(prepare_soilgrids_cache)

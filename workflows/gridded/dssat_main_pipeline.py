@@ -344,6 +344,13 @@ DSSAT_RUN_NAME = re.sub(r"[^A-Za-z0-9_\-]", "_", DSSAT_RUN_NAME)
 # --- 0.6 Dynamic paths ------------------------------------------------------
 # Raw provider products are shared across study and validation output roots.
 PROVIDER_CACHE_ROOT = resolve_config_path(cfg_get("provider_cache_root", ""), INPUT_ROOT_DIR) or INPUT_ROOT_DIR
+SOILGRIDS_CACHE_DIR = resolve_config_path(os.environ.get("SOILGRIDS_CACHE_DIR") or cfg_get("soilgrids_cache_dir", ""), PROVIDER_CACHE_ROOT)
+SOILGRIDS_CACHE_DOWNLOAD = bool(cfg_get("soilgrids_cache_download", False))
+SOILGRIDS_CACHE_SCOPE = str(cfg_get("soilgrids_cache_scope", "region")).lower()
+SOILGRIDS_CACHE_BBOX = cfg_get("soilgrids_cache_bbox", [])
+SOILGRIDS_CACHE_BUFFER_DEGREES = float(cfg_get("soilgrids_cache_buffer_degrees", 0.02))
+if SOILGRIDS_CACHE_DIR:
+    os.environ["SOILGRIDS_CACHE_DIR"] = SOILGRIDS_CACHE_DIR
 GRIDMET_CACHE_DIR     = os.path.join(PROVIDER_CACHE_ROOT, "gridmet_netcdf_cache")
 CHIRPS_CACHE_DIR      = os.path.join(PROVIDER_CACHE_ROOT, "chirps_netcdf_cache")
 CHIRPS_V3_CACHE_DIR   = os.path.join(PROVIDER_CACHE_ROOT, "chirps_v3_netcdf_cache")
@@ -1359,6 +1366,12 @@ if __name__ == '__main__':
             )
 
         elif SOIL_SOURCE == "SOILGRIDS_ONLINE":
+            if SOILGRIDS_CACHE_DIR:
+                from cropmodel_data import prepare_soilgrids_cache
+                prepare_soilgrids_cache(gridfile, SOILGRIDS_CACHE_DIR,
+                    download=SOILGRIDS_CACHE_DOWNLOAD, scope=SOILGRIDS_CACHE_SCOPE,
+                    bbox=SOILGRIDS_CACHE_BBOX, buffer_degrees=SOILGRIDS_CACHE_BUFFER_DEGREES)
+
             # Choose REST (one HTTP request per point, rate-limited) or VRT (GDAL
             # virtual rasters streamed from ISRIC; reads each global raster once and
             # samples all points, so it scales better and avoids rate limits, but

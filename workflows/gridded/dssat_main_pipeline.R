@@ -431,6 +431,12 @@ RESULTS_SUBDIR <- "results"
 # study. These dirs are gitignored — they hold large generated downloads.
 PROVIDER_CACHE_ROOT <- resolve_config_path(cfg_get("provider_cache_root", ""), INPUT_ROOT_DIR)
 if (!nzchar(PROVIDER_CACHE_ROOT)) PROVIDER_CACHE_ROOT <- INPUT_ROOT_DIR
+SOILGRIDS_CACHE_DIR <- resolve_config_path(Sys.getenv("SOILGRIDS_CACHE_DIR", unset=cfg_get("soilgrids_cache_dir", "")), PROVIDER_CACHE_ROOT)
+SOILGRIDS_CACHE_DOWNLOAD <- as.logical(cfg_get("soilgrids_cache_download", FALSE))
+SOILGRIDS_CACHE_SCOPE <- tolower(cfg_get("soilgrids_cache_scope", "region"))
+SOILGRIDS_CACHE_BBOX <- cfg_get("soilgrids_cache_bbox", list())
+SOILGRIDS_CACHE_BUFFER_DEGREES <- as.numeric(cfg_get("soilgrids_cache_buffer_degrees", 0.02))
+if (nzchar(SOILGRIDS_CACHE_DIR)) Sys.setenv(SOILGRIDS_CACHE_DIR=SOILGRIDS_CACHE_DIR)
 GRIDMET_CACHE_DIR <- file.path(PROVIDER_CACHE_ROOT, "gridmet_netcdf_cache")
 CHIRPS_CACHE_DIR <- file.path(PROVIDER_CACHE_ROOT, "chirps_netcdf_cache")
 CHIRPS_V3_CACHE_DIR <- file.path(PROVIDER_CACHE_ROOT, "chirps_v3_netcdf_cache")
@@ -1751,6 +1757,14 @@ if (RUN_STEP_1_SOILS) {
                      output_sol_dir = individual_sol_output_folder,
                      id_col = POINT_ID_COLUMN)
   } else if (SOIL_SOURCE == "SOILGRIDS_ONLINE") {
+    if (nzchar(SOILGRIDS_CACHE_DIR)) {
+      if (!"prepare_soilgrids_cache" %in% getNamespaceExports("cropmodeldata"))
+        stop("Installed cropmodeldata lacks SoilGrids cache integration; install the updated package.")
+      cropmodeldata::prepare_soilgrids_cache(gridfile, SOILGRIDS_CACHE_DIR,
+        download=SOILGRIDS_CACHE_DOWNLOAD, scope=SOILGRIDS_CACHE_SCOPE,
+        bbox=SOILGRIDS_CACHE_BBOX, buffer_degrees=SOILGRIDS_CACHE_BUFFER_DEGREES)
+    }
+
     ids <- as.character(gridfile[[POINT_ID_COLUMN]])
     clean_invalid_soils(individual_sol_output_folder, ids)
     sg_log <- file.path(individual_sol_output_folder, "soil_processing_errors.log")

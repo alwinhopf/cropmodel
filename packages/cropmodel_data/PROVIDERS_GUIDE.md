@@ -525,3 +525,9 @@ activates `nearest_valid` with a 500 m radius and 50 m step. Change the mode to
 `nearest_valid_land` and supply mask/classes to enable filtering; set enabled to
 false to disable. Policy keys separate caches for the modes and search spacing.
 Existing files remain untouched; running processes need a relaunch to adopt it.
+
+
+SoilGrids can use a resumable local raster cache for regional/worldwide mean
+layers. See [shared cache instructions](SOILGRIDS_CACHE.md). Local mode is enabled
+by `SOILGRIDS_CACHE_DIR` or the processor `cache_dir` argument and never falls
+back to remote reads.

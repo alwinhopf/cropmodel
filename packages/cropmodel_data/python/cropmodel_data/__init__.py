@@ -15,6 +15,8 @@ __version__ = "0.1.0"
 
 # public name -> submodule that defines it
 _EXPORTS = {
+    "prepare_soilgrids_cache": "soilgrids_cache",
+    "download_soilgrids_cache": "soilgrids_cache",
     "acquire_input_lock": "input_lock",
     "release_input_lock": "input_lock",
     "repair_fallback_weather": "spatial_fallback",

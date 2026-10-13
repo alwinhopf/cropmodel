@@ -135,6 +135,13 @@ standardize_layers:   true
 external_soil_file:   ""                # SOILGRIDS_10K only; blank = script default (SoilGrids/US.SOL)
 lucas_csv:            ""                # LUCAS only: downloaded ESDAC LUCAS topsoil table (blank = LUCAS/lucas_topsoil.csv)
 soilgrids_mode:       "REST"            # SOILGRIDS_ONLINE only: REST (keyless, rate-limited) | VRT (needs rasterio; batch-friendly, better coverage)
+# Blank disables local raster caching. Relative paths use provider_cache_root.
+soilgrids_cache_dir: ""
+soilgrids_cache_download: false
+soilgrids_cache_scope: "region"       # region | world (large explicit download)
+soilgrids_cache_bbox: []              # [] = actual grid bounds; or [west,south,east,north]
+soilgrids_cache_buffer_degrees: 0.02  # padding for grid-derived bounds only
+
 hwsd_raster_file:     ""                # HWSD only: FAO HWSD2 raster of mapping-unit IDs (blank = HWSD/HWSD2.bil)
 hwsd_db_file:         ""                # HWSD only: FAO HWSD2 attribute DB - the FAO MS Access .mdb directly OR a converted .sqlite (blank = HWSD/HWSD2.sqlite)
 polaris_stat:         "p50"

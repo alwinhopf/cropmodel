@@ -276,7 +276,7 @@ fetch_soilgrids_rest <- function(lat, lon) {
   vals
 }
 
-fetch_soilgrids_vrt <- function(gridfile, id_col, attempts = 3L, retry_delay = 2) {
+fetch_soilgrids_vrt <- function(gridfile, id_col, attempts = 3L, retry_delay = 2, cache_dir = Sys.getenv("SOILGRIDS_CACHE_DIR", unset = "")) {
   if (attempts < 1 || retry_delay < 0) stop("attempts must be positive and retry_delay nonnegative")
   depths <- c("0-5cm", "5-15cm", "15-30cm", "30-60cm", "60-100cm", "100-200cm")
   depth_centers <- c(2.5, 10, 22.5, 45, 80, 150)
@@ -289,7 +289,12 @@ fetch_soilgrids_vrt <- function(gridfile, id_col, attempts = 3L, retry_delay = 2
   all_data <- list()
   for (prop in props) for (i in seq_along(depths)) {
     depth <- depths[i]
-    path <- paste0("/vsicurl/", vrt_root, prop, "/", prop, "_", depth, "_mean.vrt")
+    path <- if (nzchar(cache_dir)) file.path(cache_dir, prop, paste0(prop, "_", depth, "_mean.vrt")) else
+      paste0("/vsicurl/", vrt_root, prop, "/", prop, "_", depth, "_mean.vrt")
+    if (nzchar(cache_dir)) {
+      if (!file.exists(path)) stop("Offline SoilGrids layer missing: ", path, ". Run download_soilgrids_cache first.")
+      attempts <- 1L
+    }
     message(sprintf("[SoilGrids] Reading %s %s: %d points; URL=%s", prop, depth, length(ids), path))
     best <- rep(NA_real_, length(ids)); clean_read <- FALSE
     for (attempt in seq_len(attempts)) {
@@ -297,6 +302,7 @@ fetch_soilgrids_vrt <- function(gridfile, id_col, attempts = 3L, retry_delay = 2
       if (!inherits(result, "error") && length(result) != length(ids))
         result <- simpleError(sprintf("Expected %d samples, received %d", length(ids), length(result)))
       if (inherits(result, "error")) {
+        if (nzchar(cache_dir)) stop("Offline SoilGrids cache incomplete or unreadable: ", path, ": ", conditionMessage(result))
         detail <- paste0(class(result)[1], ": ", conditionMessage(result))
       } else {
         clean_read <- TRUE
@@ -323,7 +329,7 @@ fetch_soilgrids_vrt <- function(gridfile, id_col, attempts = 3L, retry_delay = 2
 # ==============================================================================
 #  5. MAIN PIPELINE FUNCTION (WITH ERROR LOGGING)
 # ==============================================================================
-process_soils_soilgrids_online <- function(gridfile, soilfile_csv_path, output_sol_dir, id_col, use_rest_api = NULL) {
+process_soils_soilgrids_online <- function(gridfile, soilfile_csv_path, output_sol_dir, id_col, use_rest_api = NULL, cache_dir = Sys.getenv("SOILGRIDS_CACHE_DIR", unset = "")) {
   provider_prepare_output(output_sol_dir, "process_soils_soilgrids_online")
   
   use_rest <- if(exists("USE_REST_API", envir = globalenv())) {
@@ -332,7 +338,11 @@ process_soils_soilgrids_online <- function(gridfile, soilfile_csv_path, output_s
     .cropmodeldata_config_bool("soil.soilgrids_online.use_rest_api", FALSE)
   }
   if (!is.null(use_rest_api)) use_rest <- isTRUE(use_rest_api)
-  message(sprintf("--- Starting SoilGrids Extraction (Mode: %s) ---", ifelse(use_rest, "REST API", "VRT")))
+  if (nzchar(cache_dir)) {
+    if (isTRUE(use_rest_api)) stop("Local SoilGrids cache cannot be combined with REST mode")
+    use_rest <- FALSE
+  }
+  message(sprintf("--- Starting SoilGrids Extraction (Mode: %s) ---", if (nzchar(cache_dir)) "LOCAL" else ifelse(use_rest, "REST API", "VRT")))
   
   if (!inherits(gridfile, "sf")) stop("gridfile must be an sf object")
   
@@ -364,7 +374,7 @@ process_soils_soilgrids_online <- function(gridfile, soilfile_csv_path, output_s
     full_df <- dplyr::bind_rows(results_list)
     
   } else {
-    full_df <- fetch_soilgrids_vrt(gridfile, id_col)
+    full_df <- if (nzchar(cache_dir)) fetch_soilgrids_vrt(gridfile, id_col, cache_dir = cache_dir) else fetch_soilgrids_vrt(gridfile, id_col)
   }
   
   if(is.null(full_df) || nrow(full_df) == 0) {
