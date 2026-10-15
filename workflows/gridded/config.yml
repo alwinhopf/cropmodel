@@ -233,3 +233,8 @@ input_fallback_cell_crs: "EPSG:5070"
 
 # Hash soil/weather contents for result and per-point resume identity.
 check_provenance: true
+
+# Fraction of resolution for fallback radius; 0 retains fixed max_distance_m.
+input_fallback_resolution_fraction: 0
+# Optional resolution override for supplied validation points (meters).
+input_fallback_resolution_m: null

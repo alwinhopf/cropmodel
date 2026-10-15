@@ -32,6 +32,12 @@ def fallback_policy_key(config):
     if mode == "nearest_valid":
         policy.update(version="valid-v1", land_mask="", land_values=[],
                       search_step_m=f'{float(config.get("input_fallback_search_step_m",50)):g}')
+    fraction = float(config.get("input_fallback_resolution_fraction", 0))
+    if not math.isfinite(fraction) or not 0 <= fraction <= 0.5:
+        raise ValueError("Fallback resolution fraction must be between 0 and 0.5")
+    if fraction:
+        policy.update(radius_version="relative-v1", resolution_fraction=f"{fraction:g}",
+                      resolution_m=f'{float((config.get("grid_spacing_meters", 0) if config.get("input_fallback_resolution_m") is None else config["input_fallback_resolution_m"])):g}')
     return 'f'+hashlib.sha256(json.dumps(policy,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()[:8]
 
 
@@ -139,16 +145,26 @@ def nearest_land_candidates(longitude, latitude, land_mask, land_values,
 def nearest_input_candidates(longitude, latitude, max_distance_m=500,
                              search_step_m=50, cell_size_m=None,
                              cell_crs="EPSG:5070", cell_center=None,
-                             max_candidates=10000):
+                             max_candidates=10000, adaptive=False):
     """Nearest tested locations on a local metric lattice; no land mask required."""
     from pyproj import Geod, Transformer
     if not math.isfinite(max_distance_m) or max_distance_m <= 0 or not 1 <= max_candidates <= 10000:
         raise ValueError("Fallback radius must be positive and finite; candidate limit must be 1..10000")
     if not math.isfinite(search_step_m) or search_step_m <= 0:
         raise ValueError("Fallback search step must be positive and finite")
-    n = math.floor(max_distance_m / search_step_m)
-    if (2*n+1)**2 > 1_000_000:
-        raise ValueError("Fallback search window too large; increase search step or reduce radius")
+    offsets = []
+    lower, step = 0.0, search_step_m
+    while lower < max_distance_m:
+        upper = min(max_distance_m, step * 20) if adaptive else max_distance_m
+        n = math.floor(upper / step)
+        if (2*n+1)**2 > 1_000_000:
+            raise ValueError("Fallback search window too large; increase search step or reduce radius")
+        for north in range(-n, n+1):
+            for east in range(-n, n+1):
+                distance = math.hypot(east, north) * step
+                if lower < distance <= upper + 1e-6:
+                    offsets.append((east * step, north * step, distance))
+        lower, step = upper, step * 2
     tx = Transformer.from_crs("EPSG:4326", cell_crs, always_xy=True) if cell_size_m is not None else None
     if tx:
         if not math.isfinite(cell_size_m) or cell_size_m <= 0:
@@ -156,17 +172,13 @@ def nearest_input_candidates(longitude, latitude, max_distance_m=500,
         cx, cy = tx.transform(*(cell_center or (longitude, latitude)))
     geod = Geod(ellps="WGS84")
     candidates = []
-    for north in range(-n, n+1):
-        for east in range(-n, n+1):
-            distance = math.hypot(east, north) * search_step_m
-            if not 0 < distance <= max_distance_m + 1e-6:
+    for east, north, distance in offsets:
+        lon, lat, _ = geod.fwd(longitude, latitude, math.degrees(math.atan2(east,north)), distance)
+        if tx:
+            x,y = tx.transform(lon,lat)
+            if abs(x-cx) > cell_size_m/2 or abs(y-cy) > cell_size_m/2:
                 continue
-            lon, lat, _ = geod.fwd(longitude, latitude, math.degrees(math.atan2(east,north)), distance)
-            if tx:
-                x,y = tx.transform(lon,lat)
-                if abs(x-cx) > cell_size_m/2 or abs(y-cy) > cell_size_m/2:
-                    continue
-            candidates.append((float(lon),float(lat),float(distance)))
+        candidates.append((float(lon),float(lat),float(distance)))
     return sorted(candidates,key=lambda value:(value[2],value[1],value[0]))[:max_candidates]
 
 
@@ -239,7 +251,12 @@ def spatial_fallback_provider(processor, options=None):
             else:
                 longitude, latitude = float(row[values.get("lon_col", values.get("long_col", "LONG"))]), float(row[values.get("lat_col", "LAT")])
             centre = (float(row.get("orig_lon", longitude)), float(row.get("orig_lat", latitude)))
-            common = dict(max_distance_m=settings.get("max_distance_m",500),
+            fraction = float(settings.get("resolution_fraction", 0))
+            resolution = float(settings.get("resolution_m", 0))
+            if not math.isfinite(fraction) or not 0 <= fraction <= .5 or not math.isfinite(resolution) or resolution < 0:
+                raise ValueError("Invalid fallback resolution or fraction")
+            radius = fraction * resolution if fraction and resolution > 0 else settings.get("max_distance_m",500)
+            common = dict(max_distance_m=radius,
                           cell_size_m=settings.get("cell_size_m"),
                           cell_crs=settings.get("cell_crs","EPSG:5070"),cell_center=centre,
                           max_candidates=settings.get("max_candidates",10000))
@@ -247,7 +264,7 @@ def spatial_fallback_provider(processor, options=None):
                 candidates = nearest_land_candidates(longitude,latitude,settings["land_mask"],settings["land_values"],**common)
             else:
                 candidates = nearest_input_candidates(longitude,latitude,
-                    search_step_m=settings.get("search_step_m",50),**common)
+                    search_step_m=settings.get("search_step_m",50),adaptive=bool(fraction),**common)
             for lon, lat, distance in candidates:
                 trial = grid.iloc[[position]].copy()
                 if hasattr(trial, "to_crs"):

@@ -391,7 +391,7 @@ WOSIS_PROFILE_CSV      <- cfg_get("wosis_profile_csv", file.path(INPUT_ROOT_DIR,
 # > Soil & Weather folders: Named by [Location]_[Resolution]_[Source]
 .CACHE_IDENTITY <- gsub("[^A-Za-z0-9_-]", "_", trimws(as.character(cfg_get("cache_identity", ""))))
 .CACHE_SUFFIX <- if (nzchar(.CACHE_IDENTITY)) paste0("_", substr(.CACHE_IDENTITY, 1L, 48L)) else ""
-.sampling_key <- cropmodeldata::fallback_policy_key(list(input_fallback_mode=cfg_get("input_fallback_mode","nearest_valid_land"),input_fallback_search_step_m=cfg_get("input_fallback_search_step_m",50),input_fallback_enabled=cfg_get("input_fallback_enabled",FALSE), input_fallback_land_mask=cfg_get("input_fallback_land_mask",""), input_fallback_land_values=cfg_get("input_fallback_land_values",list()), input_fallback_max_distance_m=cfg_get("input_fallback_max_distance_m",500), input_fallback_max_candidates=cfg_get("input_fallback_max_candidates",10000), input_fallback_within_cell=cfg_get("input_fallback_within_cell",TRUE), input_fallback_cell_crs=cfg_get("input_fallback_cell_crs","EPSG:5070")))
+.sampling_key <- cropmodeldata::fallback_policy_key(list(input_fallback_resolution_fraction=cfg_get("input_fallback_resolution_fraction",0),input_fallback_resolution_m=cfg_get("input_fallback_resolution_m",GRID_SPACING_METERS),input_fallback_mode=cfg_get("input_fallback_mode","nearest_valid_land"),input_fallback_search_step_m=cfg_get("input_fallback_search_step_m",50),input_fallback_enabled=cfg_get("input_fallback_enabled",FALSE), input_fallback_land_mask=cfg_get("input_fallback_land_mask",""), input_fallback_land_values=cfg_get("input_fallback_land_values",list()), input_fallback_max_distance_m=cfg_get("input_fallback_max_distance_m",500), input_fallback_max_candidates=cfg_get("input_fallback_max_candidates",10000), input_fallback_within_cell=cfg_get("input_fallback_within_cell",TRUE), input_fallback_cell_crs=cfg_get("input_fallback_cell_crs","EPSG:5070")))
 if(nzchar(.sampling_key) && !endsWith(.CACHE_IDENTITY,.sampling_key)) .CACHE_SUFFIX <- paste0(.CACHE_SUFFIX,"_",.sampling_key)
 SOIL_BASENAME <- paste0(GRID_BASE_NAME, "_", SOIL_SOURCE, .CACHE_SUFFIX)
 WEATHER_DIR_NAME <- paste0(GRID_BASE_NAME, "_", WEATHER_SOURCE, .CACHE_SUFFIX)
@@ -1421,9 +1421,11 @@ if (nzchar(.fallback_mask) && !grepl("^([A-Za-z]:|/|\\\\)", .fallback_mask))
   search_step_m = as.numeric(cfg_get("input_fallback_search_step_m", 50)),
   land_mask = .fallback_mask,
   land_values = unlist(cfg_get("input_fallback_land_values", list())),
+  resolution_fraction = as.numeric(cfg_get("input_fallback_resolution_fraction",0)),
+  resolution_m = as.numeric(cfg_get("input_fallback_resolution_m",GRID_SPACING_METERS)),
   max_distance_m = as.numeric(cfg_get("input_fallback_max_distance_m", 500)),
   max_candidates = as.integer(cfg_get("input_fallback_max_candidates", 10000)),
-  cell_size_m = if (isTRUE(as.logical(cfg_get("input_fallback_within_cell", TRUE)))) GRID_SPACING_METERS else NULL,
+  cell_size_m = if (isTRUE(as.logical(cfg_get("input_fallback_within_cell", TRUE)))) { .size <- as.numeric(cfg_get("input_fallback_resolution_m",GRID_SPACING_METERS)); if(.size>0) .size else NULL } else NULL,
   cell_crs = as.character(cfg_get("input_fallback_cell_crs", "EPSG:5070")),
   log_file = file.path(RESULTS_ROOT_DIR, "sampling_fallback.log"))
 for (.provider_name in grep("^process_(weather|soils)_", getNamespaceExports("cropmodeldata"), value=TRUE))

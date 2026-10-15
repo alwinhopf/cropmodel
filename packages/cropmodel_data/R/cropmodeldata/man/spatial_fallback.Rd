@@ -13,7 +13,7 @@ fallback_policy_key(config)
 }
 \arguments{
 \item{processor}{A soil or weather point provider.}
-\item{settings}{An optional sampling settings list, including enabled, land_mask, land_values and max_distance_m.}
+\item{settings}{An optional sampling settings list, including enabled, land_mask, land_values, max_distance_m, resolution_fraction and resolution_m. A positive fraction scales the radius to the supplied resolution; exact sites (resolution zero) use the fixed distance. Relative nearest-valid searches coarsen their lattice in outward bands.}
 \item{output_dir}{Provider output directory containing diagnostic logs.}
 \item{config}{Engine configuration list.}
 }

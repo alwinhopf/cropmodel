@@ -14,6 +14,13 @@ fallback_policy_key <- function(config) {
     policy$version <- "valid-v1";policy$land_mask <- "";policy$land_values <- list()
     policy$search_step_m <- format(as.numeric(get("input_fallback_search_step_m",50)),scientific=FALSE,trim=TRUE)
   }
+  fraction <- as.numeric(get("input_fallback_resolution_fraction",0))
+  if(!is.finite(fraction) || fraction<0 || fraction>0.5) stop("Fallback resolution fraction must be between 0 and 0.5")
+  if(fraction>0) {
+    policy$radius_version <- "relative-v1"
+    policy$resolution_fraction <- sprintf("%g",fraction)
+    policy$resolution_m <- sprintf("%g",as.numeric(get("input_fallback_resolution_m",get("grid_spacing_meters",0))))
+  }
   paste0("f",substr(digest::digest(as.character(jsonlite::toJSON(policy,auto_unbox=TRUE)),algo="sha256",serialize=FALSE),1,8))
 }
 
@@ -88,16 +95,21 @@ nearest_land_candidates <- function(longitude, latitude, land_mask, land_values,
 
 nearest_input_candidates <- function(longitude,latitude,max_distance_m=500,
                                      search_step_m=50,cell_size_m=NULL,
-                                     cell_crs="EPSG:5070",cell_center=NULL,max_candidates=10000L) {
+                                     cell_crs="EPSG:5070",cell_center=NULL,max_candidates=10000L,adaptive=FALSE) {
   if(!is.finite(max_distance_m) || max_distance_m<=0 || !is.finite(max_candidates) || max_candidates<1 || max_candidates>10000)
     stop("Fallback radius must be positive and finite; candidate limit must be 1..10000")
   if(!is.finite(search_step_m) || search_step_m<=0) stop("Fallback search step must be positive and finite")
-  n <- floor(max_distance_m/search_step_m)
-  if((2*n+1)^2>1000000) stop("Fallback search window too large; increase search step or reduce radius")
-  grid <- expand.grid(x=(-n:n)*search_step_m,y=(-n:n)*search_step_m)
-  distances <- sqrt(grid$x^2+grid$y^2)
-  keep <- distances>0 & distances<=max_distance_m+1e-6
-  grid <- grid[keep,,drop=FALSE];distances<-distances[keep]
+  lower <- 0; step <- search_step_m; chunks <- list()
+  while(lower < max_distance_m) {
+    upper <- if(adaptive) min(max_distance_m,step*20) else max_distance_m
+    n <- floor(upper/step)
+    if((2*n+1)^2>1000000) stop("Fallback search window too large; increase search step or reduce radius")
+    g <- expand.grid(x=(-n:n)*step,y=(-n:n)*step)
+    d <- sqrt(g$x^2+g$y^2)
+    chunks[[length(chunks)+1L]] <- g[d>lower & d<=upper+1e-6,,drop=FALSE]
+    lower <- upper;step <- step*2
+  }
+  grid <- do.call(rbind,chunks);distances <- sqrt(grid$x^2+grid$y^2)
   empty <- data.frame(longitude=numeric(),latitude=numeric(),distance_m=numeric())
   if(!nrow(grid)) return(empty)
   local_crs <- sprintf("+proj=aeqd +lat_0=%.10f +lon_0=%.10f +datum=WGS84 +units=m",latitude,longitude)
@@ -179,12 +191,16 @@ spatial_fallback_provider <- function(processor, options = list()) {
       if (inherits(wgs, "sf")) xy <- sf::st_coordinates(wgs[i,])[1,] else
         xy <- c(wgs[[if(is.null(values$lon_col)) values$long_col else values$lon_col]][i], wgs[[values$lat_col]][i])
       centre <- if (all(c("orig_lon", "orig_lat") %in% names(wgs))) c(wgs$orig_lon[i], wgs$orig_lat[i]) else xy
+      fraction <- if(is.null(settings$resolution_fraction)) 0 else as.numeric(settings$resolution_fraction)
+      resolution <- if(is.null(settings$resolution_m)) 0 else as.numeric(settings$resolution_m)
+      if(!is.finite(fraction) || fraction<0 || fraction>0.5 || !is.finite(resolution) || resolution<0) stop("Invalid fallback resolution or fraction")
+      radius <- if(fraction>0 && resolution>0) fraction*resolution else if(is.null(settings$max_distance_m)) 500 else settings$max_distance_m
       common <- list(longitude=xy[1],latitude=xy[2],
-        max_distance_m=if(is.null(settings$max_distance_m)) 500 else settings$max_distance_m,
+        max_distance_m=radius,
         cell_size_m=settings$cell_size_m,cell_crs=if(is.null(settings$cell_crs)) "EPSG:5070" else settings$cell_crs,
         cell_center=centre,max_candidates=if(is.null(settings$max_candidates)) 10000L else settings$max_candidates)
       candidates <- if(mode=="nearest_valid_land") do.call(nearest_land_candidates,c(common,list(land_mask=settings$land_mask,land_values=settings$land_values))) else
-        do.call(nearest_input_candidates,c(common,list(search_step_m=if(is.null(settings$search_step_m)) 50 else settings$search_step_m)))
+        do.call(nearest_input_candidates,c(common,list(search_step_m=if(is.null(settings$search_step_m)) 50 else settings$search_step_m,adaptive=fraction>0)))
       for (j in seq_len(nrow(candidates))) {
         lon <- candidates$longitude[j]; lat <- candidates$latitude[j]
         trial <- grid[i,,drop=FALSE]

@@ -143,3 +143,26 @@ test_that("batch transport failure does not suppress known no-data fallback", {
   expect_equal(calls,list(c("A","B"),"A"))
   expect_equal(provider_outcomes(root)$B$status,"retryable")
 })
+
+
+test_that("adaptive relative search reaches outer radius while retaining close candidates", {
+  x <- nearest_input_candidates(-85,32,30000,cell_size_m=300000,adaptive=TRUE)
+  expect_equal(min(x$distance_m),50)
+  expect_gt(max(x$distance_m),29000)
+  expect_lt(nrow(x),10000)
+  expect_true(all(diff(x$distance_m)>=0))
+})
+
+test_that("relative radius reaches provider wrapper with exact-site fixed fallback", {
+  for (resolution in c(200000,5000,0)) {
+    seen <- NULL
+    testthat::local_mocked_bindings(nearest_input_candidates=function(...) {seen <<- list(...);data.frame()},.package="cropmodeldata")
+    grid<-sf::st_as_sf(data.frame(ID="A",x=-85,y=32),coords=c("x","y"),crs=4326)
+    provider<-function(gridfile,output_dir,id_col,start_year,end_year) NULL
+    out<-tempfile();dir.create(out)
+    spatial_fallback_provider(provider,list(enabled=TRUE,mode="nearest_valid",resolution_fraction=.1,resolution_m=resolution,max_distance_m=1000))(grid,out,"ID",2020,2020)
+    expect_equal(seen$max_distance_m,if(resolution>0) resolution*.1 else 1000)
+    expect_true(seen$adaptive)
+    unlink(out,recursive=TRUE)
+  }
+})

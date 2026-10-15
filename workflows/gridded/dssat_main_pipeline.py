@@ -322,7 +322,7 @@ WOSIS_PROFILE_CSV      = cfg_get("wosis_profile_csv", os.path.join(INPUT_ROOT_DI
 _CACHE_IDENTITY = re.sub(r"[^A-Za-z0-9_-]", "_", str(cfg_get("cache_identity", "")).strip())
 _CACHE_SUFFIX = f"_{_CACHE_IDENTITY[:48]}" if _CACHE_IDENTITY else ""
 from cropmodel_data.spatial_fallback import fallback_policy_key
-_sampling_key = fallback_policy_key({'input_fallback_mode':cfg_get('input_fallback_mode','nearest_valid_land'),'input_fallback_search_step_m':cfg_get('input_fallback_search_step_m',50),'input_fallback_enabled': cfg_get('input_fallback_enabled', False), 'input_fallback_land_mask': cfg_get('input_fallback_land_mask', ''), 'input_fallback_land_values': cfg_get('input_fallback_land_values', []), 'input_fallback_max_distance_m': cfg_get('input_fallback_max_distance_m', 500), 'input_fallback_max_candidates': cfg_get('input_fallback_max_candidates', 10000), 'input_fallback_within_cell': cfg_get('input_fallback_within_cell', True), 'input_fallback_cell_crs': cfg_get('input_fallback_cell_crs', 'EPSG:5070')})
+_sampling_key = fallback_policy_key({'input_fallback_resolution_fraction':cfg_get('input_fallback_resolution_fraction',0),'input_fallback_resolution_m':cfg_get('input_fallback_resolution_m',GRID_SPACING_METERS),'input_fallback_mode':cfg_get('input_fallback_mode','nearest_valid_land'),'input_fallback_search_step_m':cfg_get('input_fallback_search_step_m',50),'input_fallback_enabled': cfg_get('input_fallback_enabled', False), 'input_fallback_land_mask': cfg_get('input_fallback_land_mask', ''), 'input_fallback_land_values': cfg_get('input_fallback_land_values', []), 'input_fallback_max_distance_m': cfg_get('input_fallback_max_distance_m', 500), 'input_fallback_max_candidates': cfg_get('input_fallback_max_candidates', 10000), 'input_fallback_within_cell': cfg_get('input_fallback_within_cell', True), 'input_fallback_cell_crs': cfg_get('input_fallback_cell_crs', 'EPSG:5070')})
 if _sampling_key and not _CACHE_IDENTITY.endswith(_sampling_key):
     _CACHE_SUFFIX += "_" + _sampling_key
 SOIL_BASENAME    = f"{GRID_BASE_NAME}_{SOIL_SOURCE}{_CACHE_SUFFIX}"
@@ -974,9 +974,11 @@ _fallback_options = dict(
     search_step_m=float(cfg_get("input_fallback_search_step_m", 50)),
     land_mask=resolve_config_path(str(cfg_get("input_fallback_land_mask", "")), CODE_ROOT_DIR),
     land_values=list(cfg_get("input_fallback_land_values", [])),
+    resolution_fraction=float(cfg_get("input_fallback_resolution_fraction",0)),
+    resolution_m=float(cfg_get("input_fallback_resolution_m",GRID_SPACING_METERS)),
     max_distance_m=float(cfg_get("input_fallback_max_distance_m", 500)),
     max_candidates=int(cfg_get("input_fallback_max_candidates", 10000)),
-    cell_size_m=GRID_SPACING_METERS if bool(cfg_get("input_fallback_within_cell", True)) else None,
+    cell_size_m=(float(cfg_get("input_fallback_resolution_m",GRID_SPACING_METERS)) or None) if bool(cfg_get("input_fallback_within_cell", True)) else None,
     cell_crs=str(cfg_get("input_fallback_cell_crs", "EPSG:5070")),
     log_file=os.path.join(RESULTS_ROOT_DIR, "sampling_fallback.log"),
 )

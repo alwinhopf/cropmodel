@@ -271,3 +271,30 @@ def test_batch_transport_error_does_not_suppress_known_nodata_fallback(tmp_path)
     assert calls==[['00000001','00000002'],['00000001']]
     assert soil_file_issue(tmp_path/'00000001.SOL') is None
     assert provider_outcomes(tmp_path)['00000002']['status']=='retryable'
+
+
+@pytest.mark.parametrize("resolution,radius", [(200000,20000),(5000,500),(0,1000)])
+def test_resolution_relative_radius(tmp_path, monkeypatch, resolution, radius):
+    import cropmodel_data.spatial_fallback as module
+    seen = []
+    def candidates(lon,lat,**kwargs):
+        seen.append(kwargs)
+        return []
+    monkeypatch.setattr(module,"nearest_input_candidates",candidates)
+    grid=gpd.GeoDataFrame({"ID":["A"]},geometry=[Point(-85,32)],crs=4326)
+    def provider(gridfile,output_dir,id_col,start_year,end_year): pass
+    module.spatial_fallback_provider(provider,dict(enabled=True,mode="nearest_valid",resolution_fraction=.1,resolution_m=resolution,max_distance_m=1000))(grid,str(tmp_path),"ID",2020,2020)
+    assert seen[0]["max_distance_m"] == radius
+    assert seen[0]["adaptive"] is True
+
+
+def test_adaptive_search_reaches_large_radius_and_respects_cell():
+    from cropmodel_data.spatial_fallback import nearest_input_candidates
+    points=nearest_input_candidates(-85,32,max_distance_m=30000,cell_size_m=300000,adaptive=True)
+    distances=[x[2] for x in points]
+    assert distances == sorted(distances)
+    assert min(distances)==50 and max(distances)>29000
+    assert len(points)<10000
+    points=nearest_input_candidates(-85,32,max_distance_m=20000,cell_size_m=5000,adaptive=True)
+    tx=Transformer.from_crs(4326,5070,always_xy=True);cx,cy=tx.transform(-85,32)
+    assert all(abs(tx.transform(lon,lat)[0]-cx)<=2500 and abs(tx.transform(lon,lat)[1]-cy)<=2500 for lon,lat,_ in points)
