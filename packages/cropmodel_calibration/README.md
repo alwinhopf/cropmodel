@@ -37,6 +37,14 @@ Run `scripts/pre-push.sh` for the exact offline Python CI gate and
 `Rscript --vanilla run_r_tests.R` after installing the native R package.
 Live providers and real model binaries are tested in separate scheduled/manual lanes.
 
+Use `run_r_tests.R` for the native R suite: it provides the installed package's
+private regression helpers to the tests. Calling `testthat::test_file()` with
+only `library(cropmodelcalibration)` does not provide that setup.
+When runtime and calibration are both attached, qualify overlapping function
+names (for example, `cropmodelcalibration::write_dssbatch` versus
+`cropmodelruntime::write_dssbatch`); their argument lists can differ. The
+attachment masking message does not indicate a failed namespace import.
+
 ## R/Python parity note
 
 Native DSSAT/provider/calibration functions retain their R and Python implementations.

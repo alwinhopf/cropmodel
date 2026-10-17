@@ -1,5 +1,6 @@
 """Real tiny TIFFs and a mocked HTTP transport exercise cache recovery."""
 import json
+import warnings
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -54,6 +55,18 @@ def remote(tmp_path, monkeypatch):
 
 def run(path, **kwargs):
     return cache.download_soilgrids_cache(path, properties=["clay"], depths=["0-5cm"], **kwargs)
+
+
+def test_index_bounds_without_deprecated_affine_operations(remote):
+    index = remote[0] / "index.vrt"
+    tree = ET.parse(index)
+    tree.getroot().find("GeoTransform").text = "-100,0.25,0,50,0,-0.5"
+    tree.write(index)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", PendingDeprecationWarning)
+        _, _, _, sources = cache._index(index)
+    assert [source[2] for source in sources] == [
+        (-100, 49, -99.5, 50), (-99.5, 49, -99, 50)]
 
 
 def test_region_expand_world_and_reuse_offline(remote, tmp_path):

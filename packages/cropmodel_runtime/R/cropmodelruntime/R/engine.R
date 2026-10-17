@@ -10,7 +10,7 @@
 #' @import foreach
 #' @import doParallel
 #' @import pbapply
-#' @import DSSAT
+#' @rawNamespace import(DSSAT, except = write_wth)
 #' @import readr
 #' @name cropmodelruntime
 NULL

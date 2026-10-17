@@ -129,8 +129,12 @@ def _index(path):
         filename.text = name.as_posix()
         rect = source.find("DstRect").attrib
         x, y, w, h = (float(rect[k]) for k in ("xOff", "yOff", "xSize", "ySize"))
-        left, top = transform * (x, y)
-        right, bottom = transform * (x + w, y + h)
+        # The north-up check above guarantees zero rotation/shear. Evaluate
+        # coordinates directly: compatible with Affine 2 and 3 without the
+        # deprecated * operator or a new minimum dependency for @.
+        left, top = transform.c + transform.a * x, transform.f + transform.e * y
+        right = transform.c + transform.a * (x + w)
+        bottom = transform.f + transform.e * (y + h)
         sources.append((name, source, (left, bottom, right, top)))
     if not sources:
         raise ValueError("No GeoTIFF sources in SoilGrids index")

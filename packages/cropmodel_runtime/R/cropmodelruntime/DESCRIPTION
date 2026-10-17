@@ -11,6 +11,8 @@ License: MIT + file LICENSE
 Encoding: UTF-8
 Imports:
     jsonlite,
+    digest,
+    terra,
     sf,
     dplyr,
     tidyr,

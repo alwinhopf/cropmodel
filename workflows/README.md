@@ -16,3 +16,9 @@ There are no sibling source checkouts or private read-token secrets.
 Examples and tests use committed small inputs. Model downloads/caches and validation
 output are ignored. Historical reports in docs/history describe previous layouts;
 ../README.md and ../VALIDATION.md describe the current repository.
+
+For the complete offline gate, run the root `scripts/pre-push.sh`. It includes
+both workflow test directories. Workflow and gridded tests use
+`-m "not slow and not integration"`; package tests use
+`-m "not slow and not live"`. Excluding only `live` does not exclude the gridded
+provider tests in `test_e2e_comprehensive.py`, which carry the `integration` mark.

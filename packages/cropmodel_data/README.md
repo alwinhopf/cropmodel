@@ -38,6 +38,11 @@ Live providers and real model binaries are tested in separate scheduled/manual l
 
 ## R/Python parity note
 
+SoilGrids cache acquisition uses the same Python implementation from both
+languages. Its north-up coordinate calculation supports Affine 2 and 3 without
+deprecated multiplication; the native R extraction path is unchanged.
+The R package requires R >= 4.1.0 for native pipe syntax.
+
 SoilGrids optional missing silt/coarse-fragment fields use fixed-width DSSAT
 `-99` in both writers; required physical values must remain finite. The offline
 `repair_soil_file_format` helper can recover older optional `NA`/`nan` tokens to
@@ -375,3 +380,9 @@ The matching Python package is required only for acquisition through R.
 Resolution-relative fallback: `input_fallback_resolution_fraction: 0.10` sets the maximum distance to 10% of the grid width (300 km → 30 km; 200 → 20; 100 → 10; 50 → 5; 25 → 2.5; 10 → 1; 5 → 0.5 km). Zero retains `input_fallback_max_distance_m`. `input_fallback_enabled` independently enables relocation. Exact-site validation uses the fixed metre limit; regional validation supplies its actual resolution through `input_fallback_resolution_m` and preserves the original grid-cell centre. Keep `input_fallback_within_cell: true` to constrain candidates to that cell.
 
 Relative nearest-valid searches retain the configured fine spacing in the first 20 steps and double the spacing in successive outward bands, keeping large searches bounded. Candidates are globally ordered by distance and limited by `input_fallback_max_candidates`; the first valid tested coordinate wins. This does not guarantee the nearest valid native source pixel. Network/server failures remain retryable and do not trigger relocation. The radius policy and resolution are part of the fallback cache key.
+
+## Sampling recovery provenance
+
+Native R/Python `read_sampling_record`, `write_sampling_record`, and `sampling_provenance` expose input-hash-verified per-layer request/recovery records. Python implementations live in `sampling_records`. Fallback options accept `record_provenance`, `cell_file`, `eligibility_mask`, and `eligibility_values`. Recovery respects sample-support polygons and crop eligibility; unknown cached locations remain unknown. See the sibling study SAMPLING_EXPERIMENT.md.
+
+The gNATSGO provider publishes per-point failure outcomes beside its input files even when its failure CSV is written elsewhere. WCS/SDA network or non-raster service responses remain retryable and cannot initiate or continue spatial relocation. Native R and Python share this behavior.

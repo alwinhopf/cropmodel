@@ -21,6 +21,7 @@ Description: Reusable functions that download weather and soil data from a range
     projects so the download logic lives in one versioned place.
 License: MIT + file LICENSE
 Encoding: UTF-8
+Depends: R (>= 4.1.0)
 Imports:
     digest,
     filelock,

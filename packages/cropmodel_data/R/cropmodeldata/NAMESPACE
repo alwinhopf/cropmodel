@@ -96,3 +96,7 @@ export(record_provider_outcome)
 export(download_soilgrids_cache)
 
 export(prepare_soilgrids_cache)
+
+export(sampling_provenance)
+export(read_sampling_record)
+export(write_sampling_record)

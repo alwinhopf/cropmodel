@@ -298,3 +298,18 @@ def test_adaptive_search_reaches_large_radius_and_respects_cell():
     points=nearest_input_candidates(-85,32,max_distance_m=20000,cell_size_m=5000,adaptive=True)
     tx=Transformer.from_crs(4326,5070,always_xy=True);cx,cy=tx.transform(-85,32)
     assert all(abs(tx.transform(lon,lat)[0]-cx)<=2500 and abs(tx.transform(lon,lat)[1]-cy)<=2500 for lon,lat,_ in points)
+
+
+def test_gnatsgo_network_failure_csv_outside_inputs_does_not_relocate(tmp_path,monkeypatch):
+    import cropmodel_data.soil_gnatsgo as provider
+    calls=[]
+    def failed(task):
+        calls.append(task['ID'])
+        return dict(_fail=True,ID=task['ID'],latitude=task['lat'],longitude=task['lon'],reason='network: WCS returned non-raster HTML')
+    monkeypatch.setattr(provider,'_process_point',failed)
+    grid=gpd.GeoDataFrame({'ID':['00000001'],'LAT':[32.0],'LONG':[-85.0]},geometry=[Point(-85,32)],crs=4326)
+    output=tmp_path/'inputs'
+    wrapped=spatial_fallback_provider(provider.process_soils_gnatsgo,dict(enabled=True,mode='nearest_valid',max_distance_m=100,search_step_m=50))
+    wrapped(grid_points=grid,output_dir_individual=str(output),output_dir_csv=str(tmp_path/'mapping.csv'),n_cores=1,id_col='ID',lat_col='LAT',long_col='LONG')
+    assert calls==['00000001']
+    assert provider_outcomes(output)['00000001']['status']=='retryable'

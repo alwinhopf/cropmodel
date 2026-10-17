@@ -134,7 +134,7 @@ spatial_fallback_provider <- function(processor, options = list()) {
   force(settings)
   function(...) {
     args <- list(...)
-    if (!isTRUE(settings$enabled)) return(do.call(processor, args))
+    if (!isTRUE(settings$enabled) && !isTRUE(settings$record_provenance)) return(do.call(processor, args))
     # Bind evaluated arguments, independent of the wrapper's sys.call() head.
     # Placeholders avoid evaluating user data again (including language objects).
     placeholders <- lapply(seq_along(args),function(i) as.name(paste0(".fallback_arg_",i)))
@@ -151,7 +151,7 @@ spatial_fallback_provider <- function(processor, options = list()) {
     if (is.na(point_key) || is.na(output_key) || !output_key %in% names(values)) stop("Unsupported provider point/output contract")
     mode <- if(is.null(settings$mode)) "nearest_valid_land" else settings$mode
     if(!mode %in% c("nearest_valid","nearest_valid_land")) stop("Fallback mode must be nearest_valid or nearest_valid_land")
-    if(mode=="nearest_valid_land" && (!length(settings$land_mask) || !nzchar(settings$land_mask) || !length(settings$land_values)))
+    if(isTRUE(settings$enabled) && mode=="nearest_valid_land" && (!length(settings$land_mask) || !nzchar(settings$land_mask) || !length(settings$land_values)))
       stop("Enable land fallback only with an explicit land mask and land class values")
     grid <- values[[point_key]]; output <- values[[output_key]]
     if(!is.character(output) || length(output)!=1L || is.na(output) || !nzchar(output)) stop("Provider output directory must be one non-empty path")
@@ -162,6 +162,7 @@ spatial_fallback_provider <- function(processor, options = list()) {
         start_year = values$start_year, end_year = values$end_year,
         required_columns = c("SRAD", "TMAX", "TMIN", "RAIN"))
     }
+    cached_before <- setNames(vapply(as.character(grid[[id_col]]),function(id) valid(file.path(output,paste0(id,extension))),logical(1)),as.character(grid[[id_col]]))
     logs <- if (is.character(output) && length(output) == 1L && dir.exists(output)) list.files(output, pattern="\\.log$", full.names=TRUE) else character(0)
     offsets <- setNames(lapply(logs,function(path) length(readLines(path,warn=FALSE))),logs)
     service_failure <- function(directory, previous=list()) {
@@ -185,11 +186,26 @@ spatial_fallback_provider <- function(processor, options = list()) {
     wgs <- if (inherits(grid, "sf")) sf::st_transform(grid, 4326) else grid
     for (i in seq_len(nrow(grid))) {
       pid <- as.character(grid[[id_col]][i]); target <- file.path(output, paste0(pid, extension))
-      if (valid(target)) { record_provider_outcome(output, pid, "success"); next }
-      if (nzchar(failure) && !isTRUE(outcomes[[pid]]$status %in% c("no_data", "outside_coverage"))) { record_provider_outcome(output, pid, "retryable",failure); next }
-      if (identical(outcomes[[pid]]$status, "retryable")) next
+      if (inherits(wgs, "sf")) requested <- sf::st_coordinates(wgs[i,])[1,] else
+        requested <- c(wgs[[if(is.null(values$lon_col)) values$long_col else values$lon_col]][i], wgs[[values$lat_col]][i])
+      provenance <- function(status,sampled=NULL,distance=NULL,fallback=NULL,reason="") {
+        write_sampling_record(output,pid,extension,provider=if(is.null(settings$provider_name)) "point_provider" else settings$provider_name,
+          requested=requested,sampled=sampled,distance=distance,fallback=fallback,status=status,reason=reason,
+          cell_id=if("cell_id" %in% names(wgs)) as.character(wgs$cell_id[i]) else pid,
+          sampling_method=if("samp_meth" %in% names(wgs)) as.character(wgs$samp_meth[i]) else NULL)
+      }
+      if (valid(target)) {
+        if(is.null(read_sampling_record(output,pid,extension))) {
+          if(cached_before[[pid]]) provenance("cached_unknown") else provenance("success",requested,0,FALSE)
+        }
+        record_provider_outcome(output, pid, "success"); next
+      }
+      provenance("missing",reason="No complete valid input")
+      if (nzchar(failure) && !isTRUE(outcomes[[pid]]$status %in% c("no_data", "outside_coverage"))) { record_provider_outcome(output, pid, "retryable",failure); provenance("retryable",reason=failure); next }
+      if (identical(outcomes[[pid]]$status, "retryable")) { provenance("retryable",reason=outcomes[[pid]]$reason); next }
       if (inherits(wgs, "sf")) xy <- sf::st_coordinates(wgs[i,])[1,] else
         xy <- c(wgs[[if(is.null(values$lon_col)) values$long_col else values$lon_col]][i], wgs[[values$lat_col]][i])
+      if(!isTRUE(settings$enabled)) next
       centre <- if (all(c("orig_lon", "orig_lat") %in% names(wgs))) c(wgs$orig_lon[i], wgs$orig_lat[i]) else xy
       fraction <- if(is.null(settings$resolution_fraction)) 0 else as.numeric(settings$resolution_fraction)
       resolution <- if(is.null(settings$resolution_m)) 0 else as.numeric(settings$resolution_m)
@@ -201,6 +217,7 @@ spatial_fallback_provider <- function(processor, options = list()) {
         cell_center=centre,max_candidates=if(is.null(settings$max_candidates)) 10000L else settings$max_candidates)
       candidates <- if(mode=="nearest_valid_land") do.call(nearest_land_candidates,c(common,list(land_mask=settings$land_mask,land_values=settings$land_values))) else
         do.call(nearest_input_candidates,c(common,list(search_step_m=if(is.null(settings$search_step_m)) 50 else settings$search_step_m,adaptive=fraction>0)))
+      candidates <- constrain_sampling_candidates(candidates,pid,settings)
       for (j in seq_len(nrow(candidates))) {
         lon <- candidates$longitude[j]; lat <- candidates$latitude[j]
         trial <- grid[i,,drop=FALSE]
@@ -247,6 +264,7 @@ spatial_fallback_provider <- function(processor, options = list()) {
           if (!file.rename(tmp, destination)) stop("Could not publish fallback mapping")
         }
         if (!file.rename(sampled, target)) stop("Could not publish fallback input")
+        provenance("success",c(lon,lat),candidates$distance_m[j],TRUE,"missing_or_invalid_input")
         text <- sprintf("[sampling fallback] point %s: (%.7f,%.7f) -> (%.7f,%.7f); %.2f m; complete valid input",
                         pid, xy[2], xy[1], lat, lon, candidates$distance_m[j])
         message(text)
@@ -256,6 +274,11 @@ spatial_fallback_provider <- function(processor, options = list()) {
         }
         record_provider_outcome(output, pid, "success")
         unlink(stage, recursive = TRUE); break
+      }
+      if(!valid(target)) {
+        outcome<-provider_outcomes(output)[[pid]]
+        provenance(if(identical(outcome$status,"retryable")) "retryable" else "unresolved",
+          reason=if(is.null(outcome$reason)||!nzchar(outcome$reason)) "No tested eligible candidate produced a complete valid input" else outcome$reason)
       }
     }
     invisible(result)

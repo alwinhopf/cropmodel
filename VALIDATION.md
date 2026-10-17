@@ -125,3 +125,48 @@ installed `cropmodeldata` R package; all changed R/Python checks ran and passed.
 
 Changes are limited to tests and documentation on `fix/gridded-ci-72bcf23`.
 No commit or push was made. Hosted Python 3.11 / R 4.3 confirmation remains pending.
+
+## Audit packaging follow-up — 16 October 2026
+
+The external audit's proposed fixes were checked against the current checkout.
+The data R package now declares R >= 4.1.0; runtime excludes DSSAT's `write_wth`
+import while preserving the selected cropmodeldata writer. The roxygen source
+matches that namespace change. SoilGrids north-up VRT bounds use direct affine
+coefficients, retaining Affine 2/3 compatibility without deprecated multiplication.
+R cache acquisition shares this Python implementation; native R extraction is
+unchanged. Calibration exports remain intact because attachment masking is not
+the same as conflicting namespace imports and some interfaces differ.
+
+The three local calibration fixtures (`sample.CUL`, `sample.ECO`, `PlantGro.OUT`)
+were restored to exact HEAD bytes only after verifying that CRLF line endings
+were their sole difference. Expected hashes and fixed-width columns were not
+changed. The test/library-path guidance now explains the supported runners,
+marker differences and preservation of existing R library paths. Generated
+`.r-library/` installations are ignored.
+
+Local checks use Python 3.12 and R 4.5.2 on Windows:
+
+- Offline Python suites: data 288 passed/1 skipped; runtime 90/2;
+  calibration 272/13; workflows 79/5; gridded 43/2. Total: 772 passed,
+  23 skipped, zero failures. The formerly failing Windows fixture-hash
+  regression passed. Five workflow skips require unavailable Git Bash.
+- SoilGrids cache suite: 9 passed with installed Affine 3.0.1 and separately
+  with Affine 2.4.0 installed into an isolated test directory. A non-unit,
+  translated-grid bounds regression treats pending deprecations as errors.
+- Data R source build passed without the undeclared native-pipe dependency
+  warning. Data/runtime source installs passed; runtime namespace loading with
+  warnings treated as errors passed and its imported writer was checked against
+  `cropmodeldata::write_wth`.
+- All three installed native R suites passed: JUnit records 730 data cases
+  (1 skipped), 189 runtime cases, and 638 calibration cases (4 skipped), with
+  zero failures/errors. These are testthat reporter cases, not provider coverage.
+- Three isolated Python wheels built and passed namespace/public API checks
+  without legacy sibling imports or skipped optional module imports.
+
+The Python offline gates are invoked with the same package directories, pytest
+selections and JUnit outputs as `scripts/pre-push.sh`, through PowerShell because
+Git Bash is unavailable. Logs/XML remain ignored alongside their package suites;
+additional build/compatibility logs are under `validation/audit-fixes/`.
+Rasterio-origin deprecations and local R locale/package-build warnings remain.
+These checks do not establish full provider parity, live-model scientific
+validity, or hosted Python 3.11/R 4.3 success. No commit or push was made.

@@ -1,0 +1,21 @@
+test_that("persistent records preserve unknown provenance and detect changed inputs", {
+  out<-tempfile();dir.create(out);on.exit(unlink(out,recursive=TRUE),add=TRUE)
+  path<-file.path(out,"00000001.SOL");writeLines("fixture",path)
+  write_sampling_record(out,"00000001",".SOL","test",c(-85,32),status="cached_unknown")
+  rec<-read_sampling_record(out,"00000001",".SOL")
+  expect_identical(rec$status,"cached_unknown");expect_null(rec$fallback_applied)
+  writeLines("changed",path);expect_null(read_sampling_record(out,"00000001",".SOL"))
+  unlink(path)
+  write_sampling_record(out,"00000001",".SOL","test",c(-85,32),status="retryable",reason="HTTP 500")
+  expect_identical(sampling_provenance(out,"00000001","soil")$soil_status,"retryable")
+})
+
+test_that("recovery candidates respect actual clipped support", {
+  out<-tempfile(fileext=".gpkg");on.exit(unlink(out),add=TRUE)
+  poly<-sf::st_as_sfc(sf::st_bbox(c(xmin=-85.01,ymin=31.99,xmax=-85,ymax=32.01),crs=4326))
+  sf::st_write(sf::st_sf(point_id="00000001",geometry=poly),out,layer="sample_support",quiet=TRUE)
+  candidates<-data.frame(longitude=c(-85.005,-84.995),latitude=32,distance_m=50)
+  selected<-constrain_sampling_candidates(candidates,"00000001",list(cell_file=out))
+  expect_equal(selected$longitude,-85.005)
+  expect_error(constrain_sampling_candidates(candidates,"missing",list(cell_file=out)),"Missing/duplicate")
+})

@@ -166,3 +166,17 @@ test_that("relative radius reaches provider wrapper with exact-site fixed fallba
     unlink(out,recursive=TRUE)
   }
 })
+
+
+test_that("gNATSGO reports network failures beside inputs and never relocates them", {
+  calls<-0L
+  testthat::local_mocked_bindings(gnatsgo_mukey_at_point=function(...) {
+    calls<<-calls+1L;list(ok=FALSE,mukey=NA_character_,error="WCS returned non-raster HTML")
+  },.package="cropmodeldata")
+  root<-tempfile();dir.create(root);on.exit(unlink(root,recursive=TRUE),add=TRUE)
+  grid<-sf::st_as_sf(data.frame(ID="00000001",LAT=32,LONG=-85),coords=c("LONG","LAT"),remove=FALSE,crs=4326)
+  provider<-spatial_fallback_provider(cropmodeldata::process_soils_gnatsgo,list(enabled=TRUE,mode="nearest_valid",max_distance_m=100,search_step_m=50))
+  provider(grid_points=grid,output_dir_csv=file.path(root,"mapping.csv"),output_dir_individual=file.path(root,"inputs"),n_cores=1,id_col="ID",lat_col="LAT",long_col="LONG")
+  expect_equal(calls,1L)
+  expect_equal(provider_outcomes(file.path(root,"inputs"))[["00000001"]]$status,"retryable")
+})

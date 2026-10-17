@@ -42,6 +42,13 @@ For R/Python bridges, set `CROPMODEL_PYTHON` to the absolute `.venv` interpreter
 Native suites run with `Rscript --vanilla run_r_tests.R` from each package directory.
 The combined installed bridge is tested by workflows/scripts/validate_r_contracts.R.
 
+For an isolated R library, prepend it while preserving the existing library
+search paths: `.libPaths(c(normalizePath(".r-library"), .libPaths()))` after
+creating the directory. The installer does this when given a library argument.
+On Windows, multiple paths in `R_LIBS_USER` are separated by semicolons;
+replacing that variable with only a project path can omit the default user
+library containing installed dependencies. R's system library remains separate.
+
 ## Testing and CI
 
 Checks run on pushes to every branch, pull requests and manual dispatch.
@@ -100,6 +107,12 @@ test dependencies load before installing local packages. Calibration parity
 fixtures use a package-local Git attribute to retain their committed bytes on
 Windows so provenance hashes agree;
 APSIM subprocess tests resolve the actual Rscript interpreter, including `.exe`.
+
+An existing Windows checkout may still hold CRLF fixture bytes from before
+that attribute was applied. If the provenance-hash test fails, compare the
+working files with the committed bytes and restore only verified line-ending
+differences. Do not regenerate expected hashes or format fixed-width fixtures
+to make the test pass.
 
 The R CI jobs also run the platform-setting regressions after R setup. See the
 [October 7 CI audit](VALIDATION.md#ci-behavior-audit--7-october-2026) for checked

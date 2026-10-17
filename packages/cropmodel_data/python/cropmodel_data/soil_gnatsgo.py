@@ -361,6 +361,12 @@ def process_soils_gnatsgo(
             csv_header_written = True
 
     if failures:
+        # The CSV may live outside the inputs; recovery needs local outcomes.
+        from .spatial_fallback import record_provider_outcome
+        for failure in failures:
+            reason = failure['reason']
+            status = 'retryable' if reason.startswith('network:') else 'no_data'
+            record_provider_outcome(output_dir_individual,failure['ID'],status,reason)
         fail_df = pd.DataFrame(failures)[["ID", "latitude", "longitude", "reason"]]
         base = os.path.splitext(os.path.basename(output_dir_csv))[0]
         failure_log = os.path.join(os.path.dirname(output_dir_csv), f"{base}_download_failures.csv")

@@ -194,7 +194,7 @@ def spatial_fallback_provider(processor, options=None):
 
     @wraps(processor)
     def wrapped(*args, **kwargs):
-        if not settings.get("enabled", False):
+        if not settings.get("enabled", False) and not settings.get("record_provenance", False):
             return processor(*args, **kwargs)
         bound = signature.bind(*args, **kwargs)
         bound.apply_defaults()
@@ -206,7 +206,7 @@ def spatial_fallback_provider(processor, options=None):
         mode = settings.get("mode", "nearest_valid_land")
         if mode not in ("nearest_valid", "nearest_valid_land"):
             raise ValueError("Fallback mode must be nearest_valid or nearest_valid_land")
-        if mode == "nearest_valid_land" and (not settings.get("land_mask") or not settings.get("land_values")):
+        if settings.get("enabled",False) and mode == "nearest_valid_land" and (not settings.get("land_mask") or not settings.get("land_values")):
             raise ValueError("Enable land fallback only with an explicit land mask and land class values")
         grid = values[point_key]
         output = Path(values[output_key])
@@ -221,6 +221,8 @@ def spatial_fallback_provider(processor, options=None):
                 path, start_year=values.get("start_year"), end_year=values.get("end_year"),
                 required_columns=("SRAD", "TMAX", "TMIN", "RAIN"))
         result = None
+        from .sampling_records import read_sampling_record, write_sampling_record, constrain_candidates
+        cached_before = {str(pid):valid(output/(str(pid)+extension)) for pid in grid[id_col]}
         offsets = _log_offsets(output)
         for pid in grid[id_col].astype(str):
             record_provider_outcome(output,pid,"attempting")
@@ -237,19 +239,36 @@ def spatial_fallback_provider(processor, options=None):
         for position, (_, row) in enumerate(wgs.iterrows()):
             pid = str(row[id_col])
             target = output / (pid + extension)
+            if hasattr(row, "geometry"):
+                requested = (row.geometry.x, row.geometry.y)
+            else:
+                requested = (float(row[values.get("lon_col",values.get("long_col","LONG"))]),float(row[values.get("lat_col","LAT")]))
+            def provenance(status, sampled=None, distance=None, fallback=None, reason=''):
+                return write_sampling_record(output,pid,extension,provider=processor.__name__,requested=requested,
+                    sampled=sampled,distance=distance,fallback=fallback,status=status,reason=reason,
+                    cell_id=str(row.get('cell_id',pid)),sampling_method=row.get('samp_meth'))
             if valid(target):
+                if read_sampling_record(output,pid,extension) is None:
+                    provenance('cached_unknown' if cached_before[pid] else 'success',
+                               None if cached_before[pid] else requested,
+                               None if cached_before[pid] else 0.,None if cached_before[pid] else False)
                 record_provider_outcome(output, pid, "success")
                 continue
+            provenance('missing',reason=outcomes.get(pid,{}).get('reason','No complete valid input'))
             outcome = outcomes.get(pid, {})
             if service_failure and outcome.get("status") not in {"no_data", "outside_coverage"}:
                 record_provider_outcome(output, pid, "retryable", service_failure)
+                provenance("retryable",reason=service_failure)
                 continue
             if outcome.get("status") == "retryable":
+                provenance("retryable",reason=outcome.get("reason", "Provider unavailable"))
                 continue
             if hasattr(row, "geometry"):
                 longitude, latitude = row.geometry.x, row.geometry.y
             else:
                 longitude, latitude = float(row[values.get("lon_col", values.get("long_col", "LONG"))]), float(row[values.get("lat_col", "LAT")])
+            if not settings.get('enabled',False):
+                continue
             centre = (float(row.get("orig_lon", longitude)), float(row.get("orig_lat", latitude)))
             fraction = float(settings.get("resolution_fraction", 0))
             resolution = float(settings.get("resolution_m", 0))
@@ -265,6 +284,7 @@ def spatial_fallback_provider(processor, options=None):
             else:
                 candidates = nearest_input_candidates(longitude,latitude,
                     search_step_m=settings.get("search_step_m",50),adaptive=bool(fraction),**common)
+            candidates = constrain_candidates(candidates,row,pid,settings)
             for lon, lat, distance in candidates:
                 trial = grid.iloc[[position]].copy()
                 if hasattr(trial, "to_crs"):
@@ -325,6 +345,7 @@ def spatial_fallback_provider(processor, options=None):
                                 mapped.to_csv(temp, index=False)
                                 os.replace(temp, destination)
                     os.replace(sampled, target)
+                    provenance('success',(lon,lat),distance,True,'missing_or_invalid_input')
                     message = (f"[sampling fallback] {processor.__name__} point {pid}: "
                                f"({latitude:.7f},{longitude:.7f}) -> ({lat:.7f},{lon:.7f}); "
                                f"{distance:.2f} m; complete valid input")
@@ -336,6 +357,10 @@ def spatial_fallback_provider(processor, options=None):
                             log.write(message + "\n")
                     record_provider_outcome(output, pid, "success")
                     break
+            if not valid(target):
+                outcome=provider_outcomes(output).get(pid,{})
+                provenance('retryable' if outcome.get('status')=='retryable' else 'unresolved',
+                           reason=outcome.get('reason') or 'No tested eligible candidate produced a complete valid input')
         return result
     return wrapped
 

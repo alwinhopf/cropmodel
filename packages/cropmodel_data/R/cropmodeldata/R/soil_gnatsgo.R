@@ -333,6 +333,12 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
       longitude = vapply(all_fails, function(f) suppressWarnings(as.numeric(f$longitude)), numeric(1)),
       reason    = vapply(all_fails, function(f) as.character(f$reason), character(1)),
       stringsAsFactors = FALSE)
+    # The CSV may live outside the inputs; recovery needs local outcomes.
+    for (i in seq_len(nrow(fail_df))) {
+      reason <- fail_df$reason[i]
+      status <- if(startsWith(reason,"network:")) "retryable" else "no_data"
+      record_provider_outcome(output_dir_individual,fail_df$ID[i],status,reason)
+    }
     failure_log <- file.path(dirname(output_dir_csv),
         paste0(tools::file_path_sans_ext(basename(output_dir_csv)), "_download_failures.csv"))
     readr::write_csv(fail_df, failure_log)

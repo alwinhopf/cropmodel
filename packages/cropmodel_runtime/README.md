@@ -38,6 +38,10 @@ Live providers and real model binaries are tested in separate scheduled/manual l
 
 ## R/Python parity note
 
+The R namespace imports `write_wth` from `cropmodeldata`, excluding the same
+name from `DSSAT` to avoid an import replacement warning. This preserves the
+existing writer selection and does not change Python behavior.
+
 Native DSSAT/provider/calibration functions retain their R and Python implementations.
 Native APSIM calibration is implemented in both languages. RunSpec execution,
 task calibration and neutral data conversion use the Python JSON bridge from R;
@@ -80,3 +84,7 @@ records, verifies native completion and binary state, and parses declared ASCII
 reports. Version, crop entries, report units and initialization remain explicit
 caller inputs. R uses the same Python JSON bridge. Offline fixtures test valid
 zero yield, failed native completion, calendar dates and successful cache reuse.
+
+## Regional sampling
+
+Native R/Python `build_sampling_grid`, `select_cropland_samples`, and `sampling_grid_identity` support anchor, nearest crop, snapped crop centroid and weighted spatial strata. `audit_cells` and `cell_intersections` audit real polygon support rather than assuming nested grids. Sidecars preserve fixed cells, partitions, crop hectares, mask provenance and coverage. See the sibling Bioenergy study SAMPLING_EXPERIMENT.md for the experimental contract and limitations.
