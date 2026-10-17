@@ -1,7 +1,8 @@
 import json
+import os
 from pathlib import Path
-import shutil
 import subprocess
+import sys
 import numpy as np
 import pytest
 import geopandas as gpd
@@ -9,6 +10,55 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import Point, box
 from cropmodel_runtime.sampling import build_sampling_grid, select_cropland_samples, sampling_grid_identity
+from cropmodel_data import find_rscript
+
+
+def _sampling_rscript(tmp_path):
+    def unavailable(reason):
+        if os.environ.get('CROPMODEL_REQUIRE_R_PARITY') == '1':
+            pytest.fail(reason)
+        pytest.skip(reason)
+
+    rscript = find_rscript()
+    if not rscript:
+        unavailable('R sampling parity requires Rscript')
+    probe = tmp_path / 'sampling-requirements.R'
+    probe.write_text('''packages <- c("sf", "terra", "jsonlite")
+missing <- packages[!vapply(packages, requireNamespace, logical(1), quietly=TRUE)]
+if (length(missing)) {
+  cat("R sampling dependencies unavailable:", paste(missing, collapse=", "))
+  quit(status=42L)
+}
+''', encoding='utf-8')
+    result = subprocess.run([rscript, '--vanilla', str(probe)],
+                            capture_output=True, text=True, timeout=60)
+    if result.returncode == 42:
+        unavailable(result.stdout.strip())
+    assert result.returncode == 0, 'R sampling dependency probe failed: ' + result.stdout + result.stderr
+    return rscript
+
+
+@pytest.mark.parametrize('required', [False, True])
+@pytest.mark.parametrize('availability', ['no_r', 'missing_packages', 'ready', 'probe_error'])
+def test_sampling_r_dependency_policy(tmp_path, monkeypatch, required, availability):
+    monkeypatch.setenv('CROPMODEL_REQUIRE_R_PARITY', '1' if required else '0')
+    executable = str(tmp_path / 'Rscript.exe')
+    monkeypatch.setattr(sys.modules[__name__], 'find_rscript',
+                        lambda: None if availability == 'no_r' else executable)
+    code = {'missing_packages': 42, 'probe_error': 1}.get(availability, 0)
+    result = subprocess.CompletedProcess([], code,
+        stdout='R sampling dependencies unavailable: sf' if code == 42 else '',
+        stderr='unexpected startup failure' if code == 1 else '')
+    monkeypatch.setattr(subprocess, 'run', lambda *args, **kwargs: result)
+    if availability == 'ready':
+        assert _sampling_rscript(tmp_path) == executable
+    elif availability == 'probe_error':
+        with pytest.raises(AssertionError, match='dependency probe failed'):
+            _sampling_rscript(tmp_path)
+    else:
+        expected = pytest.fail.Exception if required else pytest.skip.Exception
+        with pytest.raises(expected, match='R sampling'):
+            _sampling_rscript(tmp_path)
 
 
 @pytest.fixture
@@ -68,8 +118,7 @@ def test_selection_is_input_order_independent():
 
 
 def test_native_r_grid_parity(landscape,tmp_path):
-    r=shutil.which('Rscript')
-    if not r:pytest.skip('R unavailable')
+    r=_sampling_rscript(tmp_path)
     raster,points,boundary=landscape
     points.to_file(tmp_path/'points.gpkg');boundary.to_file(tmp_path/'boundary.gpkg')
     source=Path(__file__).resolve().parents[1]/'R/cropmodelruntime/R/sampling.R'

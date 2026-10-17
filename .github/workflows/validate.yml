@@ -31,6 +31,7 @@ jobs:
           name: ${{ github.job }}-${{ runner.os }}
           path: |
             packages/*/test-results.xml
+            packages/*/sampling-parity-results.xml
             packages/*/r-test-results.xml
             packages/*/*.log
             workflows/test-results.xml
@@ -62,6 +63,7 @@ jobs:
           name: ${{ github.job }}-${{ runner.os }}
           path: |
             packages/*/test-results.xml
+            packages/*/sampling-parity-results.xml
             packages/*/r-test-results.xml
             packages/*/*.log
             workflows/test-results.xml
@@ -71,6 +73,8 @@ jobs:
             validation/**/*.json
           if-no-files-found: ignore
   language-parity:
+    env:
+      CROPMODEL_REQUIRE_R_PARITY: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -109,6 +113,8 @@ jobs:
       - name: Install native R packages
         shell: bash
         run: '"$(command -v Rscript)" --vanilla workflows/scripts/install_local.R .'
+      - name: Native sampling grid parity
+        run: python -m pytest packages/cropmodel_runtime/tests/test_sampling.py -q --junit-xml=packages/cropmodel_runtime/sampling-parity-results.xml
       - name: Native R suites and Python bridge
         shell: bash
         run: |
@@ -124,6 +130,7 @@ jobs:
           name: ${{ github.job }}-${{ runner.os }}
           path: |
             packages/*/test-results.xml
+            packages/*/sampling-parity-results.xml
             packages/*/r-test-results.xml
             packages/*/*.log
             workflows/test-results.xml

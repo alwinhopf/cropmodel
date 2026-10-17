@@ -58,6 +58,11 @@ macOS/Windows and native R/Python contracts. Clean wheels and inherited public A
 inventories are checked. All jobs upload logs and JUnit XML even on failure.
 Live providers and real APSIM have scheduled/manual integration lanes.
 
+Sampling grid parity checks load R's GIS dependencies before running. An
+incidental R installation without those packages does not break Python-only
+platform checks. Dedicated language-parity jobs require the dependencies and
+execute the sampling suite explicitly on Linux, Windows and macOS.
+
 Model executables, full study inputs and generated caches are external inputs;
 they are not bundled with source. Small fixed-width fixtures and default DSSAT
 templates are included. Real DSSAT can be verified with validate_dssat.py and

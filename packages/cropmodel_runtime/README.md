@@ -36,6 +36,12 @@ Run `scripts/pre-push.sh` for the exact offline Python CI gate and
 `Rscript --vanilla run_r_tests.R` after installing the native R package.
 Live providers and real model binaries are tested in separate scheduled/manual lanes.
 
+The sampling grid parity test needs R's `sf`, `terra` and `jsonlite` packages.
+Python-only test runs skip it when R or these optional packages cannot load.
+The dedicated R/Python CI jobs set `CROPMODEL_REQUIRE_R_PARITY=1` and run the
+sampling suite explicitly on all three platforms; missing dependencies fail
+those jobs. Unexpected R startup/probe errors remain failures in every mode.
+
 ## R/Python parity note
 
 The R namespace imports `write_wth` from `cropmodeldata`, excluding the same

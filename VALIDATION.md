@@ -170,3 +170,42 @@ additional build/compatibility logs are under `validation/audit-fixes/`.
 Rasterio-origin deprecations and local R locale/package-build warnings remain.
 These checks do not establish full provider parity, live-model scientific
 validity, or hosted Python 3.11/R 4.3 success. No commit or push was made.
+
+## Windows optional R sampling parity — 17 October 2026
+
+Reviewed [run 39002351407](https://github.com/alwinhopf/cropmodel/actions/runs/39002351407)
+at `d90e379`. Only `platform-compat (windows-latest)` failed. The runner's
+incidental R 4.6.1 installation lacked `sf`, but the sampling test checked only
+for an Rscript executable. All three dedicated language-parity jobs succeeded.
+
+The sampling test now uses shared executable discovery and probes `sf`, `terra`
+and `jsonlite` through a saved R script. Missing optional dependencies cause a
+clear skip in Python-only runs. Dedicated language-parity jobs set
+`CROPMODEL_REQUIRE_R_PARITY=1` and explicitly run the sampling suite on all three
+platforms, writing an additional JUnit report. Missing dependencies fail those
+jobs; unexpected probe failures remain failures in every mode. Regression cases
+cover missing R, missing packages, ready dependencies and unexpected errors in
+both optional and required modes.
+
+Local Windows checks with Python 3.12/R 4.5.2:
+
+- The original failure reproduced with isolated R user/site libraries.
+- With the fix, the sampling suite passed 13 tests and skipped the native grid
+  comparison in that same environment, naming the unavailable packages.
+- The complete runtime Python suite in that restricted R environment passed
+  97 tests with 3 skips, reproducing the Python-only Windows lane successfully.
+- Required mode with those libraries failed explicitly, as intended; this is a
+  negative control confirming that CI cannot silently lose required coverage.
+- With normal R libraries and required mode enabled, the full runtime Python
+  suite passed 98 tests with 2 unrelated skips; its installed native R suite
+  passed as well.
+- Existing CI platform regressions passed 4 tests with 5 Git Bash checks skipped
+  because Git Bash is unavailable locally. Bioenergy's dependency-pin checks
+  passed all 4 tests.
+- All three isolated Python wheels built and passed namespace/public API checks.
+
+No package implementation, API or version changed, so existing immutable pins
+in MILP, tutorial and Bioenergy remain appropriate. Their earlier local fixes
+are preserved. Probe logs and test XML are under
+`validation/windows-r-parity-20261017/` (ignored). Hosted confirmation awaits
+publication; no commit or push was made.
