@@ -108,53 +108,32 @@ soil_helper_log <- function(log_file = NULL, level = "INFO", context = "SSURGO",
 
 # ---- Pedotransfer functions (adapted from csmsoil repo) ----------------------
 soil_ptf_saxton_slll <- function(silt, clay, soc, bulk_density, coarse_fraction) {
-  sand <- 1 - silt / 100 - clay / 100
-  clay <- clay / 100
-  som <- soc * 1.72
-  theta_1500t <- -0.024 * sand + 0.487 * clay + 0.006 * som + 0.005 * sand * som -
-    0.013 * clay * som + 0.068 * sand * clay + 0.031
-  theta_1500 <- theta_1500t + 0.14 * theta_1500t - 0.02
-  a <- bulk_density / 2.65
-  Rv <- (a * coarse_fraction) / (1 - coarse_fraction * (1 - a))
-  theta_1500 * (1 - Rv)
+  mapply(function(si,cl,oc,cf) {
+    if (any(!is.finite(c(si,cl,oc,cf)))) return(NA_real_)
+    if (cf < 0 || cf >= 1) stop("Coarse-fragment volume fraction must be in [0,1)")
+    soil_saxton_rawls(100-si-cl,cl,oc*1.72,policy="strict",coefficient="alderman_legacy")$SLLL * (1-cf)
+  },silt,clay,soc,coarse_fraction)
 }
 
 soil_ptf_saxton_sdul <- function(silt, clay, soc, bulk_density, coarse_fraction) {
-  sand <- 1 - silt / 100 - clay / 100
-  clay <- clay / 100
-  som <- soc * 1.72
-  theta_33t <- -0.251 * sand + 0.195 * clay + 0.011 * som + 0.006 * sand * som -
-    0.013 * clay * som + 0.452 * sand * clay + 0.299
-  theta_33 <- theta_33t + 1.283 * (theta_33t^2) - 0.374 * theta_33t - 0.015
-  a <- bulk_density / 2.65
-  Rv <- (a * coarse_fraction) / (1 - coarse_fraction * (1 - a))
-  theta_33 * (1 - Rv)
+  mapply(function(si,cl,oc,cf) {
+    if (any(!is.finite(c(si,cl,oc,cf)))) return(NA_real_)
+    if (cf < 0 || cf >= 1) stop("Coarse-fragment volume fraction must be in [0,1)")
+    soil_saxton_rawls(100-si-cl,cl,oc*1.72,policy="strict",coefficient="alderman_legacy")$SDUL * (1-cf)
+  },silt,clay,soc,coarse_fraction)
 }
 
 soil_ptf_saxton_ssat <- function(silt, clay, soc, bulk_density, coarse_fraction) {
-  sand <- 1 - silt / 100 - clay / 100
-  clay <- clay / 100
-  som <- soc * 1.72
-  theta_33t <- -0.251 * sand + 0.195 * clay + 0.011 * som + 0.006 * sand * som -
-    0.013 * clay * som + 0.452 * sand * clay + 0.299
-  theta_33 <- theta_33t + 1.283 * (theta_33t^2) - 0.374 * theta_33t - 0.015
-  theta_S33t <- 0.278 * sand + 0.034 * clay + 0.022 * som - 0.018 * sand * som -
-    0.027 * clay * som - 0.584 * sand * clay + 0.078
-  theta_S33 <- theta_S33t + 0.636 * theta_S33t - 0.107
-  theta_S <- theta_33 + theta_S33 - 0.097 * sand + 0.043
-  a <- bulk_density / 2.65
-  Rv <- (a * coarse_fraction) / (1 - coarse_fraction * (1 - a))
-  theta_S * (1 - Rv)
+  mapply(function(si,cl,oc,cf) {
+    if (any(!is.finite(c(si,cl,oc,cf)))) return(NA_real_)
+    if (cf < 0 || cf >= 1) stop("Coarse-fragment volume fraction must be in [0,1)")
+    soil_saxton_rawls(100-si-cl,cl,oc*1.72,policy="strict",coefficient="alderman_legacy")$SSAT * (1-cf)
+  },silt,clay,soc,coarse_fraction)
 }
 
 soil_ptf_saxton_ssks <- function(theta_s, theta_33, theta_1500, coarse_fraction, bulk_density) {
-  theta_s <- pmax(theta_s, 0.02)
-  theta_33 <- pmax(theta_33, 0.01)
-  theta_1500 <- pmax(theta_1500, 0.005)
-  lambda <- (log(theta_33) - log(theta_1500)) / (log(1500) - log(33))
-  Ks <- 1930 * (pmax(theta_s - theta_33, 1e-4))^(3 - lambda)
-  Kb <- Ks * (1 - coarse_fraction) / (1 - coarse_fraction * (1 - 3 * (bulk_density / 2.65) / 2)) / 10
-  pmax(Kb, 0.001)
+  # bulk_density retained for API compatibility; fragments are by volume.
+  soil_saxton_conductivity(theta_s, theta_33, theta_1500, coarse_fraction)
 }
 
 soil_ptf_slu1 <- function(sat, pwp, depth) {
@@ -554,14 +533,19 @@ build_dssat_profile_from_component <- function(component_row, horizon_tbl, point
     if (is.numeric(hz[[nm]])) hz[[nm]][!is.finite(hz[[nm]])] <- NA_real_
   }
 
+  if (any(is.finite(hz$fragvol_r) & (hz$fragvol_r < 0 | hz$fragvol_r >= 100)))
+    stop("Coarse-fragment volume percent must be in [0,100)")
+  for (field in c("claytotal_r","silttotal_r","om_r"))
+    hz[[field]] <- vapply(hz[[field]],function(v) soil_predictor(v,0,field),numeric(1))
+  hz$hydraulic_bulk_density <- vapply(calc_sbdm(hz),function(v) soil_predictor(v,1.4,"bulk_density"),numeric(1))
   hz <- hz %>%
     dplyr::mutate(
       bedrock = stringr::str_detect(dplyr::coalesce(hzname, ""), "[rR]"),
-      fragvol_raw = ifelse(is.na(fragvol_r), NA_real_, pmin(fragvol_r, 99)),
+      fragvol_raw = fragvol_r,
       fragvol_r = coalesce_num(fragvol_raw, 0),
       coarse_fraction = fragvol_r / 100,
       partdensity = coalesce_num(partdensity, 2.65),
-      SBDM = calc_sbdm(.),
+      SBDM = hydraulic_bulk_density,
       SSAT_raw = calc_ssat_measured(.),
       SDUL_raw = calc_sdul_measured(.),
       SLLL_raw = wfifteenbar_r / 100,
@@ -580,28 +564,13 @@ build_dssat_profile_from_component <- function(component_row, horizon_tbl, point
         silttotal_r, claytotal_r, soc,
         coalesce_num(SBDM, dbthirdbar_r, dbovendry_r, 1.4),
         coarse_fraction
-      ),
-      # Floor wilting point at 0.02 (consistent with soil_ssurgo.R / soil_gnatsgo.R):
-      # measured wfifteenbar_r or the Saxton-Rawls fallback can yield SLLL ~0 on
-      # sandy soils, which SIGFPEs DSSAT. The SDUL = pmax(SDUL, SLLL + 0.04) line
-      # below keeps a usable plant-available-water gap above the floored LL: a
-      # gap of only ~0.005-0.014 still drives DSSAT's water balance to a
-      # divide-by-(DUL-LL) singularity (SIGFPE mid-season), so enforce >= 0.04.
-      SLLL = pmax(clip01(coalesce_num(SLLL_raw, ifelse(bedrock, NA_real_, SLLL_ptf))), 0.02, na.rm = TRUE),
-      SDUL = clip01(coalesce_num(SDUL_raw, ifelse(bedrock, NA_real_, SDUL_ptf))),
-      SSAT = clip01(coalesce_num(SSAT_raw, ifelse(bedrock, NA_real_, SSAT_ptf))),
-      SDUL = ifelse(is.na(SDUL), SLLL + 0.04, pmax(SDUL, SLLL + 0.04, na.rm = TRUE)),
-      SSAT = ifelse(is.na(SSAT), SDUL + 0.01, pmax(SSAT, SDUL + 0.01, na.rm = TRUE)),
+      )
+    ) %>%
+    soil_alderman_frame() %>%
+    dplyr::mutate(
       SLCF = ifelse(bedrock & is.na(fragvol_raw), 99, coalesce_num(fragvol_raw, 0)),
       SRGF = ifelse(bedrock, pmax(0.01, 1 - SLCF / 100), 1.0),
-      SSKS = ifelse(
-        (bedrock & is.na(ksat_r)) | (!is.na(ksat_r) & ksat_r < 0.001 / 60 / 60 * 10000),
-        0.001,
-        coalesce_num(
-          ksat_r * 60 * 60 / 10000,
-          soil_ptf_saxton_ssks(SSAT, SDUL, SLLL, coarse_fraction, coalesce_num(SBDM, 1.4))
-        )
-      ),
+      SSKS = soil_alderman_conductivity(ksat_r, bedrock, SSAT, conductivity_theta33, SLLL, coarse_fraction),
       SLOC = coalesce_num(soc, 0),
       SLCL = coalesce_num(claytotal_r, pmax(0, 100 - coalesce_num(sandtotal_r, 0) - coalesce_num(silttotal_r, 0))),
       SLSI = coalesce_num(silttotal_r, pmax(0, 100 - coalesce_num(sandtotal_r, 0) - coalesce_num(claytotal_r, 0))),
@@ -612,7 +581,6 @@ build_dssat_profile_from_component <- function(component_row, horizon_tbl, point
       SCEC = NA_real_,
       SADC = NA_real_
     ) %>%
-    tidyr::fill(SDUL, SLLL, SSAT, SLSI, SLCL, SBDM, SLOC, .direction = "down") %>%
     dplyr::mutate(
       SLB = as.integer(round(hzdepb_r)),
       SBDM = coalesce_num(SBDM, dbthirdbar_r, dbovendry_r, 1.4),
@@ -622,7 +590,7 @@ build_dssat_profile_from_component <- function(component_row, horizon_tbl, point
       hydgrp = as.character(component_row$hydgrp),
       SLRO = soil_ptf_curve_number(safe_first_non_na(slope_r, 0), ifelse(substr(hydgrp, 1, 1) %in% c("A","B","C","D"), match(substr(hydgrp, 1, 1), c("A","B","C","D")), NA_real_), SSKS, SLB)
     ) %>%
-    dplyr::select(SLB, SLMH, SLLL, SDUL, SSAT, SRGF, SSKS, SBDM, SLOC,
+    dplyr::select(SLB, SLMH, SLLL, SDUL, SSAT, hydraulic_provenance, SRGF, SSKS, SBDM, SLOC,
            SLCL, SLSI, SLCF, SLNI, SLHW, SLHB, SCEC, SADC) %>%
     dplyr::filter(!is.na(SLB), SLB > 0) %>%
     dplyr::distinct(SLB, .keep_all = TRUE) %>%
@@ -709,8 +677,10 @@ write_dssat_soil_file <- function(profile, output_dir) {
     stop("Invalid or missing soil hydraulic limits; profile must be regenerated from usable source data")
 
   filename <- file.path(output_dir, paste0(profile$profile_id, ".SOL"))
+  destination <- filename
+  filename <- tempfile(".soil-",tmpdir=output_dir)
   con <- file(filename, open = "wt")
-  on.exit(close(con), add = TRUE)
+  on.exit({try(close(con),silent=TRUE); if (file.exists(filename)) unlink(filename)}, add = TRUE)
 
   writeLines("*SOILS: USA SSURGO Soil Profiles", con)
   writeLines("! Generated from SSURGO database using full-profile logic", con)
@@ -755,37 +725,17 @@ write_dssat_soil_file <- function(profile, output_dir) {
     writeLines(line, con)
   }
   writeLines("", con)
+  close(con)
+  issue <- soil_file_issue(filename)
+  if (!is.null(issue)) stop(issue)
+  if (!file.rename(filename,destination)) stop("Cannot publish Alderman soil file")
+  soil_write_hydraulic_provenance(profile$layers,destination,"SSURGO Alderman")
 }
 
 calculate_soil_properties_fallback <- function(soil_properties, top_depth, bottom_depth) {
-  ungrouped <- soil_properties %>%
-    dplyr::mutate(
-      adj_top = pmax(suppressWarnings(as.numeric(hzdept_r)), top_depth),
-      adj_top = ifelse(is.na(adj_top), top_depth, adj_top),
-      adj_bottom = pmin(suppressWarnings(as.numeric(hzdepb_r)), bottom_depth),
-      adj_bottom = ifelse(is.na(adj_bottom), bottom_depth, adj_bottom),
-      thickness = adj_bottom - adj_top,
-      weighted_clay = suppressWarnings(as.numeric(claytotal_r)) * thickness * suppressWarnings(as.numeric(comppct_r)),
-      weighted_sand = suppressWarnings(as.numeric(sandtotal_r)) * thickness * suppressWarnings(as.numeric(comppct_r)),
-      weighted_om = suppressWarnings(as.numeric(om_r)) * thickness * suppressWarnings(as.numeric(comppct_r)),
-      weighted_bd = suppressWarnings(as.numeric(dbthirdbar_r)) * thickness * suppressWarnings(as.numeric(comppct_r)),
-      depth_range = paste(top_depth, "-", bottom_depth, "cm")
-    ) %>%
-    dplyr::filter(thickness > 0)
-
-  if (nrow(ungrouped) == 0) return(NULL)
-
-  grouped <- ungrouped %>%
-    dplyr::group_by(depth_range) %>%
-    dplyr::summarize(
-      clay_pct = sum(weighted_clay, na.rm = TRUE) / sum(thickness * suppressWarnings(as.numeric(comppct_r)), na.rm = TRUE),
-      sand_pct = sum(weighted_sand, na.rm = TRUE) / sum(thickness * suppressWarnings(as.numeric(comppct_r)), na.rm = TRUE),
-      silt_pct = 100 - clay_pct - sand_pct,
-      om_pct = sum(weighted_om, na.rm = TRUE) / sum(thickness * suppressWarnings(as.numeric(comppct_r)), na.rm = TRUE),
-      bulk_density = sum(weighted_bd, na.rm = TRUE) / sum(thickness * suppressWarnings(as.numeric(comppct_r)), na.rm = TRUE),
-      .groups = "drop"
-    )
-  grouped
+  soil_properties$mukey <- "aggregate"
+  result <- calculate_soil_properties(soil_properties, top_depth, bottom_depth)
+  if (!nrow(result)) NULL else result
 }
 
 build_simple_fallback_profile <- function(point_sf, point_id, lat, lon, comp_tbl = NULL, log_file = NULL, STATSGO = FALSE) {
@@ -891,15 +841,11 @@ build_simple_fallback_profile <- function(point_sf, point_id, lat, lon, comp_tbl
                   point_id = point_id)
   dom_comp <- if (!is.null(comp_tbl) && nrow(comp_tbl) > 0) choose_dominant_component(comp_tbl) else data.frame(cokey = NA_character_, mukey = mukeys[1], compname = 'SSURGO', comppct_r = NA_real_, hydgrp = NA_character_, slope_r = NA_real_, drainage = NA_character_, albedodry_r = NA_real_, stringsAsFactors = FALSE)
 
+  results_df <- soil_alderman_fallback_hydraulics(results_df)
   layers <- results_df %>%
     dplyr::mutate(
       depth_num = as.numeric(sub('.*-', '', sub('cm', '', depth_range))),
       soc = om_pct / 1.724,
-      SLLL = pmax(clip01(soil_ptf_saxton_slll(silt_pct, clay_pct, soc, coalesce_num(bulk_density, 1.4), 0)), 0.02, na.rm = TRUE),
-      SDUL = clip01(soil_ptf_saxton_sdul(silt_pct, clay_pct, soc, coalesce_num(bulk_density, 1.4), 0)),
-      SSAT = clip01(soil_ptf_saxton_ssat(silt_pct, clay_pct, soc, coalesce_num(bulk_density, 1.4), 0)),
-      SDUL = pmax(SDUL, SLLL + 0.04, na.rm = TRUE),
-      SSAT = pmax(SSAT, SDUL + 0.01, na.rm = TRUE),
       SLB = as.integer(round(depth_num)),
       SLMH = '-99',
       SRGF = 1.0,
@@ -915,7 +861,7 @@ build_simple_fallback_profile <- function(point_sf, point_id, lat, lon, comp_tbl
       SCEC = NA_real_,
       SADC = NA_real_
     ) %>%
-    dplyr::select(SLB, SLMH, SLLL, SDUL, SSAT, SRGF, SSKS, SBDM, SLOC,
+    dplyr::select(SLB, SLMH, SLLL, SDUL, SSAT, hydraulic_provenance, SRGF, SSKS, SBDM, SLOC,
            SLCL, SLSI, SLCF, SLNI, SLHW, SLHB, SCEC, SADC) %>%
     dplyr::arrange(SLB)
 

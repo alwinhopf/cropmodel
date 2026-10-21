@@ -97,7 +97,13 @@ resolve_point_filex <- function(ID, template_file_name, template_file_path,
 #' Create a regular grid of points inside boundary_shape
 #'
 #' @export
-create_grid_points <- function(boundary_shape, spacing_meters, output_path) {
+create_grid_points <- function(boundary_shape, spacing_meters, output_path,
+                               grid_boundary_selection = "centre_inside", grid_crs = "EPSG:6933") {
+  if (identical(grid_boundary_selection,"cell_intersection")) {
+    return(create_master_grid_points(boundary_shape,spacing_meters,output_path,
+      grid_crs=grid_crs,grid_boundary_selection=grid_boundary_selection))
+  }
+  if (!identical(grid_boundary_selection,"centre_inside")) stop("grid_boundary_selection must be centre_inside or cell_intersection")
   if (!is.numeric(spacing_meters) || length(spacing_meters) != 1L ||
       is.na(spacing_meters) || spacing_meters <= 0) {
     stop("spacing_meters must be a positive distance in metres", call. = FALSE)
@@ -141,7 +147,12 @@ create_grid_points <- function(boundary_shape, spacing_meters, output_path) {
 create_master_grid_points <- function(boundary_shape, spacing_meters, output_path,
                                       grid_crs = "EPSG:6933",
                                       origin_x = 0, origin_y = 0,
-                                      chunk_rows = 256L) {
+                                      chunk_rows = 256L,
+                                      grid_boundary_selection = "centre_inside",
+                                      coverage_spacing_m = NULL) {
+  if (!grid_boundary_selection %in% c("centre_inside","cell_intersection")) stop("grid_boundary_selection must be centre_inside or cell_intersection")
+  coverage <- if(is.null(coverage_spacing_m)) spacing_meters else as.numeric(coverage_spacing_m)
+  if(length(coverage)!=1L || !is.finite(coverage) || coverage < spacing_meters) stop("coverage_spacing_m must be finite and at least the master spacing")
   if (!is.numeric(spacing_meters) || length(spacing_meters) != 1L ||
       is.na(spacing_meters) || spacing_meters <= 0) {
     stop("spacing_meters must be a positive distance in metres", call. = FALSE)
@@ -162,6 +173,11 @@ create_master_grid_points <- function(boundary_shape, spacing_meters, output_pat
     ), call. = FALSE)
   )
   bbox <- sf::st_bbox(boundary_projected)
+  if(grid_boundary_selection == "cell_intersection") {
+    unit <- sf::st_crs(boundary_projected)$units_gdal
+    if(isTRUE(sf::st_is_longlat(boundary_projected)) || !unit %in% c("metre","meter","metres","meters","m")) stop("cell_intersection requires a projected CRS in metres")
+    bbox <- bbox+c(-coverage/2,-coverage/2,coverage/2,coverage/2)
+  }
   col_min <- ceiling((bbox$xmin - origin_x) / spacing_meters)
   col_max <- floor((bbox$xmax - origin_x) / spacing_meters)
   row_min <- ceiling((bbox$ymin - origin_y) / spacing_meters)
@@ -183,7 +199,14 @@ create_master_grid_points <- function(boundary_shape, spacing_meters, output_pat
     lattice$Y <- origin_y + lattice$MROW * spacing_meters
     lattice$MSPACE_M <- as.integer(round(spacing_meters))
     candidates <- sf::st_as_sf(lattice, coords = c("X", "Y"), crs = grid_crs)
-    keep <- lengths(sf::st_intersects(candidates, boundary_union)) > 0L
+    if(grid_boundary_selection == "cell_intersection") {
+      half<-coverage/2;xy<-sf::st_coordinates(candidates)
+      keep<-lengths(sf::st_intersects(candidates,boundary_union))>0L
+      outside<-which(!keep)
+      squares<-sf::st_sfc(lapply(outside,function(i) sf::st_polygon(list(rbind(
+        xy[i,]+c(-half,-half),xy[i,]+c(half,-half),xy[i,]+c(half,half),xy[i,]+c(-half,half),xy[i,]+c(-half,-half))))),crs=sf::st_crs(candidates))
+      keep[outside]<-vapply(seq_along(squares),function(i) sum(as.numeric(sf::st_area(suppressWarnings(sf::st_intersection(squares[i],boundary_union)))))>0,logical(1))
+    } else keep <- lengths(sf::st_intersects(candidates, boundary_union)) > 0L
     if (any(keep)) {
       chunk_index <- chunk_index + 1L
       chunks[[chunk_index]] <- candidates[keep, ]
@@ -196,6 +219,11 @@ create_master_grid_points <- function(boundary_shape, spacing_meters, output_pat
   }
   inside <- inside[order(inside$MROW, inside$MCOL), ]
   inside[[POINT_ID_COLUMN]] <- sprintf("%08d", seq_len(nrow(inside)))
+  if(grid_boundary_selection == "cell_intersection") {
+    inside$BND_MODE<-grid_boundary_selection;inside$COVER_M<-coverage
+    code<-sf::st_crs(grid_crs)$epsg
+    inside$GRID_CRS<-if(!is.na(code)) paste0("EPSG:",code) else sf::st_crs(grid_crs)$wkt
+  }
   inside <- sf::st_transform(inside, 4326)
   xy <- sf::st_coordinates(inside)
   inside[[LAT_COLUMN]] <- round(xy[, 2], 6)
@@ -210,7 +238,9 @@ create_master_grid_points <- function(boundary_shape, spacing_meters, output_pat
 #' @export
 derive_nested_grid_points <- function(master_grid, target_spacing_meters,
                                       output_path, master_spacing_meters = NULL,
-                                      phase_row = 0L, phase_col = 0L) {
+                                      phase_row = 0L, phase_col = 0L,
+                                      grid_boundary_selection = "centre_inside", boundary_shape = NULL) {
+  if(!grid_boundary_selection %in% c("centre_inside","cell_intersection")) stop("grid_boundary_selection must be centre_inside or cell_intersection")
   required <- c(MASTER_ROW_COLUMN, MASTER_COL_COLUMN, POINT_ID_COLUMN)
   missing <- setdiff(required, names(master_grid))
   if (length(missing)) {
@@ -250,6 +280,20 @@ derive_nested_grid_points <- function(master_grid, target_spacing_meters,
   keep <- ((rows - as.integer(phase_row)) %% factor == 0L) &
           ((cols - as.integer(phase_col)) %% factor == 0L)
   derived <- master_grid[keep, ]
+  if(grid_boundary_selection == "cell_intersection") {
+    if(is.null(boundary_shape) || !nrow(boundary_shape) || is.na(sf::st_crs(boundary_shape))) stop("cell_intersection derivation requires boundary_shape")
+    if(!all(c("BND_MODE","COVER_M","GRID_CRS") %in% names(master_grid))) stop("Regenerate master grid with cell_intersection and sufficient coverage_spacing_m")
+    if(!all(master_grid$BND_MODE=="cell_intersection") || !all(master_grid$COVER_M>=target_spacing_meters) || length(unique(master_grid$GRID_CRS))!=1L) stop("Master grid boundary mode/coverage is incompatible; regenerate it")
+    metric<-sf::st_transform(derived,master_grid$GRID_CRS[1])
+    domain<-sf::st_union(sf::st_transform(boundary_shape,sf::st_crs(metric)))
+    xy<-round(sf::st_coordinates(metric),6);half<-target_spacing_meters/2
+    positive<-lengths(sf::st_intersects(metric,domain))>0L
+    outside<-which(!positive)
+    squares<-sf::st_sfc(lapply(outside,function(i) sf::st_polygon(list(rbind(
+      xy[i,]+c(-half,-half),xy[i,]+c(half,-half),xy[i,]+c(half,half),xy[i,]+c(-half,half),xy[i,]+c(-half,-half))))),crs=sf::st_crs(metric))
+    positive[outside]<-vapply(seq_along(squares),function(i) sum(as.numeric(sf::st_area(suppressWarnings(sf::st_intersection(squares[i],domain)))))>0,logical(1))
+    derived<-derived[positive,]
+  } else if("BND_MODE" %in% names(master_grid) && any(master_grid$BND_MODE=="cell_intersection")) stop("Intersection masters require cell_intersection derivation; regenerate a centre_inside master")
   if (!nrow(derived)) {
     stop(sprintf(
       "No nested points selected at %g m; check the master-grid phase/origin.",

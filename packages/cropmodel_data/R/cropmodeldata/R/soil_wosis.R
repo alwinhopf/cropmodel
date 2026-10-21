@@ -32,6 +32,6 @@ process_soils_wosis <- function(grid_points, wosis_profile_csv, output_csv_path,
   df <- do.call(rbind, rows)
   df <- soil_add_physics(df)
   utils::write.csv(data.frame(ID = ids, profile_id = heads$profile_id[nearest], distance_km = distance_km), paste0(output_csv_path, ".provenance.csv"), row.names = FALSE)
-  soil_write_mapping(ids, output_csv_path)
   soil_write_profiles(df, output_sol_dir, "WoSIS processed point profiles", "nearest processed profile")
+  soil_write_mapping(ids, output_csv_path)
 }

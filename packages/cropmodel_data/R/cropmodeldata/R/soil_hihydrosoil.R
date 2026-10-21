@@ -21,7 +21,8 @@ process_soils_hihydrosoil <- function(grid_points, hihydrosoil_raster_dir,
   for (j in seq_len(nrow(SOIL_RASTER_DEPTHS))) {
     d <- SOIL_RASTER_DEPTHS[j, ]
     slll <- soil_sample_raster(.hihydro_first(hihydrosoil_raster_dir, list("pf42", "pf4.2", "pF4.2"), d$token), pts_vect, integer_scale)
-    sdul <- soil_sample_raster(.hihydro_first(hihydrosoil_raster_dir, list("pf25", "pf2.5", "pF2.5", "pf2", "pF2"), d$token), pts_vect, integer_scale)
+    sdul_path <- .hihydro_first(hihydrosoil_raster_dir, list("pf25", "pf2.5", "pF2.5", "pf2", "pF2"), d$token)
+    sdul <- soil_sample_raster(sdul_path, pts_vect, integer_scale)
     ssat <- soil_sample_raster(.hihydro_first(hihydrosoil_raster_dir, list("thetas", "theta_s", "sat"), d$token), pts_vect, integer_scale)
     ksat <- soil_sample_raster(.hihydro_first(hihydrosoil_raster_dir, list("ksat", "conductivity"), d$token), pts_vect, integer_scale)
     om <- soil_sample_raster(.hihydro_first(hihydrosoil_raster_dir, list("organic", "om"), d$token), pts_vect, integer_scale)
@@ -39,19 +40,18 @@ process_soils_hihydrosoil <- function(grid_points, hihydrosoil_raster_dir,
         depth_bottom = d$bottom, depth_center = d$center,
         sand = sa, clay = cl, silt = si,
         bdod = ifelse(is.finite(ssat[i]), (1 - ssat[i]) * 2.65, NA_real_),
-        soc_pct = ifelse(is.finite(om[i]), om[i] / 1.724, 1.0),
+        soc_pct = soil_predictor(om[i] / 1.724, 1.0, "soc_pct"),
+        dul_source = sdul_path,
         cfvo = 0, SLLL = slll[i], SDUL = sdul[i], SSAT = ssat[i],
         # ksat already scaled to cm/day; DSSAT SSKS is cm/h (/24).
         SSKS = ifelse(is.finite(ksat[i]), ksat[i] / 24.0, NA_real_))
     }
   }
-  df <- do.call(rbind, rows)
-  df <- df[complete.cases(df[, c("sand", "clay", "bdod", "SLLL", "SDUL", "SSAT")]), ]
-  if (!nrow(df)) stop("No usable HiHydroSoil data extracted. Check raster names, scaling, and coordinates.")
-  df$SDUL <- pmax(df$SDUL, df$SLLL + 0.04)
-  df$SSAT <- pmax(df$SSAT, df$SDUL + 0.04)
+  df <- soil_complete_profiles(do.call(rbind, rows), SOIL_RASTER_DEPTHS$bottom,
+    c("sand", "clay", "bdod", "soc_pct", "SLLL", "SDUL", "SSAT"), "HiHydroSoil")
+  df <- soil_supplied_frame(df, "HiHydroSoil v2.0")
   df$bdod <- (1 - df$SSAT) * 2.65
   if (any(df$SLLL < 0 | df$SSAT > 1)) stop("Invalid HiHydroSoil water fractions after scaling")
-  soil_write_mapping(ids, output_csv_path)
   soil_write_profiles(df, output_sol_dir, "HiHydroSoil v2.0", "local hydraulic rasters")
+  soil_write_mapping(unique(df$ID), output_csv_path)
 }

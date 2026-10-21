@@ -120,7 +120,11 @@ format_dssat_soil_gnatsgo <- function(profile_data, output_dir) {
           file = filename, append = TRUE)
     })
   cat("\n", file = filename, append = TRUE)
+  issue <- soil_file_issue(filename)
+  if (!is.null(issue)) stop(issue)
   if (!file.rename(filename, destination)) stop("Cannot atomically publish soil file")
+  profile_data$depth_bottom <- as.numeric(sub(".*-", "", sub("cm", "", profile_data$depth_range)))
+  soil_write_hydraulic_provenance(profile_data, destination, "USDA")
 }
 
 
@@ -208,7 +212,8 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
     # 3. Horizon properties (SDA)
     q_soil <- sprintf("SELECT component.mukey, component.cokey, component.comppct_r,
                        chorizon.hzdept_r, chorizon.hzdepb_r, chorizon.claytotal_r,
-                       chorizon.sandtotal_r, chorizon.om_r, chorizon.dbthirdbar_r
+                       chorizon.sandtotal_r, chorizon.om_r, chorizon.dbthirdbar_r,
+                       chorizon.wfifteenbar_r, chorizon.wthirdbar_r, chorizon.wtenthbar_r
                        FROM component INNER JOIN chorizon ON component.cokey = chorizon.cokey
                        WHERE component.mukey IN %s", format_sql_func(mukey))
     pq <- robust_SDA_query(q_soil)
@@ -241,25 +246,9 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
     results_df <- do.call(rbind, results_list)
     results_df <- results_df %>% dplyr::mutate(
       ID = ID, longitude = LONv, latitude = LATv, bedrock_depth_cm = bedrock_depth,
-      sand_dec = sand_pct/100, clay_dec = clay_pct/100, om_dec = om_pct,
-      theta_1500t = -0.024*sand_dec + 0.487*clay_dec + 0.006*om_dec + 0.005*(sand_dec*om_dec) - 0.013*(clay_dec*om_dec) + 0.068*(sand_dec*clay_dec) + 0.031,
-      SLLL_raw = theta_1500t + (0.14*theta_1500t - 0.02),
-      # Floor the wilting point (see soil_ssurgo.R): Saxton & Rawls yields SLLL<=0
-      # on very sandy layers, which SIGFPEs DSSAT. Clamp to 0.02 cm3/cm3; SLLL_raw
-      # is kept so the caller can tally and log the adjustment.
-      SLLL = pmax(SLLL_raw, 0.02),
-      theta_33t = -0.251*sand_dec + 0.195*clay_dec + 0.011*om_dec + 0.006*(sand_dec*om_dec) - 0.027*(clay_dec*om_dec) + 0.452*(sand_dec*clay_dec) + 0.299,
-      SDUL_raw = theta_33t + (1.283*(theta_33t)^2 - 0.374*theta_33t - 0.015),
-      # Floor field capacity so plant-available water (DUL-LL) stays usable (see
-      # soil_ssurgo.R): near-pure-sand layers get SDUL barely above the floored
-      # SLLL, which SIGFPEs DSSAT's water balance. Guarantee DUL-LL >= 0.04;
-      # SDUL_raw is kept so the caller can tally and log the adjustment.
-      SDUL = pmax(SDUL_raw, SLLL + 0.04),
-      theta_s33t = 0.278*sand_dec + 0.034*clay_dec + 0.022*om_dec - 0.018*(sand_dec*om_dec) - 0.027*(clay_dec*om_dec) - 0.584*(sand_dec*clay_dec) + 0.078,
-      theta_s33 = theta_s33t + (0.636*theta_s33t - 0.107),
-      SSAT = SDUL + theta_s33 - 0.097*sand_dec + 0.043,
-      SSKS = .saxton_rawls_ssks(SSAT, SDUL, SLLL, coarse_fraction = 0, bulk_density = bulk_density)
+      hydraulic = NULL
     )
+    results_df <- soil_usda_hydraulics(results_df)
     format_dssat_soil_gnatsgo(results_df, output_dir_individual)
     results_df
   }

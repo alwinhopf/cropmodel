@@ -262,14 +262,6 @@ def process_soils_hwsd(
     df["om_pct"] = df["soc_pct"] * 1.724
 
     # 4. Physics + write .SOL per point (reusing the SoilGrids writer).
-    physics = df.apply(
-        lambda r: pd.Series(_calculate_soil_physics(
-            float(r["sand"]) if pd.notna(r["sand"]) else 40.0,
-            float(r["clay"]) if pd.notna(r["clay"]) else 20.0,
-            float(r["om_pct"]) if pd.notna(r["om_pct"]) else 1.0,
-        )), axis=1)
-    df = pd.concat([df, physics], axis=1)
-
     log_path = os.path.join(output_sol_dir, "soil_processing_errors.log")
     with open(log_path, "w") as lf:
         lf.write(f"Log started: {datetime.now()}\n")
@@ -279,6 +271,8 @@ def process_soils_hwsd(
     for uid in df["ID"].unique():
         subset = df[df["ID"] == uid].copy()
         try:
+            from .soil_hydraulics import resolve_frame
+            subset = resolve_frame(subset)
             _format_dssat_sol_file(subset, output_sol_dir, source_tag="HWSD2",
                                    source_name="FAO HWSD v2.0")
             success += 1
@@ -294,8 +288,11 @@ def process_soils_hwsd(
               + (" ..." if len(skipped) > 10 else ""))
 
     # 5. Mapping CSV (ID -> SOIL_ID == ID, matching other soil sources).
-    mapping = pd.DataFrame({id_col: ids, "SOIL_ID": ids})
-    mapping.to_csv(output_csv_path, index=False)
+    if not written_ids:
+        raise ValueError("No complete HWSD profiles were published; see soil_processing_errors.log")
+    from .weather_gridded_common import atomic_write_weather
+    mapping = pd.DataFrame({id_col: written_ids, "SOIL_ID": written_ids})
+    atomic_write_weather(output_csv_path, mapping.to_csv(index=False))
 
     print(f"HWSD2 processing complete. Success: {success}, Errors: {errors}, "
           f"Skipped(no-data): {len(skipped)}")

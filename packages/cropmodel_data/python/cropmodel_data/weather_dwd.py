@@ -213,9 +213,8 @@ def _write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
 
     *df* must contain DATE (YYYYDOY str), SRAD, TMAX, TMIN, RAIN, TDEW, RH2M, WIND.
     """
-    df = df.copy()
     from .weather_gridded_common import validate_daily_forcing
-    validate_daily_forcing(df)
+    df = validate_daily_forcing(df)
     tav = _calc_tav(df)
     amp = _calc_amp(df)
     elev_str = f"{elev:5.0f}" if (elev is not None and np.isfinite(elev)) else "  -99"

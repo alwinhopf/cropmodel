@@ -45,6 +45,10 @@ build_sampling_grid <- function(points, raster_file, grid_spacing_m, classes,
   strategy <- sampling_strategy(strategy)
   if(!is.finite(min_fraction) || min_fraction<0 || min_fraction>1 || grid_spacing_m<=0 || !length(classes)) stop("Invalid cell size, fraction or cropland classes")
   metric <- sf::st_transform(points,cell_crs)
+  if("BND_MODE" %in% names(points) && any(points$BND_MODE=="cell_intersection")) {
+    if(!all(points$BND_MODE=="cell_intersection") || !"GRID_CRS" %in% names(points) ||
+       !all(vapply(unique(points$GRID_CRS),function(value) isTRUE(sf::st_crs(value)==sf::st_crs(cell_crs)),logical(1)))) stop("Intersection grid cell CRS must match sampling_cell_crs")
+  }
   if(sf::st_is_longlat(metric) || !sf::st_crs(metric)$units_gdal %in% c("metre","meter","m")) stop("sampling_cell_crs must be a metric equal-area projection")
   if(!grepl("Equal Area|Equal_Area|Equal Earth|Mollweide|Sinusoidal",sf::st_crs(metric)$wkt,ignore.case=TRUE)) stop("sampling_cell_crs must be an equal-area projection")
   domain <- NULL
@@ -124,6 +128,10 @@ build_sampling_grid <- function(points, raster_file, grid_spacing_m, classes,
       total_cropland_ha=sum(cell_frame$cell_crop),excluded_cropland_ha=sum(cell_frame$cell_crop[cell_frame$retained==0]),
       unknown_area_ha=sum(cell_frame$cell_ha*(1-cell_frame$known_frac)))
     audit<-c(audit,audit_cells(cell_frame,if(clip_to_boundary) boundary else NULL))
+    if("BND_MODE" %in% names(points)) {
+      audit$grid_boundary_selection<-as.character(points$BND_MODE[1])
+      audit$coverage_spacing_m<-as.numeric(points$COVER_M[1])
+    }
     jsonlite::write_json(audit,sub("\\.[^.]+$",".sampling.json",output_path),auto_unbox=TRUE,pretty=TRUE,digits=NA)
   }
   list(points=out,cells=cell_frame)
@@ -138,6 +146,8 @@ sampling_grid_identity <- function(config, base) {
   scalar <- function(v) if(is.logical(v)) ifelse(v,"true","false") else if(is.numeric(v)) sprintf("%g",v) else as.character(v)
   fields <- lapply(names(defaults),function(k) paste(scalar(unlist(if(is.null(config[[k]])) defaults[[k]] else config[[k]])),collapse=","))
   names(fields)<-names(defaults);fields$version<-"crop-sampling-v1"
+  if(!is.null(config$grid_boundary_selection) && config$grid_boundary_selection!="centre_inside")
+    fields$grid_boundary_key<-grid_boundary_key(config,base)
   resolve<-function(p) if(grepl("^([A-Za-z]:|/)",p)) p else file.path(base,p)
   raster<-resolve(config$cropland_raster_file)
   shape_dir<-if(is.null(config$shapefile_dir)) file.path(base,"shapefile") else resolve(config$shapefile_dir)

@@ -137,6 +137,7 @@ process_soils_hwsd <- function(grid_points, hwsd_raster_file, hwsd_db_file,
     stop(sprintf("HWSD2 table '%s' missing required columns. Found: %s",
                  layer_tbl, paste(cn, collapse = ", ")))
 
+  written_ids <- character()
   # 3. Build per-point layers (dominant component) + physics + write .SOL.
   success <- 0; errors <- 0; skipped <- character(0)
   log_path <- file.path(output_sol_dir, "soil_processing_errors.log")
@@ -162,21 +163,21 @@ process_soils_hwsd <- function(grid_points, hwsd_raster_file, hwsd_db_file,
       sand <- as.numeric(lyr[[col$sand]]); clay <- as.numeric(lyr[[col$clay]])
       silt <- if (!is.na(col$silt)) as.numeric(lyr[[col$silt]]) else max(0, 100 - sand - clay)
       oc <- if (!is.na(col$oc)) as.numeric(lyr[[col$oc]]) else NA
-      phys <- calculate_soil_physics(sand, clay, ifelse(is.na(oc), 1.0, oc * 1.724))
       data.frame(ID = pid, latitude = lats[i], longitude = lons[i],
                  depth_bottom = bot, depth_center = (top + bot) / 2,
                  sand = sand, clay = clay, silt = silt,
                  bdod = if (!is.na(col$bulk)) as.numeric(lyr[[col$bulk]]) else NA,
                  soc_pct = oc,
-                 cfvo = if (!is.na(col$coarse)) as.numeric(lyr[[col$coarse]]) else 0,
-                 SLLL = phys$SLLL, SDUL = phys$SDUL, SSAT = phys$SSAT)
+                 cfvo = if (!is.na(col$coarse)) as.numeric(lyr[[col$coarse]]) else 0)
     })
     site_df <- do.call(rbind, site)
 
     tryCatch({
+      site_df <- soil_resolve_frame(site_df)
       format_dssat_sol_file(site_df, output_sol_dir,
                             source_name = "FAO HWSD v2.0", source_tag = "HWSD2")
       success <- success + 1
+      written_ids <- c(written_ids, as.character(pid))
     }, error = function(e) {
       errors <<- errors + 1
       cat(sprintf("ID: %s | Error: %s\n", pid, conditionMessage(e)),
@@ -190,8 +191,10 @@ process_soils_hwsd <- function(grid_points, hwsd_raster_file, hwsd_db_file,
                     if (length(skipped) > 10) " ..." else ""))
 
   # 4. Mapping CSV (ID -> SOIL_ID == ID).
-  utils::write.csv(data.frame(ID = ids, SOIL_ID = ids),
-                   output_csv_path, row.names = FALSE)
+  if (!length(written_ids)) stop("No complete HWSD profiles were published; see soil_processing_errors.log")
+  mapping <- data.frame(ID = written_ids, SOIL_ID = written_ids)
+  names(mapping)[1] <- id_col
+  weather_atomic_write(paste(capture.output(write.csv(mapping, row.names = FALSE)), collapse = "\n"), output_csv_path)
   message(sprintf("HWSD2 processing complete. Success: %d, Errors: %d, Skipped: %d",
                   success, errors, length(skipped)))
 }

@@ -4,6 +4,7 @@
 \alias{create_grid_points}
 \alias{create_master_grid_points}
 \alias{derive_nested_grid_points}
+\alias{grid_boundary_key}
 \alias{extend_weather_repeat_single_ignore_partial}
 \alias{LAT_COLUMN}
 \alias{load_existing_points}

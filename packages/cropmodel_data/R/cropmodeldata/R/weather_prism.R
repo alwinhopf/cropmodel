@@ -39,12 +39,12 @@ ACIS_PRISM_GRID <- "21"
 }
 
 .prism_acis_request <- function(lat, lon, sdate, edate) {
-  list(version = 2L, loc = sprintf("%.4f,%.4f", lon, lat), grid = ACIS_PRISM_GRID,
-       sdate = sdate, edate = edate, elements = "maxt,mint,pcpn", units = "degreeC,degreeC,mm")
+  list(version = 3L, loc = sprintf("%.4f,%.4f", lon, lat), grid = ACIS_PRISM_GRID,
+       sdate = sdate, edate = edate, elements = "maxt,mint,pcpn", units = "degreeC,degreeC,mm", precision = 2L)
 }
 
 .prism_acis_cache_file <- function(cache_dir, lat, lon, sdate, edate) {
-  file.path(cache_dir, sprintf("prism_acis_v2_21_%.4f_%.4f_%s_%s.json", lon, lat, sdate, edate))
+  file.path(cache_dir, sprintf("prism_acis_v3_21_%.4f_%.4f_%s_%s.json", lon, lat, sdate, edate))
 }
 
 .prism_complete_acis_matrix <- function(mat, sdate, edate) {
@@ -97,9 +97,9 @@ ACIS_PRISM_GRID <- "21"
     edate = edate,
     grid = ACIS_PRISM_GRID,
     elems = list(
-      list(name = "maxt", units = "degreeC"),
-      list(name = "mint", units = "degreeC"),
-      list(name = "pcpn", units = "mm")
+      list(name = "maxt", units = "degreeC", prec = 2L),
+      list(name = "mint", units = "degreeC", prec = 2L),
+      list(name = "pcpn", units = "mm", prec = 2L)
     )
   )
 

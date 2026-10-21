@@ -201,6 +201,17 @@ MASTER_GRID_PHASE_ROW = int(cfg_get("master_grid_phase_row", 0))
 MASTER_GRID_PHASE_COL = int(cfg_get("master_grid_phase_col", 0))
 MASTER_GRID_PATH_CONFIG = str(cfg_get("master_grid_path", "")).strip()
 REUSE_MASTER_GRID = bool(cfg_get("reuse_master_grid", True))
+GRID_BOUNDARY_SELECTION = str(cfg_get("grid_boundary_selection", "centre_inside"))
+if GRID_BOUNDARY_SELECTION not in ("centre_inside", "cell_intersection"):
+    raise ValueError("grid_boundary_selection must be centre_inside or cell_intersection")
+MASTER_GRID_COVERAGE_SPACING = cfg_get("master_grid_coverage_spacing_m", None)
+MASTER_GRID_COVERAGE_SPACING = float(GRID_SPACING_METERS if MASTER_GRID_COVERAGE_SPACING is None else MASTER_GRID_COVERAGE_SPACING)
+if GRID_BOUNDARY_SELECTION == "cell_intersection":
+    if USE_EXISTING_POINT_SHAPEFILE:
+        raise ValueError("cell_intersection cannot generate cells from an existing arbitrary point shapefile")
+    if not math.isfinite(MASTER_GRID_COVERAGE_SPACING) or MASTER_GRID_COVERAGE_SPACING < GRID_SPACING_METERS:
+        raise ValueError("master_grid_coverage_spacing_m must cover the target grid width")
+
 if USE_MASTER_GRID and USE_EXISTING_POINT_SHAPEFILE:
     raise ValueError(
         "use_master_grid and use_existing_point_shapefile are mutually exclusive; "
@@ -318,6 +329,18 @@ SLGA_RASTER_DIR        = cfg_get("slga_raster_dir", os.path.join(INPUT_ROOT_DIR,
 WISE30SEC_RASTER_DIR   = cfg_get("wise30sec_raster_dir", os.path.join(INPUT_ROOT_DIR, "WISE30sec"))
 WOSIS_PROFILE_CSV      = cfg_get("wosis_profile_csv", os.path.join(INPUT_ROOT_DIR, "WoSIS", "wosis_processed_profiles.csv"))
 
+# Boundary selection changes IDs/coordinates/support: isolate every derived cache.
+from cropmodel_runtime import grid_boundary_key
+import config_loader as _boundary_config_loader
+_BOUNDARY_CONFIG = dict(_boundary_config_loader._CONFIG,
+    shapefile_dir=SHAPEFILE_DIR, boundary_shapefile_name=BOUNDARY_SHAPEFILE_NAME)
+_BOUNDARY_GRID_KEY = grid_boundary_key(_BOUNDARY_CONFIG, CODE_ROOT_DIR)
+_MASTER_BOUNDARY_KEY = grid_boundary_key(dict(_BOUNDARY_CONFIG,
+    grid_spacing_meters=MASTER_GRID_SPACING_METERS, master_grid_phase_row=0, master_grid_phase_col=0,
+    master_grid_coverage_spacing_m=MASTER_GRID_COVERAGE_SPACING), CODE_ROOT_DIR)
+if _BOUNDARY_GRID_KEY:
+    GRID_BASE_NAME += "_" + _BOUNDARY_GRID_KEY
+
 # Constructed names
 _CACHE_IDENTITY = re.sub(r"[^A-Za-z0-9_-]", "_", str(cfg_get("cache_identity", "")).strip())
 _CACHE_SUFFIX = f"_{_CACHE_IDENTITY[:48]}" if _CACHE_IDENTITY else ""
@@ -392,7 +415,7 @@ MASTER_GRID_PATH = (
     if MASTER_GRID_PATH_CONFIG
     else os.path.join(
         GRIDPOINTS_OUTPUT_DIR,
-        f"{_master_project_tag}_master_{_master_resolution_tag}.gpkg",
+        f"{_master_project_tag}_master_{_master_resolution_tag}{'_'+_BOUNDARY_GRID_KEY if _BOUNDARY_GRID_KEY else ''}.gpkg",
     )
 )
 DSSAT_RUN_DIR         = os.path.join(RUNS_ROOT_DIR, DSSAT_RUN_NAME)
@@ -720,6 +743,10 @@ def apply_cropland_mask(points_gdf, raster_file: str, grid_spacing_m: float,
         if src.crs.is_geographic:
             return fallback("Cropland raster is longitude/latitude. Reproject it to a meter-based CRS before grid-cell fraction extraction.")
 
+        if globals().get('GRID_BOUNDARY_SELECTION','centre_inside') == 'cell_intersection':
+            from pyproj import CRS
+            if CRS.from_user_input(src.crs) != CRS.from_user_input(MASTER_GRID_CRS):
+                raise ValueError('cell_intersection cropland raster CRS must match master_grid_crs; reproject the raster explicitly')
         print(f"Applying cropland mask from {raster_file} (classes: {', '.join(map(str, classes))})")
         pts_r = points_gdf.to_crs(src.crs)
         boundary_geom = None
@@ -1094,6 +1121,10 @@ if __name__ == '__main__':
         raw_grid_path = ALL_LAND_POINT_SHAPEFILE_PATH if USE_CROPLAND_MASK else POINT_SHAPEFILE_PATH
         if USE_MASTER_GRID:
             if os.path.exists(MASTER_GRID_PATH) and REUSE_MASTER_GRID:
+                if _MASTER_BOUNDARY_KEY:
+                    stamp = Path(MASTER_GRID_PATH + '.boundary-key')
+                    if not stamp.exists() or stamp.read_text().strip() != _MASTER_BOUNDARY_KEY:
+                        raise ValueError('Master boundary identity changed or is missing; set reuse_master_grid=false to regenerate')
                 print(f"Reusing master grid: {MASTER_GRID_PATH}")
                 master_grid = gpd.read_file(MASTER_GRID_PATH)
             else:
@@ -1108,7 +1139,11 @@ if __name__ == '__main__':
                     grid_crs=MASTER_GRID_CRS,
                     origin_x=MASTER_GRID_ORIGIN_X,
                     origin_y=MASTER_GRID_ORIGIN_Y,
+                    grid_boundary_selection=GRID_BOUNDARY_SELECTION,
+                    coverage_spacing_m=MASTER_GRID_COVERAGE_SPACING,
                 )
+                if _MASTER_BOUNDARY_KEY:
+                    Path(MASTER_GRID_PATH + '.boundary-key').write_text(_MASTER_BOUNDARY_KEY+'\n')
             print(
                 f"Deriving exact nested {GRID_SPACING_METERS} m point subset "
                 f"from {len(master_grid)} master point(s)."
@@ -1120,10 +1155,12 @@ if __name__ == '__main__':
                 master_spacing_m=MASTER_GRID_SPACING_METERS,
                 phase_row=MASTER_GRID_PHASE_ROW,
                 phase_col=MASTER_GRID_PHASE_COL,
+                grid_boundary_selection=GRID_BOUNDARY_SELECTION, boundary_shape=boundary_sf,
             )
         else:
             print(f"Generating independent grid at {GRID_SPACING_METERS} m from: {BOUNDARY_SHAPEFILE_NAME}")
-            gridfile = create_grid_points(boundary_sf, GRID_SPACING_METERS, raw_grid_path)
+            gridfile = create_grid_points(boundary_sf, GRID_SPACING_METERS, raw_grid_path,
+                grid_boundary_selection=GRID_BOUNDARY_SELECTION, grid_crs=MASTER_GRID_CRS)
 
     if USE_CROPLAND_MASK and "crop_pct" not in gridfile.columns:
         gridfile = apply_cropland_mask(

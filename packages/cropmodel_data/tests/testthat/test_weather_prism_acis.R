@@ -155,3 +155,28 @@ test_that("ACIS none radiation permits only optional missing forcing", {
   expect_true(is_wth_valid(f, start_year = 2020, end_year = 2020, required_columns = c("TMAX", "TMIN", "RAIN")))
   expect_false(is_wth_valid(f, required_columns = "SRAD"))
 })
+
+
+test_that("explicit precision preserves a freezing day and invalidates old cache", {
+  tmp <- tempfile(); dir.create(tmp)
+  on.exit(unlink(tmp,recursive=TRUE),add=TRUE)
+  day <- "2020-10-28"
+  mat <- matrix(c(day,"-0.18","-0.41","4.40"),nrow=1)
+  old <- .prism_acis_request(32.0780,-99.0669,day,day)
+  old$version <- 2L; old$precision <- NULL
+  cache <- file.path(tmp,"old.json")
+  jsonlite::write_json(list(request=old,data=matrix(c(day,0,0,4.4),nrow=1)),cache,auto_unbox=TRUE)
+  calls <- 0L
+  local_mocked_bindings(POST=function(...){
+    calls <<- calls+1L
+    body <- jsonlite::fromJSON(list(...)$body)
+    expect_true(all(body$elems$prec==2))
+    .prism_test_response(mat)
+  },.package="httr")
+  got <- .prism_fetch_acis_point(32.0780,-99.0669,day,day,cache)
+  expect_equal(calls,1L); expect_equal(got,mat)
+  df <- .prism_parse_acis_matrix(got,32.0780)
+  expect_true(.prism_publish_acis_wth(df,"P1",32.0780,-99.0669,tmp,"PRISM",day,day,"bristow_campbell"))
+  line <- grep("^2020302",readLines(file.path(tmp,"P1.WTH")),value=TRUE)
+  expect_equal(as.numeric(strsplit(trimws(line)," +")[[1]][3:4]),c(-0.2,-0.4))
+})

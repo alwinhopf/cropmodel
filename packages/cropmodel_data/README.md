@@ -38,6 +38,12 @@ Live providers and real model binaries are tested in separate scheduled/manual l
 
 ## R/Python parity note
 
+Optional soil PTFs use shared author backends through the Python bridge: Rosetta3
+in Python and euptfv2 in a native R subprocess. `predict_soil_hydraulics` and
+`fill_soil_hydraulics` have matching R/Python APIs; the bridge preserves numeric
+precision. See [installation, public-data results and limitations](SOIL_PTF_VALIDATION.md).
+These estimators are opt-in and do not replace valid supplied water limits.
+
 SoilGrids cache acquisition uses the same Python implementation from both
 languages. Its north-up coordinate calculation supports Affine 2 and 3 without
 deprecated multiplication; the native R extraction path is unchanged.
@@ -155,13 +161,14 @@ property's weighted denominator. OpenLandMap organic carbon uses stored value / 
 for percent; bulk density uses / 100 for g/cm3. Alderman's field-capacity fallback
 is intentionally unchanged at the user's request. See [the repair record](PROVIDER_AUDIT_FIXES.md).
 
-Converted inputs now carry a per-provider conversion-schema marker. Legacy WTH/SOL
-files without this identity are preserved and rejected for automatic reuse.
-Regenerate into **new weather/soil directories and new mapping CSV paths**, while
+The current directory preparation helper preserves existing inputs and ignores
+conversion markers; reuse checks are provider-specific. There is no universal
+conversion-schema gate. When changing conversion behavior or source settings,
+regenerate into **new weather/soil directories and new mapping CSV paths**, while
 reusing the original raw provider cache. Keep old inputs and simulation results
 for comparison. A run resumed against old installed code is not repaired by these
 source changes; install the corrected package and regenerate inputs for a new run.
-Do not copy the new provenance marker onto old inputs. Existing runs and their
+Do not treat an old conversion marker as proof of validity. Existing runs and their
 installed libraries are not modified by this repair.
 
 Daily publication requires ordered complete requested calendars, finite core
@@ -386,3 +393,48 @@ Relative nearest-valid searches retain the configured fine spacing in the first 
 Native R/Python `read_sampling_record`, `write_sampling_record`, and `sampling_provenance` expose input-hash-verified per-layer request/recovery records. Python implementations live in `sampling_records`. Fallback options accept `record_provenance`, `cell_file`, `eligibility_mask`, and `eligibility_values`. Recovery respects sample-support polygons and crop eligibility; unknown cached locations remain unknown. See the sibling study SAMPLING_EXPERIMENT.md.
 
 The gNATSGO provider publishes per-point failure outcomes beside its input files even when its failure CSV is written elsewhere. WCS/SDA network or non-raster service responses remain retryable and cannot initiate or continue spatial relocation. Native R and Python share this behavior.
+
+### PRISM ACIS precision
+
+Native R/Python ACIS requests explicitly use two decimal places for temperatures and precipitation (raw cache version 3). Omitting precision can round distinct subzero temperatures to zero, causing DSSAT failure and changing Bristow–Campbell radiation estimates. Existing version-2 raw caches are not reused. Previously exported WTH files and completed model outputs are not automatically migrated: use a fresh output/cache identity and rerun affected PRISM scenarios. Keep original results for provenance.
+
+## Cross-provider edge cases (18 October 2026)
+
+Shared R/Python checks now preserve missing values through weather conversion,
+require complete HiHydroSoil/OpenLandMap/regional-raster profiles, distinguish
+soil filename tokens and validate staged SOL files before publication. CMFD
+requires complete three-hourly days; Xavier uses the shared daily NetCDF reader.
+Character numeric responses are normalized before comparisons. Python extraction
+uses named dimensions so equal point/day counts cannot exchange forcing values.
+Regional soil rasters require explicit units; ambiguous matching files raise.
+See [the provider audit](PROVIDER_EDGE_AUDIT.md) for coverage, tests and live limits.
+
+R/Python parity note: these acceptance/publication rules are mirrored. The named
+NetCDF-axis repair is Python-specific; native R uses terra's point-by-layer
+extraction and has a matching behavioral regression. Credentialed downloads and
+all regional raw-product formats have not been certified by offline tests.
+
+For missing hydraulic observations, see the [soil gap-filling investigation](SOIL_HYDRAULIC_GAP_FILLING.md).
+It documents the implemented shared R/Python resolver, source-specific units,
+Saxton–Rawls applicability, provenance and the remaining empirical research.
+
+Hydraulic configuration uses `soil.hydraulics.policy: legacy` to retain explicit
+compatibility floors, or `strict` to preserve raw estimates and reject invalid
+ordering. A 0.04 DUL−LL floor is a heuristic, not a universal DSSAT requirement.
+Missing predictors now fail by default (`soil.hydraulics.missing_predictors:
+error`); `legacy` explicitly permits historical adapter defaults with warnings.
+Supplied harmonized hydraulic limits survive gap filling. Ordinary USDA sources
+prefer completely covered retention fields; their water percentages are already
+whole-soil volumetric values. Alderman retains its named -0.013 clay × OM
+coefficient, distinct from published Saxton–Rawls -0.027.
+
+Conductivity fallback now uses rock-fragment volume consistently and retains
+the equation's 33-kPa target when DUL uses 10 kPa. Supplied Alderman conductivity
+is used without evaluating an unnecessary fallback; incompatible fallback inputs
+fail explicitly.
+
+New soil files have hash-bound `.SOL.hydraulics.json` provenance sidecars. Existing
+cached soil files are not migrated: use a fresh output/cache identity to evaluate
+the corrected fragment conversion or a new policy, retaining old runs for
+comparison. Offline equation/format tests do not certify regional predictive
+accuracy or substitute for held-out soil and model validation.

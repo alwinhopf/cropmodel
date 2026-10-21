@@ -11,12 +11,14 @@ weather_calc_amp <- function(df) {
 
 weather_tdew_from_rh <- function(tmean_c, rh_pct) {
   rh <- pmin(pmax(rh_pct, 1), 100)
+  rh[!is.finite(rh_pct) | rh_pct < 0 | rh_pct > 100] <- NA_real_
   a <- 17.625; b <- 243.04
   gamma <- log(rh / 100) + (a * tmean_c) / (b + tmean_c)
   (b * gamma) / (a - gamma)
 }
 
 weather_convert_units <- function(vals, units, kind, wind_height_m = NULL) {
+  vals[!is.finite(vals) | vals %in% c(-99, -999, -9999)] <- NA_real_
   u <- gsub("per", "/", gsub("[[:space:]_^*]", "", tolower(if (is.null(units)) "" else units)), fixed = TRUE)
   unsupported <- function() stop(sprintf("Unsupported or missing %s units: %s", kind, units))
   if (kind == "temp") {
@@ -64,7 +66,7 @@ weather_convert_units <- function(vals, units, kind, wind_height_m = NULL) {
 
 weather_write_wth <- function(df, pid, lat, lon, output_dir, source_label,
                               insi, refht = 2.0, wndht = 2.0, allow_missing_srad = FALSE) {
-  weather_validate_daily_forcing(df, allow_missing_srad = allow_missing_srad)
+  df <- weather_validate_daily_forcing(df, allow_missing_srad = allow_missing_srad)
   tav <- weather_calc_tav(df); amp <- weather_calc_amp(df)
   header <- sprintf(
     "$WEATHER DATA: %s (Point ID: %s)\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  %-4s %8.4f %8.4f   -99 %5.1f %5.1f %5.1f %5.1f\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
@@ -230,6 +232,11 @@ process_local_netcdf_weather <- function(shapefile, start_year, end_year, output
 
 weather_validate_daily_forcing <- function(df, start = NULL, end = NULL, allow_missing_srad = FALSE) {
   if (!nrow(df)) stop("Empty weather history")
+  for (column in intersect(c("TMAX", "TMIN", "RAIN", "SRAD", "TDEW", "RH2M", "WIND", "YEAR", "MM"), names(df))) {
+    df[[column]] <- suppressWarnings(as.numeric(as.character(df[[column]])))
+    df[[column]][df[[column]] %in% c(-999, -9999)] <- NA_real_
+  }
+  df$DATE <- as.character(df$DATE)
   codes <- as.character(df$DATE)
   times <- as.Date(codes, "%Y%j")
   if (anyNA(times) || !identical(format(times, "%Y%j"), codes)) stop("Invalid weather date code")
@@ -240,7 +247,9 @@ weather_validate_daily_forcing <- function(df, start = NULL, end = NULL, allow_m
   core <- c("TMAX", "TMIN", "RAIN", if (!allow_missing_srad) "SRAD")
   values <- as.matrix(df[, core, drop = FALSE])
   if (any(!is.finite(values)) || any(values == -99)) stop("Missing core weather forcing")
-  if (any(df$TMAX < df$TMIN) || any(df$RAIN < 0) || (!allow_missing_srad && any(df$SRAD < 0))) stop("Invalid core weather forcing")
+  if (any(df$TMAX < df$TMIN) || any(df$TMIN < -90) || any(df$TMAX > 70) ||
+      any(df$RAIN < 0) || (!allow_missing_srad && any(df$SRAD < 0))) stop("Invalid core weather forcing")
+  invisible(df)
 }
 
 weather_atomic_write <- function(content, path) {

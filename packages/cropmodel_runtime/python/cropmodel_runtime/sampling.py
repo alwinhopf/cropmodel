@@ -29,6 +29,10 @@ def sampling_grid_identity(config, base):
     fields = {k: ",".join(scalar(v) for v in value) if isinstance(value,(list,tuple)) else scalar(value)
               for k, default in SIGNATURE_DEFAULTS.items() for value in [config.get(k,default)]}
     fields["version"] = SAMPLING_VERSION
+    from .grid_boundary import grid_boundary_key
+    boundary_key = grid_boundary_key(config, base)
+    if boundary_key:
+        fields['grid_boundary_key'] = boundary_key
     base = Path(base)
     raster = Path(config.get('cropland_raster_file',''))
     raster = raster if raster.is_absolute() else base/raster
@@ -103,6 +107,10 @@ def build_sampling_grid(points, raster_file, grid_spacing_m, classes, *,
     if not 0 <= min_fraction <= 1 or grid_spacing_m <= 0 or not classes:
         raise ValueError("Invalid cell size, fraction or cropland classes")
     crs = CRS.from_user_input(cell_crs)
+    if 'BND_MODE' in points and points.BND_MODE.eq('cell_intersection').any():
+        if (not points.BND_MODE.eq('cell_intersection').all() or 'GRID_CRS' not in points
+                or any(CRS.from_user_input(value)!=crs for value in points.GRID_CRS.unique())):
+            raise ValueError('Intersection grid cell CRS must match sampling_cell_crs')
     if not crs.is_projected or any(abs(a.unit_conversion_factor-1) > 1e-9 for a in crs.axis_info):
         raise ValueError("sampling_cell_crs must be a metric equal-area projection")
     method = (crs.coordinate_operation.method_name if crs.coordinate_operation else '').lower()
@@ -204,5 +212,8 @@ def build_sampling_grid(points, raster_file, grid_spacing_m, classes, *,
                      unknown_area_ha=float((cell_frame.cell_ha*(1-cell_frame.known_frac)).sum()))
         from .cell_geometry import audit_cells
         audit.update(audit_cells(cell_frame,boundary if clip_to_boundary else None))
+        if 'BND_MODE' in points:
+            audit['grid_boundary_selection'] = str(points.BND_MODE.iloc[0])
+            audit['coverage_spacing_m'] = float(points.COVER_M.iloc[0])
         output_path.with_suffix(".sampling.json").write_text(json.dumps(audit, indent=2)+"\n")
     return out, cell_frame

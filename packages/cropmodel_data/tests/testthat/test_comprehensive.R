@@ -394,6 +394,14 @@ test_that("process_soils_soilgrids_online runs successfully with mocks", {
           {"name": "cfvo", "depths": [{"label": "0-5cm", "values": {"mean": 10}}]}
         ]}}')
       )
+      payload <- jsonlite::fromJSON(rawToChar(mock_response$content),simplifyVector=FALSE)
+      payload$properties$layers <- lapply(payload$properties$layers,function(layer) {
+        value <- layer$depths[[1]]$values
+        layer$depths <- lapply(c("0-5cm","5-15cm","15-30cm","30-60cm","60-100cm","100-200cm"),
+                              function(label) list(label=label,values=value))
+        layer
+      })
+      mock_response$content <- charToRaw(jsonlite::toJSON(payload,auto_unbox=TRUE))
       class(mock_response) <- "response"
       mock_response
     },

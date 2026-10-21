@@ -81,7 +81,8 @@ def _extract_daily(paths, token, ids, lats, lons):
     for path in paths:
         with xr.open_dataset(path) as ds:
             ds = ds.load()
-            dv = next((v for v in ds.data_vars), None)
+            from .weather_gridded_common import _pick_var
+            dv = _pick_var(ds, [token])
             if dv is None or "time" not in ds.coords:
                 continue
             latname = "latitude" if "latitude" in ds.coords else ("lat" if "lat" in ds.coords else None)
@@ -89,12 +90,13 @@ def _extract_daily(paths, token, ids, lats, lons):
             if latname is None or lonname is None:
                 continue
             times = pd.to_datetime(ds["time"].values)
+            if not (np.isfinite(lats).all() and np.isfinite(lons).all() and
+                    np.all((np.asarray(lats) >= ds[latname].min().item()) & (np.asarray(lats) <= ds[latname].max().item())) and
+                    np.all((np.asarray(lons) >= ds[lonname].min().item()) & (np.asarray(lons) <= ds[lonname].max().item()))):
+                raise ValueError("CMFD point outside grid domain")
             sel = ds[dv].sel({latname: pts_lat, lonname: pts_lon}, method="nearest")
-            vals = np.asarray(sel.values)
-            if vals.ndim == 1:
-                vals = vals.reshape(len(times), 1) if vals.shape[0] == len(times) else vals.reshape(1, -1).T
-            elif vals.shape[0] != len(times):
-                vals = vals.T
+            vals = np.asarray(sel.transpose("time", "points").values, dtype=float)
+            vals[~np.isfinite(vals) | np.isin(vals, [-99, -999, -9999])] = np.nan
             for j, pid in enumerate(ids):
                 s = pd.Series(vals[:, j], index=times)
                 parts[pid].append(s)
@@ -104,7 +106,8 @@ def _extract_daily(paths, token, ids, lats, lons):
             out[pid] = pd.DataFrame()
             continue
         s = pd.concat(parts[pid]).sort_index()
-        s = s[~s.index.duplicated()]
+        if s.index.has_duplicates:
+            raise ValueError("Duplicate CMFD timestamps; remove overlapping records")
         g = s.groupby(s.index.normalize())
         if token == "temp":                       # K -> daily max/min/mean (°C)
             daily = pd.DataFrame({"TMAX": g.max() - 273.15, "TMIN": g.min() - 273.15,
@@ -121,13 +124,17 @@ def _extract_daily(paths, token, ids, lats, lons):
             daily = pd.DataFrame({"PRES": g.mean()})
         else:
             daily = pd.DataFrame({token.upper(): g.mean()})
+        # Apply the ERA5 completeness rule to this three-hourly product too.
+        complete = g.apply(lambda x: len(x) == 8 and np.isfinite(x).all() and
+                           (np.diff(x.index.values) == np.timedelta64(3, "h")).all())
+        daily.loc[~complete, :] = np.nan
         out[pid] = daily
     return out
 
 
 def _write_wth(df, pid, lat, lon, output_dir):
     from .weather_gridded_common import validate_daily_forcing
-    validate_daily_forcing(df)
+    df = validate_daily_forcing(df)
     tav = _calc_tav(df)
     amp = _calc_amp(df)
     header = (

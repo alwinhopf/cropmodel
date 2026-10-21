@@ -92,6 +92,8 @@ def _sample_property(prop: str, xs, ys) -> Optional[np.ndarray]:
 # ---------------------------------------------------------------------------
 
 def _write_sol(profile: pd.DataFrame, output_dir: str) -> None:
+    from .soil_ssurgo import _validate_usda_profile
+    _validate_usda_profile(profile)
     soil_id = str(profile["ID"].iloc[0])
     lat = profile["latitude"].iloc[0]
     lon = profile["longitude"].iloc[0]
@@ -126,8 +128,14 @@ def _write_sol(profile: pd.DataFrame, output_dir: str) -> None:
             f"   -99   -99   -99   -99   -99   -99"
         )
     lines.append("")
-    with open(path, "w") as fh:
-        fh.write("\n".join(lines) + "\n")
+    from .soil_validation import _soil_lines_issue
+    from .weather_gridded_common import atomic_write_weather
+    from .soil_hydraulics import write_provenance
+    issue = _soil_lines_issue(lines)
+    if issue:
+        raise ValueError(issue)
+    atomic_write_weather(path, "\n".join(lines) + "\n")
+    write_provenance(profile, path, "isdasoil")
 
 
 # ---------------------------------------------------------------------------
@@ -204,10 +212,11 @@ def process_soils_isdasoil(
             sand = props["sand_content"][i, depth_idx]
             oc_gkg = props["carbon_organic"][i, depth_idx] if props["carbon_organic"] is not None else np.nan
             bd = props["bulk_density"][i, depth_idx] if props["bulk_density"] is not None else np.nan
-            clay = float(clay) if np.isfinite(clay) else 20.0
-            sand = float(sand) if np.isfinite(sand) else 40.0
-            om = float(oc_gkg) / 10.0 * 1.724 if np.isfinite(oc_gkg) else 1.0  # g/kg->OC%->OM%
-            bd = float(bd) if np.isfinite(bd) else 1.4
+            from .soil_hydraulics import predictor
+            clay = predictor(clay, 20.0, "clay_pct")
+            sand = predictor(sand, 40.0, "sand_pct")
+            om = predictor(oc_gkg / 10.0 * 1.724, 1.0, "om_pct")  # g/kg->OC%->OM%
+            bd = predictor(bd, 1.4, "bulk_density")
             silt = max(0.0, 100.0 - clay - sand)
             SLLL, SDUL, SSAT = _saxton_rawls(sand, clay, om)  # Saxton & Rawls takes OM%
             SSKS = _saxton_rawls_ssks(SSAT, SDUL, SLLL, cf=0.0, bd=bd)
@@ -220,6 +229,11 @@ def process_soils_isdasoil(
                 "SSKS": SSKS,
             })
         profile_df = pd.DataFrame(layer_rows)
+        from .soil_hydraulics import usda_layer
+        for i, layer in profile_df.iterrows():
+            resolved = usda_layer({}, layer.sand_pct, layer.clay_pct, layer.om_pct)
+            for key, value in resolved.items():
+                profile_df.loc[i, key] = value
         _write_sol(profile_df, output_dir_individual)
         results.append(profile_df)
 

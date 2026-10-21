@@ -44,6 +44,12 @@ those jobs. Unexpected R startup/probe errors remain failures in every mode.
 
 ## R/Python parity note
 
+Boundary cell selection is configurable in both native APIs and owned gridded
+drivers: `grid_boundary_selection: centre_inside` preserves the default;
+`cell_intersection` includes positive-area boundary-overlap cells. See
+[GRID_BOUNDARIES.md](GRID_BOUNDARIES.md) for clipping, nested-master padding,
+cache isolation, examples and migration requirements.
+
 The R namespace imports `write_wth` from `cropmodeldata`, excluding the same
 name from `DSSAT` to avoid an import replacement warning. This preserves the
 existing writer selection and does not change Python behavior.

@@ -30,19 +30,8 @@ LUCAS_ROOTING_MAX_CM <- 150
 )
 
 .lucas_saxton_rawls <- function(sand_pct, clay_pct, om_pct, bd = 1.4) {
-  S <- sand_pct / 100; C <- clay_pct / 100; OM <- om_pct # Organic matter is percent in Saxton-Rawls.
-  t1500 <- -0.024*S + 0.487*C + 0.006*OM + 0.005*(S*OM) - 0.013*(C*OM) + 0.068*(S*C) + 0.031
-  # Floor wilting point at 0.02 (see soil_ssurgo.R): Saxton-Rawls can yield
-  # SLLL <= 0 on very sandy soils, which SIGFPEs DSSAT's water balance.
-  SLLL  <- pmax(t1500 + (0.14*t1500 - 0.02), 0.02)
-  t33   <- -0.251*S + 0.195*C + 0.011*OM + 0.006*(S*OM) - 0.027*(C*OM) + 0.452*(S*C) + 0.299
-  # Keep DUL-LL >= 0.04 (see soil_ssurgo.R): a near-zero gap SIGFPEs DSSAT.
-  SDUL  <- pmax(t33 + (1.283*t33^2 - 0.374*t33 - 0.015), SLLL + 0.04)
-  ts33t <- 0.278*S + 0.034*C + 0.022*OM - 0.018*(S*OM) - 0.027*(C*OM) - 0.584*(S*C) + 0.078
-  ts33  <- ts33t + (0.636*ts33t - 0.107)
-  SSAT  <- SDUL + ts33 - 0.097*S + 0.043
-  SSKS  <- .saxton_rawls_ssks(SSAT, SDUL, SLLL, coarse_fraction = 0, bulk_density = bd)
-  c(SLLL = SLLL, SDUL = SDUL, SSAT = SSAT, SSKS = SSKS)
+  values <- unlist(soil_saxton_rawls(sand_pct, clay_pct, om_pct))
+  c(values, SSKS = .saxton_rawls_ssks(values[["SSAT"]], values[["SDUL"]], values[["SLLL"]], coarse_fraction = 0, bulk_density = bd))
 }
 
 .lucas_resolve <- function(df, key, col_map) {
@@ -78,9 +67,13 @@ LUCAS_ROOTING_MAX_CM <- 150
 }
 
 format_dssat_soil_lucas <- function(profile_data, output_dir) {
+  soil_validate_usda_profile(profile_data)
   soil_id <- as.character(profile_data$ID[1])
   filename <- file.path(output_dir, paste0(soil_id, ".SOL"))
   if (file.exists(filename)) return()
+  destination <- filename
+  filename <- tempfile(".soil-", tmpdir=output_dir)
+  on.exit(unlink(filename), add=TRUE)
 
   cat("*SOILS: Europe LUCAS Topsoil Profiles\n", file = filename)
   cat("! Generated from LUCAS topsoil (0-20 cm MEASURED; subsoil EXTRAPOLATED), Saxton & Rawls\n\n",
@@ -114,6 +107,10 @@ format_dssat_soil_lucas <- function(profile_data, output_dir) {
         file = filename, append = TRUE)
   }
   cat("\n", file = filename, append = TRUE)
+  issue <- soil_file_issue(filename)
+  if (!is.null(issue)) stop(issue)
+  if (!file.rename(filename,destination)) stop("Cannot publish soil file")
+  soil_write_hydraulic_provenance(profile_data,destination,"lucas")
 }
 
 process_soils_lucas <- function(grid_points, output_dir_csv, output_dir_individual, n_cores,
@@ -155,7 +152,7 @@ process_soils_lucas <- function(grid_points, output_dir_csv, output_dir_individu
     rec <- lucas[k, ]
     clay <- rec$clay; sand <- rec$sand
     silt <- if (is.finite(rec$silt)) rec$silt else max(0, 100 - clay - sand)
-    om <- if (is.finite(rec$oc)) rec$oc / 10 * 1.724 else 1
+    om <- soil_predictor(rec$oc / 10 * 1.724, 1, "om_pct")
     sr_init <- .lucas_saxton_rawls(sand, clay, om)
     bd <- max(0.9, min(1.8, (1 - sr_init[["SSAT"]]) * 2.65))
     sr <- .lucas_saxton_rawls(sand, clay, om, bd = bd)
@@ -167,6 +164,7 @@ process_soils_lucas <- function(grid_points, output_dir_csv, output_dir_individu
                  stringsAsFactors = FALSE)
     })
     profile_df <- do.call(rbind, rows)
+    profile_df <- soil_usda_hydraulics(profile_df)
     format_dssat_soil_lucas(profile_df, output_dir_individual)
     results[[length(results) + 1]] <- profile_df
   }

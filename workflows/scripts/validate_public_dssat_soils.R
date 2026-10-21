@@ -1,0 +1,10 @@
+# Shared implementation gives identical experiments, fixed inputs and metrics.
+args <- commandArgs(trailingOnly=TRUE)
+script <- sub("^--file=", "", grep("^--file=", commandArgs(), value=TRUE)[1])
+python <- Sys.getenv("CROPMODEL_PYTHON", "")
+if (!nzchar(python)) python <- Sys.which(if (.Platform$OS.type == "windows") "python" else "python3")
+if (!file.exists(python)) stop("Set CROPMODEL_PYTHON to an absolute Python interpreter")
+python <- normalizePath(python, mustWork=TRUE)
+target <- normalizePath(file.path(dirname(script), "validate_public_dssat_soils.py"), mustWork=TRUE)
+status <- system2(python, c(shQuote(target), vapply(args, shQuote, character(1))))
+if (status != 0L) stop("Public DSSAT validation failed; see command output")

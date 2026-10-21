@@ -59,3 +59,28 @@ test_that("legacy independent grid remains available", {
   expect_gt(nrow(legacy), 0)
   expect_false("MROW" %in% names(legacy))
 })
+
+test_that("intersection selection covers boundary slivers and excludes zero-area touches", {
+  make_boundary<-function(x0,y0,x1,y1) st_sf(geometry=st_sfc(st_polygon(list(rbind(
+    c(x0,y0),c(x1,y0),c(x1,y1),c(x0,y1),c(x0,y0)))),crs=5070))
+  for(b in list(make_boundary(10,10,160,160),make_boundary(49,1,51,249),make_boundary(-210,-210,-160,-160))) {
+    m<-create_master_grid_points(b,100,tempfile(fileext=".gpkg"),grid_crs="EPSG:5070",grid_boundary_selection="cell_intersection",coverage_spacing_m=400)
+    for(width in c(100,200,400)) {
+      p<-derive_nested_grid_points(m,width,tempfile(fileext=".gpkg"),grid_boundary_selection="cell_intersection",boundary_shape=b)
+      xy<-round(st_coordinates(st_transform(p,5070)),6);h<-width/2
+      squares<-st_sfc(lapply(seq_len(nrow(xy)),function(i) st_polygon(list(rbind(xy[i,]+c(-h,-h),xy[i,]+c(h,-h),xy[i,]+c(h,h),xy[i,]+c(-h,h),xy[i,]+c(-h,-h))))),crs=5070)
+      cells<-suppressWarnings(st_intersection(squares,st_union(b)))
+      expect_lt(sum(as.numeric(st_area(st_difference(st_union(b),st_union(cells))))),1e-7)
+      expect_lt(abs(sum(as.numeric(st_area(cells)))-sum(as.numeric(st_area(st_union(cells))))),1e-7)
+      expect_true(all(p$ID %in% m$ID))
+    }
+    expect_error(derive_nested_grid_points(m,800,tempfile(fileext=".gpkg"),grid_boundary_selection="cell_intersection",boundary_shape=b),"coverage")
+    expect_error(derive_nested_grid_points(m,200,tempfile(fileext=".gpkg")),"Intersection masters")
+  }
+  b<-make_boundary(50,50,150,150)
+  p<-create_grid_points(b,100,tempfile(fileext=".gpkg"),grid_boundary_selection="cell_intersection",grid_crs="EPSG:5070")
+  expect_equal(nrow(p),1L)
+  expect_error(create_master_grid_points(b,100,tempfile(fileext=".gpkg"),grid_boundary_selection="typo"),"grid_boundary_selection")
+  expect_error(create_master_grid_points(b,100,tempfile(fileext=".gpkg"),grid_boundary_selection="cell_intersection",grid_crs="EPSG:4326"),"projected")
+  expect_error(create_master_grid_points(b,100,tempfile(fileext=".gpkg"),grid_boundary_selection="cell_intersection",coverage_spacing_m=50),"coverage")
+})

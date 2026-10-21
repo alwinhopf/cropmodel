@@ -126,70 +126,17 @@ def _format_in(values) -> str:
 # Soil physics: Saxton & Rawls (2006)
 # ---------------------------------------------------------------------------
 
-def _saxton_rawls(sand_pct: float, clay_pct: float, om_pct: float
-                  ) -> Tuple[float, float, float]:
-    """
-    Compute SLLL (wilting point), SDUL (field capacity), SSAT (saturation)
-    as volumetric water fractions using Saxton & Rawls (2006) equations.
-    """
-    S = sand_pct / 100.0
-    C = clay_pct / 100.0
-    OM = om_pct  # Saxton-Rawls requires organic matter in percent.
-
-    # Theta at 1500 kPa (wilting point)
-    theta_1500t = (-0.024 * S + 0.487 * C + 0.006 * OM
-                   + 0.005 * S * OM - 0.013 * C * OM
-                   + 0.068 * S * C + 0.031)
-    SLLL = theta_1500t + (0.14 * theta_1500t - 0.02)
-    # Floor the wilting point: Saxton & Rawls can yield SLLL <= 0 for very sandy,
-    # low-clay layers, which is unphysical and makes DSSAT's water balance SIGFPE.
-    # Clamp to 0.02 cm3/cm3 (mirrors the R soil modules). Shared by the gNATSGO twin.
-    SLLL = max(SLLL, 0.02)
-
-    # Theta at 33 kPa (field capacity)
-    theta_33t = (-0.251 * S + 0.195 * C + 0.011 * OM
-                 + 0.006 * S * OM - 0.027 * C * OM
-                 + 0.452 * S * C + 0.299)
-    SDUL = theta_33t + (1.283 * theta_33t**2 - 0.374 * theta_33t - 0.015)
-    # Floor field capacity so plant-available water (DUL-LL) stays usable: on
-    # near-pure-sand layers SDUL lands barely above the floored SLLL (DUL-LL ~
-    # 0.005-0.014), which drives DSSAT's water balance to a divide-by-(DUL-LL)
-    # singularity and SIGFPEs mid-season. Enforce DUL-LL >= 0.04 (mirrors the R
-    # soil modules). Shared by the gNATSGO/iSDAsoil/LUCAS twins.
-    SDUL = max(SDUL, SLLL + 0.04)
-
-    # Saturation
-    theta_s33t = (0.278 * S + 0.034 * C + 0.022 * OM
-                  - 0.018 * S * OM - 0.027 * C * OM
-                  - 0.584 * S * C + 0.078)
-    theta_s33 = theta_s33t + (0.636 * theta_s33t - 0.107)
-    SSAT = SDUL + theta_s33 - 0.097 * S + 0.043
-
-    return float(SLLL), float(SDUL), float(SSAT)
+def _saxton_rawls(sand_pct, clay_pct, om_pct):
+    from .soil_hydraulics import saxton_rawls
+    result = saxton_rawls(sand_pct, clay_pct, om_pct)
+    return tuple(result[k] for k in ("SLLL", "SDUL", "SSAT"))
 
 
 def _saxton_rawls_ssks(theta_s: float, theta_33: float, theta_1500: float,
                        cf: float = 0.0, bd: float = 1.4) -> float:
-    """
-    Compute saturated hydraulic conductivity SSKS (cm/h) using
-    Saxton & Rawls (2006) equations, clamped to [0.001, 999.0].
-    """
-    theta_s = max(theta_s, 0.02)
-    theta_33 = max(theta_33, 0.01)
-    theta_1500 = max(theta_1500, 0.005)
-    if theta_33 <= 0 or theta_1500 <= 0 or theta_33 <= theta_1500:
-        lambda_val = 0.5
-    else:
-        lambda_val = (math.log(theta_33) - math.log(theta_1500)) / (math.log(1500.0) - math.log(33.0))
-
-    diff_sat_33 = max(theta_s - theta_33, 1e-4)
-    Ks = 1930.0 * (diff_sat_33 ** (3.0 - lambda_val))
-
-    denom = 1.0 - cf * (1.0 - 3.0 * (bd / 2.65) / 2.0)
-    if denom == 0:
-        denom = 1e-4
-    Kb = Ks * (1.0 - cf) / denom / 10.0
-    return float(min(999.0, max(Kb, 0.001)))
+    # bd retained for API compatibility; cf is a volume fraction.
+    from .soil_hydraulics import saxton_conductivity
+    return saxton_conductivity(theta_s, theta_33, theta_1500, cf)
 
 
 # ---------------------------------------------------------------------------
@@ -223,14 +170,24 @@ def _calc_layer_props(props_df: pd.DataFrame,
         good = np.isfinite(values) & np.isfinite(w) & (w > 0)
         return float((values[good] * w[good]).sum() / w[good].sum()) if good.any() else np.nan
 
+    def retention(column):
+        if column not in df:
+            return np.nan
+        values = pd.to_numeric(df[column], errors="coerce")
+        # Partial component/horizon coverage is not a whole-layer observation.
+        relevant = np.isfinite(w) & (w > 0)
+        good = np.isfinite(values) & (values > 0) & (values <= 100)
+        return weighted(column) if good[relevant].all() else np.nan
+
     bd_val = weighted("dbthirdbar_r")
-    if not np.isfinite(bd_val) or bd_val <= 0:
-        bd_val = 1.4
     return pd.Series({
         "clay_pct": weighted("claytotal_r"),
         "sand_pct": weighted("sandtotal_r"),
         "om_pct": weighted("om_r"),
         "bulk_density": bd_val,
+        "wfifteenbar_r": retention("wfifteenbar_r"),
+        "wthirdbar_r": retention("wthirdbar_r"),
+        "wtenthbar_r": retention("wtenthbar_r"),
     })
 
 
@@ -287,6 +244,8 @@ def _write_sol(profile: pd.DataFrame, output_dir: str) -> None:
 
     from .weather_gridded_common import atomic_write_weather
     atomic_write_weather(path, "\n".join(lines) + "\n")
+    from .soil_hydraulics import write_provenance
+    write_provenance(profile, path, "USDA")
 
 
 # ---------------------------------------------------------------------------
@@ -342,7 +301,8 @@ def _process_point(args: dict):
     q_prop = (
         "SELECT component.mukey, component.cokey, component.comppct_r, "
         "chorizon.hzdept_r, chorizon.hzdepb_r, chorizon.claytotal_r, "
-        "chorizon.sandtotal_r, chorizon.om_r, chorizon.dbthirdbar_r "
+        "chorizon.sandtotal_r, chorizon.om_r, chorizon.dbthirdbar_r, "
+        "chorizon.wfifteenbar_r, chorizon.wthirdbar_r, chorizon.wtenthbar_r "
         "FROM component INNER JOIN chorizon ON component.cokey = chorizon.cokey "
         f"WHERE component.mukey IN {_format_in(mukeys)}"
     )
@@ -367,27 +327,29 @@ def _process_point(args: dict):
                 "om_r", "dbthirdbar_r", "comppct_r"]:
         props_df[col] = pd.to_numeric(props_df[col], errors="coerce")
 
-    # 5. Aggregate per layer
+    from .soil_hydraulics import predictor, usda_layer, usda_conductivity
+    # Hydraulic aggregation
     layer_rows = []
     for (top, bot) in valid_layers:
         agg = _calc_layer_props(props_df, top, bot)
         if agg is None:
             continue
-        clay = float(agg["clay_pct"]) if not np.isnan(agg["clay_pct"]) else 20.0
-        sand = float(agg["sand_pct"]) if not np.isnan(agg["sand_pct"]) else 40.0
-        om   = float(agg["om_pct"])   if not np.isnan(agg["om_pct"])   else 1.0
-        bd   = float(agg["bulk_density"]) if (not np.isnan(agg["bulk_density"]) and float(agg["bulk_density"]) > 0) else 1.4
+        clay = predictor(agg["clay_pct"], 20, "clay_pct")
+        sand = predictor(agg["sand_pct"], 40, "sand_pct")
+        om = predictor(agg["om_pct"], 1, "om_pct")
+        bd = predictor(agg["bulk_density"], 1.4, "bulk_density")
         silt = max(0.0, 100.0 - clay - sand)
 
-        SLLL, SDUL, SSAT = _saxton_rawls(sand, clay, om)
-        SSKS = _saxton_rawls_ssks(SSAT, SDUL, SLLL, cf=0.0, bd=bd)
+        hydraulic = usda_layer(agg, sand, clay, om)
+        SLLL, SDUL, SSAT = (hydraulic[k] for k in ("SLLL", "SDUL", "SSAT"))
+        SSKS = usda_conductivity(agg, hydraulic, sand, clay, om)
         layer_rows.append({
             "ID": ID, "latitude": lat, "longitude": lon,
             "depth_top": top, "depth_bottom": bot,
             "clay_pct": clay, "sand_pct": sand, "silt_pct": silt,
             "om_pct": om, "bulk_density": bd,
             "SLLL": SLLL, "SDUL": SDUL, "SSAT": SSAT,
-            "SSKS": SSKS,
+            "SSKS": SSKS, "hydraulic_provenance": hydraulic["hydraulic_provenance"],
         })
 
     if not layer_rows:

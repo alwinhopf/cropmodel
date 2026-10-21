@@ -31,6 +31,13 @@ weather:
     gee_project: ""
 
 soil:
+  hydraulics:
+    # Optional: rosetta or euptfv2. Requires their separately installed backends.
+    ptf: saxton_rawls
+    # legacy retains historical PTF floors; strict never raises water capacity.
+    policy: legacy
+    # Missing predictors are errors. Opt-in legacy assumptions emit warnings.
+    missing_predictors: error
   soilgrids_online:
     use_rest_api: false
     rest_url: "https://rest.isric.org/soilgrids/v2.0/properties/query"

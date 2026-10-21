@@ -1,0 +1,91 @@
+testthat::test_that("supplied limits survive without texture and small capacities remain valid", {
+  row <- list(SLLL=.1, SDUL=.11, SSAT=.3)
+  result <- soil_resolve_layer(row)
+  testthat::expect_equal(result[names(row)], row)
+  testthat::expect_equal(soil_adjust_limits(row, "strict"), row)
+  testthat::expect_equal(soil_adjust_limits(row, "legacy")$SDUL, .14)
+  testthat::expect_error(soil_resolve_layer(list(SLLL=.4,SDUL=.2,SSAT=.5)), "require")
+})
+testthat::test_that("partial filling scales only fine-earth estimates", {
+  result <- soil_resolve_layer(list(sand=40,clay=20,soc_pct=2/1.724,cfvo=30,SLLL=.1), "strict")
+  expected <- soil_saxton_rawls(40,20,2, "strict")
+  testthat::expect_equal(result$SLLL,.1)
+  testthat::expect_equal(result$SDUL,expected$SDUL*.7)
+  testthat::expect_equal(result$SSAT,expected$SSAT*.7)
+  testthat::expect_error(soil_resolve_layer(list(sand=40,clay=20)), "requires finite")
+  testthat::expect_error(soil_resolve_layer(list(sand=40,clay=20,soc_pct=1,cfvo=NA)), "coarse-fragment")
+})
+testthat::test_that("water units and basis convert once", {
+  for (units in c("fraction","percent","cm3/dm3")) {
+    value <- c(fraction=.25,percent=25,`cm3/dm3`=250)[[units]]
+    testthat::expect_equal(soil_water_fraction(value,units,"whole_soil",30),.25)
+    testthat::expect_equal(soil_water_fraction(value,units,"fine_earth",30),.175)
+  }
+  testthat::expect_equal(soil_water_fraction(20,"gravimetric_percent",bulk_density=1.4),.28)
+  testthat::expect_error(soil_water_fraction(20,"gravimetric_percent"),"bulk density")
+})
+testthat::test_that("curve head units and named coefficients are explicit", {
+  testthat::expect_equal(soil_vg_theta(33,.05,.45,.1,1.5),soil_vg_theta(33,.05,.45,.1/(100/9.80665),1.5,"cm^-1"))
+  testthat::expect_true(is.na(soil_vg_theta(33,.05,.45,-1,1.5)))
+  testthat::expect_equal(soil_vg_theta(0,.05,.45,.1,1.5),.45)
+  testthat::expect_equal(soil_saxton_rawls(40,20,2,"strict")$SDUL,.2741115403008)
+  testthat::expect_equal(soil_saxton_rawls(40,20,2,"strict","alderman_legacy")$SDUL,.2818211104768)
+})
+testthat::test_that("Alderman keeps coarse ten-kPa observations without 33-kPa observations", {
+  row <- data.frame(sandtotal_r=90,silttotal_r=5,claytotal_r=5,wtenthbar_r=12,wthirdbar_r=NA_real_)
+  testthat::expect_equal(calc_sdul_measured(row),.12)
+  row$sandtotal_r <- 40; row$silttotal_r <- 40; row$claytotal_r <- 20
+  testthat::expect_true(is.na(calc_sdul_measured(row)))
+})
+testthat::test_that("Alderman fragment scaling and compatibility floors are explicit", {
+  testthat::expect_equal(soil_ptf_saxton_sdul(40,20,2/1.72,1.4,.3),.2818211104768*.7)
+  row <- list(SLLL=.1,SDUL=.11,SSAT=.3)
+  testthat::expect_equal(soil_alderman_limits(row,list(),policy="strict")$SDUL,.11)
+  result <- soil_alderman_limits(row,list(),policy="legacy")
+  testthat::expect_equal(result$SDUL,.14)
+  testthat::expect_equal(jsonlite::fromJSON(result$hydraulic_provenance)$raw_limits$SDUL,.11)
+  testthat::expect_error(soil_alderman_limits(list(),list()),"Missing hydraulic")
+})
+testthat::test_that("profile construction preserves retention and the density measurement convention", {
+  horizons <- read.csv(file.path("..","fixtures","hydraulic_horizon.csv"))
+  component <- data.frame(cokey="1",mukey="1",compname="Loam",comppct_r=100,
+                         albedodry_r=.13,drainage="Well drained",slope_r=2,hydgrp="B")
+  result <- build_dssat_profile_from_component(component,horizons,"TEST",40,-90)$layers
+  testthat::expect_equal(result$SLLL,.12)
+  testthat::expect_equal(result$SDUL,.25)
+  testthat::expect_equal(result$SBDM,1.1)
+  testthat::expect_equal(result$SSAT,.95*(1-1.4/2.65))
+  testthat::expect_equal(result$SSKS,3.6)
+})
+testthat::test_that("conductivity uses volume fragments and bypasses unused estimates", {
+  matrix <- soil_saxton_conductivity(.45,.28,.15)
+  testthat::expect_equal(soil_saxton_conductivity(.45*.7,.28*.7,.15*.7,.3),matrix*.7/1.15)
+  for (bad in c(-.1,1,NA_real_))
+    testthat::expect_error(soil_saxton_conductivity(.45,.28,.15,bad),"fragment")
+  testthat::expect_error(soil_saxton_conductivity(.45,.28,.15,.8),"fine-earth")
+  testthat::expect_equal(soil_alderman_conductivity(10,FALSE,NA,NA,NA,NA),3.6)
+})
+testthat::test_that("conductivity retains its 33-kPa target when DUL uses 10 kPa", {
+  row <- data.frame(sand_pct=90,clay_pct=5,om_pct=1,bulk_density=1.4,
+                    wtenthbar_r=12,wthirdbar_r=10,wfifteenbar_r=5)
+  result <- soil_usda_hydraulics(row)
+  testthat::expect_equal(result$SDUL,.12)
+  testthat::expect_equal(result$SSKS,soil_saxton_conductivity(result$SSAT,.1,.05))
+})
+testthat::test_that("Alderman weighted fallback keeps required texture fields", {
+  row <- data.frame(hzdept_r="0",hzdepb_r="20",comppct_r="100",
+                    claytotal_r="20",sandtotal_r="40",om_r="2",dbthirdbar_r="1.4")
+  result <- calculate_soil_properties_fallback(row,0,20)
+  testthat::expect_equal(result$silt_pct,40)
+  testthat::expect_equal(gsub(" ","",result$depth_range),"0-20cm")
+  row$claytotal_r <- NA_real_
+  testthat::expect_true(is.na(calculate_soil_properties_fallback(row,0,20)$silt_pct))
+})
+testthat::test_that("mapped retention needs a declared basis and distinct suction", {
+  row <- list(wv0010=310,wv0033=250,wv1500=100,SSAT=.45,retention_basis="whole_soil",dul_kpa=10)
+  testthat::expect_equal(soil_resolve_layer(row)$SDUL,.31)
+  row$dul_kpa <- 33
+  testthat::expect_equal(soil_resolve_layer(row)$SDUL,.25)
+  row$retention_basis <- NULL
+  testthat::expect_error(soil_resolve_layer(row),"explicit retention_basis")
+})

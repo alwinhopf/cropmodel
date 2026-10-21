@@ -2,6 +2,8 @@
 
 import glob
 import os
+import re
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -21,14 +23,21 @@ _DEPTHS = [
 
 def _find_raster(root: str, tokens, depth_token: Optional[str] = None) -> Optional[str]:
     tokens = [str(t).lower() for t in tokens]
-    depth_bits = [] if depth_token is None else [depth_token.lower(), depth_token.replace("_", "-").lower()]
+    def token_match(token, name):
+        pattern = r"(?<![a-z0-9])" + re.escape(token) + r"(?![a-z0-9])"
+        return re.search(pattern, name) is not None
+    depth_pattern = None if depth_token is None else (
+        r"(?<![a-z0-9])" + re.escape(depth_token.lower()).replace("_", "[_-]") + r"(?:cm)?(?![a-z0-9])")
+    matches = []
     for f in sorted(glob.glob(os.path.join(root, "**", "*"), recursive=True)):
         if not f.lower().endswith((".tif", ".tiff", ".vrt")):
             continue
         base = os.path.basename(f).lower()
-        if all(t in base for t in tokens) and (not depth_bits or any(d in base for d in depth_bits)):
-            return f
-    return None
+        if all(token_match(t, base) for t in tokens) and (depth_pattern is None or re.search(depth_pattern, base)):
+            matches.append(f)
+    if len(matches) > 1:
+        raise ValueError(f"Ambiguous soil rasters for {tokens}, depth {depth_token}: {matches}")
+    return matches[0] if matches else None
 
 
 def _sample(path: Optional[str], lats, lons, scale: float = 1.0):
@@ -39,10 +48,19 @@ def _sample(path: Optional[str], lats, lons, scale: float = 1.0):
 
     out = np.full(len(lats), np.nan, dtype=float)
     with rasterio.open(path) as src:
-        dst = src.crs.to_string() if src.crs else "EPSG:4326"
+        if src.crs is None:
+            raise ValueError(f"Soil raster has no CRS: {path}")
+        dst = src.crs.to_string()
         xs, ys = Transformer.from_crs("EPSG:4326", dst, always_xy=True).transform(lons, lats)
         nodata = src.nodata
         for i, cell in enumerate(src.sample(zip(xs, ys), masked=True)):
+            # Some untagged rasters return zero outside their extent, even with
+            # masked=True. Check pixel ownership before accepting that value.
+            if not np.isfinite([xs[i], ys[i]]).all():
+                continue
+            row, col = src.index(xs[i], ys[i])
+            if not (0 <= row < src.height and 0 <= col < src.width):
+                continue
             v = cell[0]
             if v is np.ma.masked or np.ma.is_masked(v):
                 continue
@@ -50,6 +68,24 @@ def _sample(path: Optional[str], lats, lons, scale: float = 1.0):
                 continue
             out[i] = (float(v) * src.scales[0] + src.offsets[0]) * scale
     return out
+
+
+def complete_profiles(df, expected_depths, required, source_name):
+    """Keep whole usable profiles; never turn a missing horizon into a thinner soil."""
+    df = df.copy()
+    for column in set(required) | {"depth_bottom"}:
+        df[column] = pd.to_numeric(df[column], errors="coerce")
+    accepted = []
+    expected = sorted(expected_depths)
+    for pid, profile in df.groupby("ID", sort=False):
+        if (sorted(profile.depth_bottom.tolist()) == expected and
+                np.isfinite(profile[list(required)].to_numpy(dtype=float)).all()):
+            accepted.append(pid)
+        else:
+            warnings.warn(f"{source_name} point {pid}: incomplete profile; missing required layers/properties")
+    if not accepted:
+        raise ValueError(f"No complete {source_name} profiles; missing required layers/properties")
+    return df[df.ID.isin(accepted)].copy()
 
 
 def _coords(grid_points, id_col, lat_col="LAT", long_col="LONG"):
@@ -77,7 +113,8 @@ def _texture_to_pct(cls):
 
 
 def write_mapping(ids, output_csv_path):
-    pd.DataFrame({"ID": ids, "SOIL_ID": ids}).to_csv(output_csv_path, index=False)
+    from .weather_gridded_common import atomic_write_weather
+    atomic_write_weather(output_csv_path, pd.DataFrame({"ID": ids, "SOIL_ID": ids}).to_csv(index=False))
 
 
 def write_profiles(df, output_sol_dir, source_name, source_tag):
@@ -87,11 +124,8 @@ def write_profiles(df, output_sol_dir, source_name, source_tag):
 
 
 def add_physics_texture(df):
-    phys = df.apply(lambda r: _calculate_soil_physics(r["sand"], r["clay"], r["soc_pct"] * 1.724), axis=1)
-    df["SLLL"] = [p["SLLL"] for p in phys]
-    df["SDUL"] = [p["SDUL"] for p in phys]
-    df["SSAT"] = [p["SSAT"] for p in phys]
-    return df
+    from .soil_hydraulics import resolve_frame
+    return resolve_frame(df)
 
 
 def normalize_bd(values, units="g/cm3"):

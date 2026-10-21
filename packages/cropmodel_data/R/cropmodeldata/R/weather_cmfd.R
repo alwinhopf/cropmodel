@@ -43,9 +43,15 @@ CMFD_TOKENS <- c("temp", "prec", "srad", "shum", "pres", "wind")
     r <- terra::rast(path)
     tt <- terra::time(r)
     if (all(is.na(tt))) next
+    if (!terra::is.lonlat(r) || !terra::is.lonlat(pts_vect)) stop("CMFD requires geographic coordinates")
+    xy <- terra::crds(pts_vect); e <- terra::ext(r); res <- terra::res(r)
+    if (any(!is.finite(xy)) || any(xy[, 1] < e$xmin + res[1]/2 | xy[, 1] > e$xmax - res[1]/2 |
+                                 xy[, 2] < e$ymin + res[2]/2 | xy[, 2] > e$ymax - res[2]/2))
+      stop("CMFD point outside grid domain")
     ex <- terra::extract(r, pts_vect, ID = FALSE)        # points x timesteps
     for (j in seq_along(ids)) {
-      df <- data.frame(t = as.POSIXct(tt), v = as.numeric(ex[j, ]))
+      df <- data.frame(t = as.POSIXct(tt, tz = "UTC"), v = as.numeric(ex[j, ]))
+      df$v[!is.finite(df$v) | df$v %in% c(-99, -999, -9999)] <- NA_real_
       acc[[ids[j]]] <- rbind(acc[[ids[j]]], df)
     }
   }
@@ -53,8 +59,9 @@ CMFD_TOKENS <- c("temp", "prec", "srad", "shum", "pres", "wind")
   for (pid in ids) {
     d <- acc[[pid]]
     if (is.null(d) || nrow(d) == 0) { out[[pid]] <- data.frame(); next }
-    d <- d[!duplicated(d$t), ]
-    day <- as.Date(d$t)
+    if (anyDuplicated(d$t)) stop("Duplicate CMFD timestamps; remove overlapping records")
+    d <- d[order(d$t), ]
+    day <- as.Date(d$t, tz = "UTC")
     agg <- switch(token,
       temp = data.frame(date = sort(unique(day)),
                         TMAX = tapply(d$v, day, max, na.rm = TRUE) - 273.15,
@@ -67,13 +74,17 @@ CMFD_TOKENS <- c("temp", "prec", "srad", "shum", "pres", "wind")
       pres = data.frame(date = sort(unique(day)), PRES = tapply(d$v, day, mean, na.rm = TRUE)),
       data.frame(date = sort(unique(day)), V = tapply(d$v, day, mean, na.rm = TRUE)))
     rownames(agg) <- NULL
+    complete <- vapply(split(seq_len(nrow(d)), day), function(idx)
+      length(idx) == 8L && all(is.finite(d$v[idx])) &&
+      all(diff(as.numeric(d$t[idx])) == 3 * 3600), logical(1))
+    agg[!complete, setdiff(names(agg), "date")] <- NA_real_
     out[[pid]] <- agg
   }
   out
 }
 
 .cmfd_write_wth <- function(df, pid, lat, lon, output_dir) {
-  weather_validate_daily_forcing(df)
+  df <- weather_validate_daily_forcing(df)
   tavg <- (df$TMAX + df$TMIN) / 2
   tav <- mean(tavg, na.rm = TRUE)
   mon <- tapply(tavg, list(df$YEAR, df$MM), mean, na.rm = TRUE)

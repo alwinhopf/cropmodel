@@ -22,41 +22,7 @@
 #  1. PHYSICS & CALCULATIONS (Saxton & Rawls, 2006)
 # ==============================================================================
 calculate_soil_physics <- function(sand_pct, clay_pct, om_pct) {
-  
-  # Convert to decimal fractions
-  S <- sand_pct / 100
-  C <- clay_pct / 100
-  OM <- om_pct # Organic matter is percent in Saxton-Rawls.
-  
-  # 1. Permanent Wilting Point (LL) / Theta_1500t
-  theta_1500t <- -0.024 * S + 0.487 * C + 0.006 * OM + 
-    0.005 * (S * OM) - 0.013 * (C * OM) + 
-    0.068 * (S * C) + 0.031
-  
-  # 2. Field Capacity (DUL) / Theta_33t
-  theta_33t <- -0.251 * S + 0.195 * C + 0.011 * OM + 
-    0.006 * (S * OM) - 0.027 * (C * OM) + 
-    0.452 * (S * C) + 0.299
-  
-  # 3. Saturation (SAT) / Theta_s33t (approximate porosity)
-  theta_s33t <- 0.278 * S + 0.034 * C + 0.022 * OM - 
-    0.018 * (S * OM) - 0.027 * (C * OM) - 
-    0.584 * (S * C) + 0.078
-  
-  # Adjustments (Rawls canon)
-  # Floor wilting point at 0.02 (see soil_ssurgo.R): Saxton-Rawls can yield
-  # SLLL <= 0 on very sandy soils, which SIGFPEs DSSAT's water balance.
-  SLLL <- pmax(theta_1500t + (0.14 * theta_1500t - 0.02), 0.02)
-  # Keep a usable plant-available-water gap (see soil_ssurgo.R): on near-pure-sand
-  # layers SDUL lands barely above the floored SLLL, and a DUL-LL gap < ~0.04
-  # SIGFPEs DSSAT's water balance mid-season. Enforce DUL-LL >= 0.04.
-  SDUL <- pmax(theta_33t + (1.283 * theta_33t^2 - 0.374 * theta_33t - 0.015), SLLL + 0.04)
-  #SSAT <- SDUL + theta_s33t - 0.097 * S + 0.043
-  #replaced with (Saxton & Rawls 2006) adjustment
-  theta_s33 <- theta_s33t + (0.636 * theta_s33t - 0.107)
-  SSAT <- SDUL + theta_s33 - 0.097 * S + 0.043
-  
-  return(list(SLLL = SLLL, SDUL = SDUL, SSAT = SSAT))
+  soil_saxton_rawls(sand_pct, clay_pct, om_pct)
 }
 
 # ==============================================================================
@@ -68,6 +34,15 @@ format_dssat_sol_file <- function(site_data, output_dir,
 
   # 1. Validation: Ensure we actually have data
   if (nrow(site_data) == 0) stop("No soil layers found for this ID.")
+  numeric_columns <- c("latitude", "longitude", "depth_bottom", "depth_center", "sand", "clay",
+                       "silt", "bdod", "soc_pct", "cfvo", "SLLL", "SDUL", "SSAT", "SSKS")
+  for (column in intersect(numeric_columns, names(site_data)))
+    site_data[[column]] <- suppressWarnings(as.numeric(as.character(site_data[[column]])))
+  depths <- site_data$depth_bottom; centers <- site_data$depth_center
+  if (length(depths) > 19 || any(!is.finite(depths)) || any(depths <= 0) ||
+      any(depths != floor(depths)) || anyDuplicated(depths) || any(!is.finite(centers)) ||
+      any(centers < 0 | centers > depths))
+    stop("Invalid soil layer depths or centers; require unique positive integer depth bottoms (at most 19)")
 
   # 2. Strict Check for Critical Missing Values (Sand, Clay, BD, OrgC)
   # DSSAT cannot run if these are NA. We abort this specific file if found.
@@ -80,7 +55,7 @@ format_dssat_sol_file <- function(site_data, output_dir,
   optional_field <- function(value) {
     if (!length(value) || !is.finite(value) || value == -99) "  -99" else sprintf("%5.1f", value)
   }
-  if (any(site_data$bdod <= 0) || any(as.matrix(site_data[, c("sand", "clay", "soc_pct")]) < 0) ||
+  if (any(site_data$bdod <= 0 | site_data$bdod > 3) || any(as.matrix(site_data[, c("sand", "clay", "soc_pct")]) < 0) ||
       any(as.matrix(site_data[, c("sand", "clay", "soc_pct")]) > 100))
     stop("Invalid required soil physical attributes; source no-data must remain missing")
   hydraulic <- as.matrix(site_data[, c("SLLL", "SDUL", "SSAT")])
@@ -90,7 +65,9 @@ format_dssat_sol_file <- function(site_data, output_dir,
 
   soil_id <- as.character(site_data$ID[1])
   if(!dir.exists(output_dir)) dir.create(output_dir, recursive = TRUE)
-  filename <- file.path(output_dir, paste0(soil_id, ".SOL"))
+  destination <- file.path(output_dir, paste0(soil_id, ".SOL"))
+  filename <- tempfile(".soil-", tmpdir = output_dir)
+  on.exit(unlink(filename), add = TRUE)
 
   # --- Header Writing ---
   if (is.null(source_tag))
@@ -155,6 +132,10 @@ format_dssat_sol_file <- function(site_data, output_dir,
     ), file = filename, append = TRUE)
   }
   cat("\n", file = filename, append = TRUE)
+  issue <- soil_file_issue(filename)
+  if (!is.null(issue)) stop(issue)
+  if (!file.rename(filename, destination)) stop("Soil publication failed")
+  soil_write_hydraulic_provenance(site_data, destination, source_name)
 }
 
 # ==============================================================================
@@ -399,14 +380,8 @@ process_soils_soilgrids_online <- function(gridfile, soilfile_csv_path, output_s
       om_pct = soc_pct * 1.724,
       bdod = bdod / 100,      
       cfvo = cfvo / 10        
-    ) %>%
-    dplyr::rowwise() %>%
-    dplyr::mutate(
-      physics = list(calculate_soil_physics(sand, clay, om_pct))
-    ) %>%
-    tidyr::unnest_wider(physics) %>%
-    dplyr::ungroup()
-  
+    )
+
   coords_df <- data.frame(
     ID = grid_wgs84[[id_col]],
     longitude = grid_wgs84$lon_wgs84,
@@ -419,11 +394,6 @@ process_soils_soilgrids_online <- function(gridfile, soilfile_csv_path, output_s
   
   # --- WRITE OUTPUTS (SAFE LOOP) ---
   
-  # 1. Master CSV
-  mapping_df <- data.frame(ID = grid_wgs84[[id_col]], SOIL_ID = grid_wgs84[[id_col]])
-  colnames(mapping_df)[1] <- id_col
-  write.csv(mapping_df, soilfile_csv_path, row.names = FALSE)
-  
   # 2. Individual SOL files with Error Logging
   unique_ids <- unique(final_df$ID)
   message(sprintf("Writing %d potential .SOL files to: %s", length(unique_ids), output_sol_dir))
@@ -434,6 +404,7 @@ process_soils_soilgrids_online <- function(gridfile, soilfile_csv_path, output_s
   cat(sprintf("Log started: %s\n", Sys.time()), file = log_file_path)
   
   success_count <- 0
+  written_ids <- character()
   error_count <- 0
   
   for(uid in unique_ids) {
@@ -441,7 +412,11 @@ process_soils_soilgrids_online <- function(gridfile, soilfile_csv_path, output_s
     
     # THE SAFE BLOCK
     tryCatch({
+      if (!identical(sort(as.numeric(site_sub$depth_bottom)), c(5,15,30,60,100,200)))
+        stop("Incomplete SoilGrids profile; no missing horizons are invented")
+      site_sub <- soil_resolve_frame(site_sub)
       format_dssat_sol_file(site_sub, output_sol_dir)
+      written_ids <- c(written_ids, as.character(uid))
       success_count <- success_count + 1
     }, error = function(e) {
       # Log the error, but DO NOT STOP the loop
@@ -452,6 +427,10 @@ process_soils_soilgrids_online <- function(gridfile, soilfile_csv_path, output_s
     })
   }
   
+  if (!length(written_ids)) stop("No complete SoilGrids profiles were published; see soil_processing_errors.log")
+  mapping <- data.frame(ID = written_ids, SOIL_ID = written_ids)
+  names(mapping)[1] <- id_col
+  weather_atomic_write(paste(capture.output(write.csv(mapping, row.names = FALSE)), collapse = "\n"), soilfile_csv_path)
   message(sprintf("SoilGrids processing complete. Success: %d, Errors: %d", success_count, error_count))
   message(sprintf("Check %s for details on skipped points.", log_file_path))
 }

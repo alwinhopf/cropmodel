@@ -501,8 +501,12 @@ def test_raster_soil_entrypoints(func_name, dir_arg, tmp_path):
         lat_col="LAT",
         long_col="LONG",
         depth_specs=[("one", 30, 15.0)],
+        bulk_density_units="cg/cm3",
+        soc_units="g/kg",
     )
     _assert_sol(out_dir / "SRC1.SOL")
+    from cropmodel_data.soil_validation import soil_file_issue
+    assert soil_file_issue(out_dir / "SRC1.SOL") is None
 
 
 def test_process_soils_hihydrosoil_entrypoint(tmp_path):

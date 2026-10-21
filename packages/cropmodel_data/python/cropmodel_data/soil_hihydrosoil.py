@@ -4,10 +4,11 @@ import os
 
 import numpy as np
 import pandas as pd
+from .soil_hydraulics import predictor, supplied_frame
 
 from .soil_raster_common import (
     DEPTHS, coords, find_raster, sample_raster, texture_to_pct, write_mapping,
-    write_profiles,
+    write_profiles, complete_profiles,
 )
 
 
@@ -60,19 +61,18 @@ def process_soils_hihydrosoil(
                 "ID": pid, "latitude": lats[i], "longitude": lons[i],
                 "depth_bottom": dbot, "depth_center": dctr,
                 "sand": sa, "clay": cl, "silt": si, "bdod": bdod,
-                "soc_pct": (om[i] / 1.724) if np.isfinite(om[i]) else 1.0,
+                "soc_pct": predictor(om[i] / 1.724, 1.0, "soc_pct"),
+                "dul_source": sdul_path,
                 "cfvo": 0.0, "SLLL": slll[i], "SDUL": sdul[i],
                 "SSAT": ssat[i],
                 # ksat already scaled to cm/day; DSSAT SSKS is cm/h (/24).
                 "SSKS": (ksat[i] / 24.0) if np.isfinite(ksat[i]) else np.nan,
             })
-    df = pd.DataFrame(rows).dropna(subset=["sand", "clay", "bdod", "SLLL", "SDUL", "SSAT"])
-    if df.empty:
-        raise RuntimeError("No usable HiHydroSoil data extracted. Check raster names, scaling, and coordinates.")
-    df["SDUL"] = np.maximum(df["SDUL"], df["SLLL"] + 0.04)
-    df["SSAT"] = np.maximum(df["SSAT"], df["SDUL"] + 0.04)
+    df = complete_profiles(pd.DataFrame(rows), [d[1] for d in DEPTHS],
+                           ["sand", "clay", "bdod", "soc_pct", "SLLL", "SDUL", "SSAT"], "HiHydroSoil")
+    df = supplied_frame(df, "HiHydroSoil v2.0")
     df["bdod"] = (1 - df["SSAT"]) * 2.65
     if ((df["SLLL"] < 0) | (df["SSAT"] > 1)).any():
         raise ValueError("Invalid HiHydroSoil water fractions after scaling")
-    write_mapping(ids, output_csv_path)
     write_profiles(df, output_sol_dir, "HiHydroSoil v2.0", "local hydraulic rasters")
+    write_mapping(df.ID.drop_duplicates().tolist(), output_csv_path)

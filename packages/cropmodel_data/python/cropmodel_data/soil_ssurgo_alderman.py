@@ -98,71 +98,45 @@ def _soil_helper_log(log_file=None, level="INFO", context="SSURGO", msg="", poin
 # ---- Pedotransfer functions ----------------------------------------------
 
 def _ptf_saxton_slll(silt, clay, soc, bd, cf) -> float:
-    sand = 1.0 - silt / 100.0 - clay / 100.0
-    c_dec = clay / 100.0
-    som = soc * 1.72
-    theta_1500t = (-0.024 * sand + 0.487 * c_dec + 0.006 * som + 0.005 * sand * som
-                   - 0.013 * c_dec * som + 0.068 * sand * c_dec + 0.031)
-    theta_1500 = theta_1500t + 0.14 * theta_1500t - 0.02
-    a = bd / 2.65
-    denom = 1.0 - cf * (1.0 - a)
-    if denom == 0:
-        denom = 1e-4
-    Rv = (a * cf) / denom
-    return float(theta_1500 * (1.0 - Rv))
+    # NRCS fragvol is already a volume fraction; do not convert mass to volume.
+    from .soil_hydraulics import saxton_rawls, number
+    if not all(math.isfinite(number(v)) for v in (silt, clay, soc, cf)):
+        return math.nan
+    if not 0 <= cf < 1:
+        raise ValueError("Coarse-fragment volume fraction must be in [0,1)")
+    result = saxton_rawls(100-silt-clay, clay, soc*1.72,
+                         policy="strict", coefficient="alderman_legacy")
+    return result["SLLL"] * (1-cf)
 
 
 def _ptf_saxton_sdul(silt, clay, soc, bd, cf) -> float:
-    sand = 1.0 - silt / 100.0 - clay / 100.0
-    c_dec = clay / 100.0
-    som = soc * 1.72
-    theta_33t = (-0.251 * sand + 0.195 * c_dec + 0.011 * som + 0.006 * sand * som
-                 - 0.013 * c_dec * som + 0.452 * sand * c_dec + 0.299)
-    theta_33 = theta_33t + 1.283 * (theta_33t ** 2) - 0.374 * theta_33t - 0.015
-    a = bd / 2.65
-    denom = 1.0 - cf * (1.0 - a)
-    if denom == 0:
-        denom = 1e-4
-    Rv = (a * cf) / denom
-    return float(theta_33 * (1.0 - Rv))
+    # NRCS fragvol is already a volume fraction; do not convert mass to volume.
+    from .soil_hydraulics import saxton_rawls, number
+    if not all(math.isfinite(number(v)) for v in (silt, clay, soc, cf)):
+        return math.nan
+    if not 0 <= cf < 1:
+        raise ValueError("Coarse-fragment volume fraction must be in [0,1)")
+    result = saxton_rawls(100-silt-clay, clay, soc*1.72,
+                         policy="strict", coefficient="alderman_legacy")
+    return result["SDUL"] * (1-cf)
 
 
 def _ptf_saxton_ssat(silt, clay, soc, bd, cf) -> float:
-    sand = 1.0 - silt / 100.0 - clay / 100.0
-    c_dec = clay / 100.0
-    som = soc * 1.72
-    theta_33t = (-0.251 * sand + 0.195 * c_dec + 0.011 * som + 0.006 * sand * som
-                 - 0.013 * c_dec * som + 0.452 * sand * c_dec + 0.299)
-    theta_33 = theta_33t + 1.283 * (theta_33t ** 2) - 0.374 * theta_33t - 0.015
-    theta_S33t = (0.278 * sand + 0.034 * c_dec + 0.022 * som - 0.018 * sand * som
-                  - 0.027 * c_dec * som - 0.584 * sand * c_dec + 0.078)
-    theta_S33 = theta_S33t + 0.636 * theta_S33t - 0.107
-    theta_S = theta_33 + theta_S33 - 0.097 * sand + 0.043
-    a = bd / 2.65
-    denom = 1.0 - cf * (1.0 - a)
-    if denom == 0:
-        denom = 1e-4
-    Rv = (a * cf) / denom
-    return float(theta_S * (1.0 - Rv))
+    # NRCS fragvol is already a volume fraction; do not convert mass to volume.
+    from .soil_hydraulics import saxton_rawls, number
+    if not all(math.isfinite(number(v)) for v in (silt, clay, soc, cf)):
+        return math.nan
+    if not 0 <= cf < 1:
+        raise ValueError("Coarse-fragment volume fraction must be in [0,1)")
+    result = saxton_rawls(100-silt-clay, clay, soc*1.72,
+                         policy="strict", coefficient="alderman_legacy")
+    return result["SSAT"] * (1-cf)
 
 
 def _ptf_saxton_ssks(theta_s, theta_33, theta_1500, cf, bd) -> float:
-    theta_s = max(theta_s, 0.02)
-    theta_33 = max(theta_33, 0.01)
-    theta_1500 = max(theta_1500, 0.005)
-    if theta_33 <= 0 or theta_1500 <= 0 or theta_33 <= theta_1500:
-        lambda_val = 0.5
-    else:
-        lambda_val = (math.log(theta_33) - math.log(theta_1500)) / (math.log(1500.0) - math.log(33.0))
-
-    diff_sat_33 = max(theta_s - theta_33, 1e-4)
-    Ks = 1930.0 * (diff_sat_33 ** (3.0 - lambda_val))
-
-    denom = 1.0 - cf * (1.0 - 3.0 * (bd / 2.65) / 2.0)
-    if denom == 0:
-        denom = 1e-4
-    Kb = Ks * (1.0 - cf) / denom / 10.0
-    return float(max(Kb, 0.001))
+    # bd retained for API compatibility; cf is a volume fraction.
+    from .soil_hydraulics import saxton_conductivity
+    return saxton_conductivity(theta_s, theta_33, theta_1500, cf)
 
 
 def _ptf_slu1(sat, pwp, depth) -> float:
@@ -318,8 +292,6 @@ def _calc_sdul_measured(row) -> Optional[float]:
     wthird = _coalesce_num(row.get("wthirdbar_r"))
     if wthird is not None:
         wthird /= 100.0
-    else:
-        return None
     wtenth = _coalesce_num(row.get("wtenthbar_r"))
     if wtenth is not None:
         wtenth /= 100.0
@@ -413,24 +385,26 @@ def _build_dssat_profile_from_component(component_row, horizon_tbl: pd.DataFrame
 
         fragvol_raw = row.get("fragvol_r")
         if fragvol_raw is not None and not math.isnan(fragvol_raw):
-            fragvol_raw = min(fragvol_raw, 99.0)
+            if not 0 <= fragvol_raw < 100:
+                raise ValueError("Coarse-fragment volume percent must be in [0,100)")
 
         fragvol_r = _coalesce_num(fragvol_raw, 0.0)
         coarse_fraction = fragvol_r / 100.0
         partdensity = _coalesce_num(row.get("partdensity"), 2.65)
 
-        SBDM = _calc_sbdm(row)
+        from .soil_hydraulics import predictor, alderman_limits
+        SBDM = predictor(_calc_sbdm(row), 1.4, "bulk_density")
         SSAT_raw = _calc_ssat_measured(row)
         SDUL_raw = _calc_sdul_measured(row)
 
         wfifteen = _coalesce_num(row.get("wfifteenbar_r"))
         SLLL_raw = wfifteen / 100.0 if wfifteen is not None else None
 
-        om = _coalesce_num(row.get("om_r"), 0.0)
+        om = predictor(row.get("om_r"), 0.0, "om_pct")
         soc = om / 1.724
 
-        clay = _coalesce_num(row.get("claytotal_r"), 0.0)
-        silt = _coalesce_num(row.get("silttotal_r"), 0.0)
+        clay = predictor(row.get("claytotal_r"), 0.0, "clay_pct")
+        silt = predictor(row.get("silttotal_r"), 0.0, "silt_pct")
         sand = 100.0 - clay - silt
 
         if bedrock:
@@ -443,14 +417,12 @@ def _build_dssat_profile_from_component(component_row, horizon_tbl: pd.DataFrame
             SDUL_ptf = _ptf_saxton_sdul(silt, clay, soc, bd_for_ptf, coarse_fraction)
             SSAT_ptf = _ptf_saxton_ssat(silt, clay, soc, bd_for_ptf, coarse_fraction)
 
-        # Floor wilting point at 0.02 (consistent with soil_ssurgo / soil_gnatsgo):
-        # measured wfifteenbar_r or the Saxton-Rawls fallback can yield SLLL ~0 on
-        # sandy soils, which SIGFPEs DSSAT. The sdul = max(sdul, slll + 0.04) step
-        # in the fill loop keeps a usable plant-available-water gap above the
-        # floored LL (a gap < ~0.04 still SIGFPEs DSSAT's water balance mid-season).
-        SLLL = max(_clip01(_coalesce_num(SLLL_raw, SLLL_ptf)), 0.02)
-        SDUL = _clip01(_coalesce_num(SDUL_raw, SDUL_ptf))
-        SSAT = _clip01(_coalesce_num(SSAT_raw, SSAT_ptf))
+        use_tenth = _is_coarse_texture(sand,silt,clay) and _coalesce_num(row.get("wtenthbar_r")) is not None
+        hydraulic = alderman_limits(
+            dict(SLLL=SLLL_raw, SDUL=SDUL_raw, SSAT=SSAT_raw),
+            dict(SLLL=SLLL_ptf, SDUL=SDUL_ptf, SSAT=SSAT_ptf),
+            dul_kpa=10 if use_tenth else 33)
+        SLLL, SDUL, SSAT = (hydraulic[k] for k in ("SLLL","SDUL","SSAT"))
 
         layers_list.append({
             "hzdepb_r": row.get("hzdepb_r"),
@@ -458,12 +430,15 @@ def _build_dssat_profile_from_component(component_row, horizon_tbl: pd.DataFrame
             "hzname": hzname,
             "bedrock": bedrock,
             "fragvol_raw": fragvol_raw,
+            "hydraulic_provenance": hydraulic["hydraulic_provenance"],
             "coarse_fraction": coarse_fraction,
             "partdensity": partdensity,
             "soc": soc,
             "SBDM": SBDM,
             "SLLL": SLLL,
             "SDUL": SDUL,
+            "conductivity_theta33": (_coalesce_num(row.get("wthirdbar_r"))/100
+                if _coalesce_num(row.get("wthirdbar_r")) is not None else SDUL_ptf) if use_tenth else SDUL,
             "SSAT": SSAT,
             "clay": clay,
             "silt": silt,
@@ -477,19 +452,12 @@ def _build_dssat_profile_from_component(component_row, horizon_tbl: pd.DataFrame
     if layers_df.empty:
         return None
 
-    cols_to_fill = ["SDUL", "SLLL", "SSAT", "silt", "clay", "SBDM", "soc"]
-    layers_df[cols_to_fill] = layers_df[cols_to_fill].ffill()
 
     processed_layers = []
     for idx, row in layers_df.iterrows():
         slll = row["SLLL"]
         sdul = row["SDUL"]
         ssat = row["SSAT"]
-
-        if slll is not None and not math.isnan(slll):
-            slll = max(slll, 0.02)
-            sdul = max(sdul, slll + 0.04) if (sdul is not None and not math.isnan(sdul)) else (slll + 0.04)
-            ssat = max(ssat, sdul + 0.01) if (ssat is not None and not math.isnan(ssat)) else (sdul + 0.01)
 
         bedrock = row["bedrock"]
         fragvol_raw = row["fragvol_raw"]
@@ -505,16 +473,18 @@ def _build_dssat_profile_from_component(component_row, horizon_tbl: pd.DataFrame
         is_ksat_low = ksat_r is not None and ksat_r < 0.001 / 60 / 60 * 10000
         if (bedrock and ksat_r is None) or is_ksat_low:
             ssks = 0.001
+        elif ksat_r is not None:
+            ssks = ksat_r * 0.36
         else:
             cf = row["coarse_fraction"]
             bd = _coalesce_num(row["SBDM"], 1.4)
-            ssks_ptf = _ptf_saxton_ssks(ssat or 0.5, sdul or 0.3, slll or 0.15, cf, bd)
-            ssks = _coalesce_num(ksat_r * 0.36 if ksat_r is not None else None, ssks_ptf)
+            ssks = _ptf_saxton_ssks(ssat, row["conductivity_theta33"], slll, cf, bd)
 
         slb = int(round(row["hzdepb_r"]))
 
         processed_layers.append({
             "SLB": slb,
+            "hydraulic_provenance": row["hydraulic_provenance"],
             "SLMH": str(row["hzname"]) if row["hzname"] != "" and row["hzname"] is not None else "-99",
             "SLLL": slll,
             "SDUL": sdul,
@@ -604,35 +574,14 @@ def _build_dssat_profile_from_component(component_row, horizon_tbl: pd.DataFrame
 # ---- Weighted simple fallback profile builder ----------------------------
 
 def _calculate_soil_properties_fallback(props_df: pd.DataFrame, top_depth: float, bottom_depth: float) -> Optional[dict]:
-    df = props_df.copy()
-    for col in ["hzdept_r", "hzdepb_r", "claytotal_r", "sandtotal_r", "om_r", "dbthirdbar_r", "comppct_r"]:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-
-    df["adj_top"] = df["hzdept_r"].clip(lower=top_depth)
-    df["adj_bottom"] = df["hzdepb_r"].clip(upper=bottom_depth)
-    df["thickness"] = (df["adj_bottom"] - df["adj_top"]).clip(lower=0)
-    df = df[df["thickness"] > 0].copy()
-    if df.empty:
+    from .soil_ssurgo import _calc_layer_props
+    result = _calc_layer_props(props_df, top_depth, bottom_depth)
+    if result is None:
         return None
-
-    w = df["thickness"] * df["comppct_r"]
-    total_w = w.sum()
-    if total_w == 0 or np.isnan(total_w):
-        return None
-
-    clay_pct = (df["claytotal_r"] * w).sum() / total_w
-    sand_pct = (df["sandtotal_r"] * w).sum() / total_w
-    om_pct = (df["om_r"] * w).sum() / total_w
-    bulk_density = (df["dbthirdbar_r"] * w).sum() / total_w
-
-    return {
-        "clay_pct": clay_pct if not np.isnan(clay_pct) else 20.0,
-        "sand_pct": sand_pct if not np.isnan(sand_pct) else 40.0,
-        "silt_pct": max(0.0, 100.0 - (clay_pct if not np.isnan(clay_pct) else 20.0) - (sand_pct if not np.isnan(sand_pct) else 40.0)),
-        "om_pct": om_pct if not np.isnan(om_pct) else 1.0,
-        "bulk_density": bulk_density if not np.isnan(bulk_density) else 1.4,
-        "depth_range": f"{top_depth}-{bottom_depth}cm"
-    }
+    out = result.to_dict()
+    out["silt_pct"] = 100 - out["clay_pct"] - out["sand_pct"]
+    out["depth_range"] = f"{top_depth}-{bottom_depth}cm"
+    return out
 
 
 def _build_simple_fallback_profile(lat: float, lon: float, point_id: str, mukeys: list, comp_df: Optional[pd.DataFrame], log_file=None, STATSGO: bool = False) -> Optional[dict]:
@@ -722,23 +671,21 @@ def _build_simple_fallback_profile(lat: float, lon: float, point_id: str, mukeys
     for idx, row in results_df.iterrows():
         depth_str = str(row["depth_range"]).split("-")[1].replace("cm", "")
         depth_num = float(depth_str)
-        soc = row["om_pct"] / 1.724
-
-        bd = _coalesce_num(row["bulk_density"], 1.4)
-        slll = _clip01(_ptf_saxton_slll(row["silt_pct"], row["clay_pct"], soc, bd, 0.0))
-        sdul = _clip01(_ptf_saxton_sdul(row["silt_pct"], row["clay_pct"], soc, bd, 0.0))
-        ssat = _clip01(_ptf_saxton_ssat(row["silt_pct"], row["clay_pct"], soc, bd, 0.0))
-
-        if slll is not None and not math.isnan(slll):
-            slll = max(slll, 0.02)
-            sdul = max(sdul, slll + 0.04) if (sdul is not None and not math.isnan(sdul)) else (slll + 0.04)
-            ssat = max(ssat, sdul + 0.01) if (ssat is not None and not math.isnan(ssat)) else (sdul + 0.01)
+        from .soil_hydraulics import predictor, alderman_limits
+        soc = predictor(row["om_pct"], 0, "om_pct") / 1.724
+        bd = predictor(row["bulk_density"], 1.4, "bulk_density")
+        estimates = dict(SLLL=_ptf_saxton_slll(row["silt_pct"],row["clay_pct"],soc,bd,0),
+                         SDUL=_ptf_saxton_sdul(row["silt_pct"],row["clay_pct"],soc,bd,0),
+                         SSAT=_ptf_saxton_ssat(row["silt_pct"],row["clay_pct"],soc,bd,0))
+        hydraulic = alderman_limits({}, estimates)
+        slll, sdul, ssat = (hydraulic[k] for k in ("SLLL","SDUL","SSAT"))
 
         ssks = _ptf_saxton_ssks(ssat or 0.5, sdul or 0.3, slll or 0.15, 0.0, bd)
         slb = int(round(depth_num))
 
         processed_layers.append({
             "SLB": slb,
+            "hydraulic_provenance": hydraulic["hydraulic_provenance"],
             "SLMH": "-99",
             "SLLL": slll,
             "SDUL": sdul,
@@ -881,8 +828,14 @@ def _write_dssat_soil_file(profile, output_dir):
         lines.append(line)
 
     lines.append("")
-    with open(filename, "w") as fh:
-        fh.write("\n".join(lines) + "\n")
+    from .soil_validation import _soil_lines_issue
+    from .weather_gridded_common import atomic_write_weather
+    from .soil_hydraulics import write_provenance
+    issue = _soil_lines_issue(lines)
+    if issue:
+        raise ValueError(issue)
+    atomic_write_weather(filename, "\n".join(lines) + "\n")
+    write_provenance(profile["layers"], filename, "SSURGO Alderman")
 
 
 # ---- Per-point worker ----------------------------------------------------

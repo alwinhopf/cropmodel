@@ -27,7 +27,8 @@ def calc_amp(df: pd.DataFrame) -> float:
 
 def tdew_from_rh(tmean_c, rh_pct):
     t = np.asarray(tmean_c, dtype=float)
-    rh = np.clip(np.asarray(rh_pct, dtype=float), 1.0, 100.0)
+    rh = np.asarray(rh_pct, dtype=float)
+    rh = np.where(np.isfinite(rh) & (rh >= 0) & (rh <= 100), np.clip(rh, 1, 100), np.nan)
     a, b = 17.625, 243.04
     with np.errstate(invalid="ignore", divide="ignore"):
         gamma = np.log(rh / 100.0) + (a * t) / (b + t)
@@ -37,7 +38,7 @@ def tdew_from_rh(tmean_c, rh_pct):
 def write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
               output_dir: str, source_label: str, insi: str,
               refht: float = 2.0, wndht: float = 2.0, allow_missing_srad=False) -> str:
-    validate_daily_forcing(df, allow_missing_srad=allow_missing_srad)
+    df = validate_daily_forcing(df, allow_missing_srad=allow_missing_srad)
     tav = calc_tav(df)
     amp = calc_amp(df)
     header = (
@@ -110,6 +111,8 @@ def convert_units(values, units: str, kind: str, wind_height_m=None):
     """Convert declared daily-forcing units; reject ambiguous units/height."""
     u = re.sub(r"[\s_^*]", "", (units or "").lower()).replace("per", "/")
     arr = np.asarray(values, dtype=float)
+    # Normalize provider sentinels before arithmetic can disguise them as data.
+    arr = np.where(np.isfinite(arr) & ~np.isin(arr, [-99, -999, -9999]), arr, np.nan)
     def unsupported():
         raise ValueError(f"Unsupported or missing {kind} units: {units!r}")
     if kind == "temp":
@@ -225,11 +228,11 @@ def extract_netcdf_series(path, aliases, ids, lats, lons,
         pts_lat = xr.DataArray(np.asarray(lats, dtype=float), dims="points")
         pts_lon = xr.DataArray(qlons, dims="points")
         sel = da.sel({latname: pts_lat, lonname: pts_lon}, method="nearest")
-        vals = np.asarray(sel.values)
-        if vals.ndim == 1:
-            vals = vals.reshape(len(times), 1)
-        elif vals.shape[0] != len(times):
-            vals = vals.T
+        # Dimension lengths cannot identify axes when point and day counts match.
+        # Reject unresolved ensemble/height axes instead of silently mixing them.
+        if set(sel.dims) != {"time", "points"}:
+            raise ValueError(f"Unexpected weather dimensions: {sel.dims}; select a single daily field")
+        vals = np.asarray(sel.transpose("time", "points").values)
         height = wind_height_m if wind_height_m is not None else da.attrs.get("height_m", da.attrs.get("height"))
         vals = convert_units(vals, units, kind, wind_height_m=height)
         date_codes = [f"{t.year}{t.dayofyear:03d}" for t in times]
@@ -331,9 +334,15 @@ def process_local_netcdf_weather(shapefile, start_year, end_year, output_dir,
 
 
 def validate_daily_forcing(df, start=None, end=None, allow_missing_srad=False):
-    """Require ordered, gap-free dates and finite, physical core forcing."""
+    """Return a numeric copy with ordered, gap-free, physical core forcing."""
     if df.empty:
         raise ValueError("Empty weather history")
+    df = df.copy()
+    for column in ("TMAX", "TMIN", "RAIN", "SRAD", "TDEW", "RH2M", "WIND", "YEAR", "MM"):
+        if column in df:
+            df[column] = pd.to_numeric(df[column], errors="coerce")
+            df[column] = df[column].replace([-999, -9999], np.nan)
+    df["DATE"] = df["DATE"].astype(str)
     codes = df["DATE"].astype(str)
     times = pd.to_datetime(codes, format="%Y%j", errors="raise")
     if list(times.dt.strftime("%Y%j")) != list(codes):
@@ -345,8 +354,11 @@ def validate_daily_forcing(df, start=None, end=None, allow_missing_srad=False):
     values = df[core].apply(pd.to_numeric, errors="coerce")
     if not np.isfinite(values.to_numpy()).all() or (values == -99).any().any():
         raise ValueError("Missing core weather forcing")
-    if (df["TMAX"] < df["TMIN"]).any() or (df["RAIN"] < 0).any() or (not allow_missing_srad and (df["SRAD"] < 0).any()):
+    if ((df["TMAX"] < df["TMIN"]).any() or (df["TMIN"] < -90).any() or
+            (df["TMAX"] > 70).any() or (df["RAIN"] < 0).any() or
+            (not allow_missing_srad and (df["SRAD"] < 0).any())):
         raise ValueError("Invalid core weather forcing")
+    return df
 
 
 def atomic_write_weather(path, content):

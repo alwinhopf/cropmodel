@@ -1,6 +1,8 @@
 # cropmodel
 
 One repository for independent DSSAT, APSIM and DayCent crop-model data, execution and calibration.
+Native R/Python boundary-grid selection supports optional intersecting edge cells;
+see [grid boundary configuration](packages/cropmodel_runtime/GRID_BOUNDARIES.md).
 Python imports and R package names are unchanged; shared implementations live together.
 CI checks out this repository once and installs its local packages. It needs no
 cross-repository token, former cropmodel repository or DSSAT-named code repository.
@@ -73,6 +75,11 @@ See [VALIDATION.md](VALIDATION.md) for completed local checks and limits and
 [MIGRATION.md](MIGRATION.md) for ownership and source-history preservation.
 
 ## R/Python parity note
+
+Optional Rosetta/euptfv2 soil estimators share the author backends via the data
+bridge. Their [public-data validation and installation guide](packages/cropmodel_data/SOIL_PTF_VALIDATION.md)
+reports laboratory measurements and controlled DSSAT comparisons; the evidence
+does not justify replacing valid supplied hydraulics or changing the default PTF.
 
 Native data, runtime and calibration APIs retain their mirrored implementations.
 APSIM calibration is native in both languages; task/data conveniences use the

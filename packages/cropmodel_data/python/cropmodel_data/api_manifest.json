@@ -1,4 +1,8 @@
 {
+  "cropmodel_data.soil_ptf": [
+    "predict_soil_hydraulics",
+    "fill_soil_hydraulics"
+  ],
   "cropmodel_data.weather_prism": [
     "process_weather_prism"
   ],

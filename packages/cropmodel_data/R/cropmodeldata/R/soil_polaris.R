@@ -47,40 +47,17 @@ polaris_backtransform <- function(var, value) {
 }
 
 vg_theta <- function(psi_kpa, theta_r, theta_s, alpha, n) {
-  if (is.na(n) || n <= 1 || any(is.na(c(theta_r, theta_s, alpha)))) return(NA_real_)
-  m <- 1 - 1 / n
-  theta_r + (theta_s - theta_r) / (1 + (alpha * abs(psi_kpa))^n)^m
+  soil_vg_theta(psi_kpa, theta_r, theta_s, alpha, n, alpha_units = "kPa^-1")
 }
 
 saxton_rawls <- function(sand_pct, clay_pct, om_pct) {
-  S <- sand_pct / 100; C <- clay_pct / 100; OM <- om_pct # Organic matter is percent in Saxton-Rawls.
-  t1500 <- -0.024*S + 0.487*C + 0.006*OM + 0.005*S*OM - 0.013*C*OM + 0.068*S*C + 0.031
-  lll <- t1500 + (0.14 * t1500 - 0.02)
-  t33 <- -0.251*S + 0.195*C + 0.011*OM + 0.006*S*OM - 0.027*C*OM + 0.452*S*C + 0.299
-  dul <- t33 + (1.283 * t33^2 - 0.374 * t33 - 0.015)
-  ts33t <- 0.278*S + 0.034*C + 0.022*OM - 0.018*S*OM - 0.027*C*OM - 0.584*S*C + 0.078
-  ts33 <- ts33t + (0.636 * ts33t - 0.107)
-  sat <- dul + ts33 - 0.097 * S + 0.043
-  list(SLLL = lll, SDUL = dul, SSAT = sat)
+  soil_saxton_rawls(sand_pct, clay_pct, om_pct, policy = "strict")
 }
 
-water_limits <- function(theta_r, theta_s, alpha, n,
-                         sand = NA, clay = NA, om_pct = NA) {
-  lll <- vg_theta(PSI_LL_KPA, theta_r, theta_s, alpha, n)
-  dul <- vg_theta(PSI_DUL_KPA, theta_r, theta_s, alpha, n)
-  sat <- if (is.na(theta_s)) NA_real_ else theta_s
-  if (any(is.na(c(lll, dul, sat)))) {
-    if (!any(is.na(c(sand, clay, om_pct)))) {
-      sr <- saxton_rawls(sand, clay, om_pct)
-      if (is.na(lll)) lll <- sr$SLLL
-      if (is.na(dul)) dul <- sr$SDUL
-      if (is.na(sat)) sat <- sr$SSAT
-    } else stop("No usable van Genuchten or texture data for layer.")
-  }
-  lll <- max(lll, .LL_FLOOR)
-  dul <- max(dul, lll + .PAW_MIN)
-  sat <- max(sat, dul + .PAW_MIN)
-  list(SLLL = lll, SDUL = dul, SSAT = sat)
+water_limits <- function(theta_r, theta_s, alpha, n, sand = NA, clay = NA, om_pct = NA, policy = NULL, provenance = FALSE) {
+  out <- soil_curve_limits(theta_r, theta_s, alpha, n, sand, clay, om_pct, policy)
+  if (!provenance) out$hydraulic_provenance <- NULL
+  out
 }
 
 ssks_cmhr <- function(ksat) {
@@ -132,6 +109,7 @@ format_dssat_sol_file_polaris <- function(site_data, output_dir,
   issue <- soil_file_issue(filename)
   if (!is.null(issue)) stop(issue)
   if (!file.rename(filename,destination)) stop("Could not publish POLARIS profile")
+  soil_write_hydraulic_provenance(site_data, destination, source_name)
 }
 
 polaris_timeout_sec <- function() {
@@ -334,10 +312,11 @@ process_soils_polaris <- function(gridfile, soilfile_csv_path, output_sol_dir,
       # Isolate hydraulic derivation as well as writing: one bad point must
       # never discard usable profiles elsewhere in the batch.
       lim <- mapply(function(tr, ts, al, nn, sa, cl, om)
-        water_limits(tr, ts, al, nn, sand = sa, clay = cl, om_pct = om),
+        water_limits(tr, ts, al, nn, sand = sa, clay = cl, om_pct = om, provenance = TRUE),
         subset_df$theta_r, subset_df$theta_s, subset_df$alpha, subset_df$n,
         subset_df$sand, subset_df$clay, subset_df$om, SIMPLIFY = FALSE)
       for (key in c("SLLL", "SDUL", "SSAT")) subset_df[[key]] <- vapply(lim, `[[`, numeric(1), key)
+      subset_df$hydraulic_provenance <- vapply(lim, `[[`, character(1), "hydraulic_provenance")
       format_dssat_sol_file_polaris(subset_df, output_sol_dir, source_tag = stat)
       TRUE
     },

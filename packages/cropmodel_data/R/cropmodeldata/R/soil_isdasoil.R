@@ -58,9 +58,13 @@ ISDA_ROOTING_MAX_CM <- 150
 
 # --- DSSAT .SOL writer (iSDAsoil-labelled; same column layout as SSURGO) -------
 format_dssat_soil_isdasoil <- function(profile_data, output_dir) {
+  soil_validate_usda_profile(profile_data)
   soil_id <- as.character(profile_data$ID[1])
   filename <- file.path(output_dir, paste0(soil_id, ".SOL"))
   if (file.exists(filename)) return()
+  destination <- filename
+  filename <- tempfile(".soil-", tmpdir=output_dir)
+  on.exit(unlink(filename), add=TRUE)
   cat("*SOILS: Africa iSDAsoil Soil Profiles\n", file = filename)
   cat("! Generated from iSDAsoil 30 m (0-20 & 20-50 cm), Saxton & Rawls physics\n\n",
       file = filename, append = TRUE)
@@ -93,24 +97,17 @@ format_dssat_soil_isdasoil <- function(profile_data, output_dir) {
         file = filename, append = TRUE)
   }
   cat("\n", file = filename, append = TRUE)
+  issue <- soil_file_issue(filename)
+  if (!is.null(issue)) stop(issue)
+  if (!file.rename(filename,destination)) stop("Cannot publish soil file")
+  soil_write_hydraulic_provenance(profile_data,destination,"isdasoil")
 }
 
 
 # --- Saxton & Rawls (2006) — identical to soil_ssurgo.R's inline formulas ------
 .isda_saxton_rawls <- function(sand_pct, clay_pct, om_pct, bd = 1.4) {
-  S <- sand_pct / 100; C <- clay_pct / 100; OM <- om_pct # Organic matter is percent in Saxton-Rawls.
-  t1500 <- -0.024*S + 0.487*C + 0.006*OM + 0.005*(S*OM) - 0.013*(C*OM) + 0.068*(S*C) + 0.031
-  # Floor wilting point at 0.02 (see soil_ssurgo.R): Saxton-Rawls can yield
-  # SLLL <= 0 on very sandy soils, which SIGFPEs DSSAT's water balance.
-  SLLL  <- pmax(t1500 + (0.14*t1500 - 0.02), 0.02)
-  t33   <- -0.251*S + 0.195*C + 0.011*OM + 0.006*(S*OM) - 0.027*(C*OM) + 0.452*(S*C) + 0.299
-  # Keep DUL-LL >= 0.04 (see soil_ssurgo.R): a near-zero gap SIGFPEs DSSAT.
-  SDUL  <- pmax(t33 + (1.283*t33^2 - 0.374*t33 - 0.015), SLLL + 0.04)
-  ts33t <- 0.278*S + 0.034*C + 0.022*OM - 0.018*(S*OM) - 0.027*(C*OM) - 0.584*(S*C) + 0.078
-  ts33  <- ts33t + (0.636*ts33t - 0.107)
-  SSAT  <- SDUL + ts33 - 0.097*S + 0.043
-  SSKS  <- .saxton_rawls_ssks(SSAT, SDUL, SLLL, coarse_fraction = 0, bulk_density = bd)
-  c(SLLL = SLLL, SDUL = SDUL, SSAT = SSAT, SSKS = SSKS)
+  values <- unlist(soil_saxton_rawls(sand_pct, clay_pct, om_pct))
+  c(values, SSKS = .saxton_rawls_ssks(values[["SSAT"]], values[["SDUL"]], values[["SLLL"]], coarse_fraction = 0, bulk_density = bd))
 }
 
 
@@ -166,10 +163,10 @@ process_soils_isdasoil <- function(grid_points, output_dir_csv, output_dir_indiv
       clay <- props$clay_content[i, b]; sand <- props$sand_content[i, b]
       oc <- if (!is.null(props$carbon_organic)) props$carbon_organic[i, b] else NA
       bd <- if (!is.null(props$bulk_density)) props$bulk_density[i, b] else NA
-      clay <- if (is.finite(clay)) clay else 20
-      sand <- if (is.finite(sand)) sand else 40
-      om <- if (is.finite(oc)) oc / 10 * 1.724 else 1     # g/kg -> OC% -> OM%
-      bd <- if (is.finite(bd)) bd else 1.4
+      clay <- soil_predictor(clay, 20, "clay_pct")
+      sand <- soil_predictor(sand, 40, "sand_pct")
+      om <- soil_predictor(oc / 10 * 1.724, 1, "om_pct")     # g/kg -> OC% -> OM%
+      bd <- soil_predictor(bd, 1.4, "bulk_density")
       silt <- max(0, 100 - clay - sand)
       sr <- .isda_saxton_rawls(sand, clay, om, bd = bd)
       data.frame(ID = ID, latitude = lats[i], longitude = lons[i],
@@ -181,6 +178,7 @@ process_soils_isdasoil <- function(grid_points, output_dir_csv, output_dir_indiv
                  stringsAsFactors = FALSE)
     })
     profile_df <- do.call(rbind, rows)
+    profile_df <- soil_usda_hydraulics(profile_df)
     format_dssat_soil_isdasoil(profile_df, output_dir_individual)
     results[[length(results) + 1]] <- profile_df
   }

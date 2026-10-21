@@ -1,0 +1,26 @@
+testthat::test_that("optional PTF bridge preserves scientific precision", {
+  python <- Sys.getenv("CROPMODEL_PYTHON", "")
+  testthat::skip_if(!nzchar(python), "Set CROPMODEL_PYTHON for bridge contract")
+  df <- data.frame(sand=40.123456789, silt=39.876543211, clay=20,
+                   soc_pct=1.123456789, bdod=1.4, depth_mid_cm=15)
+  result <- predict_soil_hydraulics(df, method="saxton_rawls")
+  expected <- soil_saxton_rawls(df$sand,df$clay,df$soc_pct*1.724,policy="strict")
+  for (field in c("SLLL","SDUL","SSAT"))
+    testthat::expect_equal(result[[field]],expected[[field]],tolerance=1e-12)
+  record <- jsonlite::fromJSON(result$ptf_provenance)
+  testthat::expect_false(record$uses_retention_predictors)
+  testthat::expect_equal(record$output_basis,"fine_earth")
+})
+
+testthat::test_that("supplied values need no optional PTF dependency", {
+  testthat::skip_if(!nzchar(Sys.getenv("CROPMODEL_PYTHON", "")))
+  df <- data.frame(SLLL=.123456789, SDUL=.234567891, SSAT=.456789123)
+  result <- fill_soil_hydraulics(df,method="rosetta")
+  for (field in names(df)) testthat::expect_equal(result[[field]],df[[field]],tolerance=1e-12)
+  native <- soil_resolve_layer(c(as.list(df),list(ptf_method="rosetta")),policy="strict")
+  testthat::expect_equal(native$SDUL,df$SDUL,tolerance=1e-12)
+  mixed <- rbind(transform(df,ptf_method="rosetta"),transform(df,ptf_method="saxton_rawls"))
+  resolved <- soil_resolve_frame(mixed,policy="strict")
+  testthat::expect_equal(resolved$SLLL,mixed$SLLL,tolerance=1e-12)
+  testthat::expect_equal(resolved$ptf_method,mixed$ptf_method)
+})

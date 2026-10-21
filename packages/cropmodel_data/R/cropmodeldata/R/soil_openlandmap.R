@@ -45,8 +45,9 @@ OLM_LAYERS <- data.frame(bottom = c(30, 60, 100), center = c(15, 45, 80))
 .olm_nearest <- function(assets, target) assets$href[which.min(abs(assets$mid - target))]
 
 .olm_sample <- function(url, pts_vect) {
-  r <- tryCatch(terra::rast(paste0("/vsicurl/", url)), error = function(e) NULL)
-  if (is.null(r)) return(rep(NA_real_, nrow(pts_vect)))
+  r <- terra::rast(paste0("/vsicurl/", url))
+  if (!nzchar(terra::crs(r))) stop("Soil raster has no CRS: ", url)
+  pts_vect <- terra::project(pts_vect, terra::crs(r))
   v <- terra::extract(r, pts_vect, ID = FALSE)[, 1]
   nd <- terra::NAflag(r)
   if (!is.na(nd)) v[v == nd] <- NA_real_
@@ -80,10 +81,9 @@ process_soils_openlandmap <- function(grid_points, output_csv_path, output_sol_d
                             sand = sand, clay = clay, silt = silt,
                             bdod = bd, soc_pct = soc_pct, cfvo = 0)
   }
-  df <- do.call(rbind, rows)
-  df <- df[complete.cases(df[, c("sand", "clay", "bdod", "soc_pct")]), ]
-  if (!nrow(df)) stop("No usable OpenLandMap data sampled. Check connectivity / coordinates.")
+  df <- soil_complete_profiles(do.call(rbind, rows), OLM_LAYERS$bottom,
+    c("sand", "clay", "bdod", "soc_pct"), "OpenLandMap")
   df <- soil_add_physics(df)
-  soil_write_mapping(ids, output_csv_path)
   soil_write_profiles(df, output_sol_dir, "OpenLandMap (OpenGeoHub)", "STAC COG sampling")
+  soil_write_mapping(unique(df$ID), output_csv_path)
 }

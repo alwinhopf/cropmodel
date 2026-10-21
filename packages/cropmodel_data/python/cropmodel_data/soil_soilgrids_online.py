@@ -46,40 +46,10 @@ _DEPTH_BOTTOMS = [5,   15,   30,   60,   100,   200]
 # 1. Physics (Saxton & Rawls 2006)
 # ---------------------------------------------------------------------------
 
-def _calculate_soil_physics(sand_pct: float, clay_pct: float,
-                             om_pct: float) -> Dict[str, float]:
-    """
-    Return SLLL (wilting point), SDUL (field capacity), SSAT (saturation)
-    as volumetric fractions.  Mirrors ``calculate_soil_physics`` in R.
-    """
-    S  = sand_pct / 100.0
-    C  = clay_pct / 100.0
-    OM = om_pct
-
-    theta_1500t = (-0.024 * S + 0.487 * C + 0.006 * OM
-                   + 0.005 * S * OM - 0.013 * C * OM
-                   + 0.068 * S * C + 0.031)
-    SLLL = theta_1500t + (0.14 * theta_1500t - 0.02)
-    # Floor wilting point at 0.02 (see soil_ssurgo.py): Saxton-Rawls can yield
-    # SLLL <= 0 on very sandy soils, which SIGFPEs DSSAT's water balance.
-    SLLL = max(SLLL, 0.02)
-
-    theta_33t = (-0.251 * S + 0.195 * C + 0.011 * OM
-                 + 0.006 * S * OM - 0.027 * C * OM
-                 + 0.452 * S * C + 0.299)
-    SDUL = theta_33t + (1.283 * theta_33t**2 - 0.374 * theta_33t - 0.015)
-    # Keep a usable plant-available-water gap (see soil_ssurgo.py): on near-pure-
-    # sand layers SDUL lands barely above the floored SLLL, and a DUL-LL gap
-    # < ~0.04 SIGFPEs DSSAT's water balance mid-season. Enforce DUL-LL >= 0.04.
-    SDUL = max(SDUL, SLLL + 0.04)
-
-    theta_s33t = (0.278 * S + 0.034 * C + 0.022 * OM
-                  - 0.018 * S * OM - 0.027 * C * OM
-                  - 0.584 * S * C + 0.078)
-    theta_s33 = theta_s33t + (0.636 * theta_s33t - 0.107)
-    SSAT = SDUL + theta_s33 - 0.097 * S + 0.043
-
-    return {"SLLL": float(SLLL), "SDUL": float(SDUL), "SSAT": float(SSAT)}
+def _calculate_soil_physics(sand_pct, clay_pct, om_pct):
+    """Shared published PTF with explicitly configured compatibility policy."""
+    from .soil_hydraulics import saxton_rawls
+    return saxton_rawls(sand_pct, clay_pct, om_pct)
 
 
 # ---------------------------------------------------------------------------
@@ -98,6 +68,20 @@ def _format_dssat_sol_file(site_data: pd.DataFrame, output_dir: str,
     if site_data.empty:
         raise ValueError("No soil layers found for this ID.")
 
+    site_data = site_data.copy()
+    numeric = ("latitude", "longitude", "depth_bottom", "depth_center", "sand", "clay",
+               "silt", "bdod", "soc_pct", "cfvo", "SLLL", "SDUL", "SSAT", "SSKS")
+    for column in numeric:
+        if column in site_data:
+            site_data[column] = pd.to_numeric(site_data[column], errors="coerce")
+    depths = site_data["depth_bottom"].to_numpy(dtype=float)
+    centers = site_data["depth_center"].to_numpy(dtype=float)
+    if (len(depths) > 19 or not np.isfinite(depths).all() or
+            (depths <= 0).any() or (depths != np.floor(depths)).any() or
+            len(set(depths)) != len(depths) or not np.isfinite(centers).all() or
+            (centers < 0).any() or (centers > depths).any()):
+        raise ValueError("Invalid soil layer depths or centers; require unique positive integer depth bottoms (at most 19)")
+
     critical = ["sand", "clay", "bdod", "soc_pct"]
     if not np.isfinite(site_data[critical].to_numpy(dtype=float)).all():
         raise ValueError(
@@ -106,7 +90,7 @@ def _format_dssat_sol_file(site_data: pd.DataFrame, output_dir: str,
                 for row in site_data.loc[~np.isfinite(site_data[col].to_numpy(dtype=float))].itertuples())
         )
 
-    if ((site_data["bdod"] <= 0).any() or
+    if ((site_data["bdod"] <= 0).any() or (site_data["bdod"] > 3).any() or
             ((site_data[["sand", "clay", "soc_pct"]] < 0) |
              (site_data[["sand", "clay", "soc_pct"]] > 100)).any().any()):
         raise ValueError("Invalid required soil physical attributes; source no-data must remain missing")
@@ -169,8 +153,15 @@ def _format_dssat_sol_file(site_data: pd.DataFrame, output_dir: str,
         )
     lines.append("")
 
-    with open(path, "w") as fh:
-        fh.write("\n".join(lines) + "\n")
+    # Validate serialized precision/columns before replacing a usable prior file.
+    from .soil_validation import _soil_lines_issue
+    from .weather_gridded_common import atomic_write_weather
+    issue = _soil_lines_issue(lines)
+    if issue:
+        raise ValueError(issue)
+    atomic_write_weather(path, "\n".join(lines) + "\n")
+    from .soil_hydraulics import write_provenance
+    write_provenance(site_data, path, source_name)
 
 
 # ---------------------------------------------------------------------------
@@ -467,18 +458,7 @@ def process_soils_soilgrids_online(
     wide_df["bdod"]    = wide_df["bdod"]  / 100.0   # cg/cm³ → g/cm³
     wide_df["cfvo"]    = wide_df["cfvo"]  / 10.0    # cm³/dm³ → %
 
-    # Calculate physics row-by-row
-    physics_rows = wide_df.apply(
-        lambda r: pd.Series(
-            _calculate_soil_physics(
-                float(r["sand"]) if not pd.isna(r["sand"]) else 40.0,
-                float(r["clay"]) if not pd.isna(r["clay"]) else 20.0,
-                float(r["om_pct"]) if not pd.isna(r["om_pct"]) else 1.0,
-            )
-        ),
-        axis=1,
-    )
-    processed_df = pd.concat([wide_df, physics_rows], axis=1)
+    processed_df = wide_df
 
     # Join coordinates back
     coords_df = grid_wgs84[[id_col, "lon_wgs84", "lat_wgs84"]].rename(
@@ -493,13 +473,6 @@ def process_soils_soilgrids_online(
     # -----------------------------------------------------------------------
     # Write outputs
     # -----------------------------------------------------------------------
-    # 1. Mapping CSV
-    mapping_df = pd.DataFrame({
-        id_col: grid_wgs84[id_col].values,
-        "SOIL_ID": grid_wgs84[id_col].values,
-    })
-    mapping_df.to_csv(soilfile_csv_path, index=False)
-
     # 2. Individual SOL files with error logging
     os.makedirs(output_sol_dir, exist_ok=True)
     log_path = os.path.join(output_sol_dir, "soil_processing_errors.log")
@@ -510,10 +483,16 @@ def process_soils_soilgrids_online(
     print(f"Writing {len(unique_ids)} potential .SOL files to: {output_sol_dir}")
 
     success = errors = 0
+    written_ids = []
     for uid in unique_ids:
         subset = final_df[final_df["ID"] == uid].copy()
         try:
+            from .soil_hydraulics import resolve_frame
+            if sorted(subset.depth_bottom.tolist()) != [5, 15, 30, 60, 100, 200]:
+                raise ValueError("Incomplete SoilGrids profile; no missing horizons are invented")
+            subset = resolve_frame(subset)
             _format_dssat_sol_file(subset, output_sol_dir, source_tag=mode)
+            written_ids.append(uid)
             success += 1
         except Exception as exc:
             msg = f"ID: {uid} | Error: {exc}"
@@ -522,5 +501,9 @@ def process_soils_soilgrids_online(
                 lf.write(msg + "\n")
             errors += 1
 
+    if not written_ids:
+        raise ValueError("No complete SoilGrids profiles were published; see soil_processing_errors.log")
+    from .weather_gridded_common import atomic_write_weather
+    atomic_write_weather(soilfile_csv_path, pd.DataFrame({id_col: written_ids, "SOIL_ID": written_ids}).to_csv(index=False))
     print(f"SoilGrids processing complete. Success: {success}, Errors: {errors}")
     print(f"Check {log_path} for details on skipped points.")

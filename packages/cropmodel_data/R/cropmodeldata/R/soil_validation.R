@@ -34,9 +34,9 @@ soil_file_issue <- function(path) {
         return("SOIL.SOL has invalid fixed-width layer fields; regenerate the derived SOL with the corrected writer")
       }
       hydraulic <- values[match(c("SLLL", "SDUL", "SSAT"), fields)]
-      if (any(!is.finite(hydraulic)) || hydraulic[1] < 0 ||
+      if (any(!is.finite(hydraulic)) || hydraulic[1] <= 0 ||
           hydraulic[1] >= hydraulic[2] || hydraulic[2] >= hydraulic[3] || hydraulic[3] > 1)
-        return("SOIL.SOL has invalid or missing hydraulic limits (require 0 <= SLLL < SDUL < SSAT <= 1)")
+        return("SOIL.SOL has invalid or missing hydraulic limits (require 0 < SLLL < SDUL < SSAT <= 1)")
       depths <- c(depths, depth)
     }
     if (!length(depths)) return("SOIL.SOL has no parseable SLB layer depths")

@@ -121,7 +121,13 @@ def _is_leap(year: int) -> bool:
 
 def create_grid_points(boundary_shape: gpd.GeoDataFrame,
                        spacing_m: int,
-                       output_path: str) -> gpd.GeoDataFrame:
+                       output_path: str, grid_boundary_selection: str = 'centre_inside',
+                       grid_crs: str = 'EPSG:6933') -> gpd.GeoDataFrame:
+    if grid_boundary_selection == 'cell_intersection':
+        return create_master_grid_points(boundary_shape, spacing_m, output_path,
+            grid_crs=grid_crs, grid_boundary_selection=grid_boundary_selection)
+    if grid_boundary_selection != 'centre_inside':
+        raise ValueError('grid_boundary_selection must be centre_inside or cell_intersection')
     if spacing_m <= 0:
         raise ValueError("spacing_m must be a positive distance in metres")
     if boundary_shape.empty or boundary_shape.crs is None:
@@ -170,7 +176,9 @@ def create_master_grid_points(boundary_shape: gpd.GeoDataFrame,
                               grid_crs: str = "EPSG:6933",
                               origin_x: float = 0.0,
                               origin_y: float = 0.0,
-                              chunk_rows: int = 256) -> gpd.GeoDataFrame:
+                              chunk_rows: int = 256,
+                              grid_boundary_selection: str = 'centre_inside',
+                              coverage_spacing_m: float | None = None) -> gpd.GeoDataFrame:
     """Create a persistent, origin-anchored master point lattice.
 
     Unlike :func:`create_grid_points`, the lattice origin and CRS do not depend
@@ -178,6 +186,11 @@ def create_master_grid_points(boundary_shape: gpd.GeoDataFrame,
     reproducible basis for selecting exact nested subsets in later runs.
     """
     spacing_m = float(spacing_m)
+    if grid_boundary_selection not in ('centre_inside', 'cell_intersection'):
+        raise ValueError('grid_boundary_selection must be centre_inside or cell_intersection')
+    coverage = spacing_m if coverage_spacing_m is None else float(coverage_spacing_m)
+    if not math.isfinite(coverage) or coverage < spacing_m:
+        raise ValueError('coverage_spacing_m must be finite and at least the master spacing')
     if not math.isfinite(spacing_m) or spacing_m <= 0:
         raise ValueError("spacing_m must be a positive distance in metres")
     if boundary_shape.empty or boundary_shape.crs is None:
@@ -192,6 +205,13 @@ def create_master_grid_points(boundary_shape: gpd.GeoDataFrame,
     except Exception as exc:  # noqa: BLE001
         raise ValueError(f"Could not project boundary to master_grid_crs={grid_crs!r}: {exc}") from exc
     minx, miny, maxx, maxy = projected.total_bounds
+    if grid_boundary_selection == 'cell_intersection':
+        from pyproj import CRS
+        crs = CRS.from_user_input(grid_crs)
+        if not crs.is_projected or any(abs(a.unit_conversion_factor-1) > 1e-9 for a in crs.axis_info):
+            raise ValueError('cell_intersection requires a projected CRS in metres')
+        minx -= coverage/2; miny -= coverage/2
+        maxx += coverage/2; maxy += coverage/2
     col_min = math.ceil((minx - origin_x) / spacing_m)
     col_max = math.floor((maxx - origin_x) / spacing_m)
     row_min = math.ceil((miny - origin_y) / spacing_m)
@@ -222,7 +242,16 @@ def create_master_grid_points(boundary_shape: gpd.GeoDataFrame,
             geometry=gpd.points_from_xy(xs, ys),
             crs=grid_crs,
         )
-        keep = candidates.geometry.intersects(boundary_union)
+        if grid_boundary_selection == 'cell_intersection':
+            from shapely import box as vector_box
+            from shapely import intersection, area
+            keep = candidates.geometry.intersects(boundary_union).to_numpy(copy=True)
+            outside = ~keep
+            footprints = vector_box(xs[outside]-coverage/2, ys[outside]-coverage/2,
+                                    xs[outside]+coverage/2, ys[outside]+coverage/2)
+            keep[outside] = area(intersection(footprints,boundary_union)) > 0
+        else:
+            keep = candidates.geometry.intersects(boundary_union)
         if keep.any():
             chunks.append(candidates.loc[keep].copy())
     inside = (
@@ -234,6 +263,11 @@ def create_master_grid_points(boundary_shape: gpd.GeoDataFrame,
 
     inside = inside.sort_values([MASTER_ROW_COLUMN, MASTER_COL_COLUMN]).reset_index(drop=True)
     inside[POINT_ID_COLUMN] = [f"{i + 1:08d}" for i in range(len(inside))]
+    if grid_boundary_selection == 'cell_intersection':
+        from pyproj import CRS
+        inside['BND_MODE'] = grid_boundary_selection
+        inside['COVER_M'] = coverage
+        inside['GRID_CRS'] = CRS.from_user_input(grid_crs).to_string()
     inside = inside.to_crs("EPSG:4326")
     inside[LAT_COLUMN] = inside.geometry.y.round(6)
     inside[LONG_COLUMN] = inside.geometry.x.round(6)
@@ -250,12 +284,16 @@ def derive_nested_grid_points(master_grid: gpd.GeoDataFrame,
                               output_path: str,
                               master_spacing_m: int | None = None,
                               phase_row: int = 0,
-                              phase_col: int = 0) -> gpd.GeoDataFrame:
+                              phase_col: int = 0,
+                              grid_boundary_selection: str = 'centre_inside',
+                              boundary_shape: gpd.GeoDataFrame | None = None) -> gpd.GeoDataFrame:
     """Select an exact nested point subset from a master lattice.
 
     Target spacing must be an integer multiple of the master spacing.  Stable
     master IDs and coordinates are retained across every derived resolution.
     """
+    if grid_boundary_selection not in ('centre_inside', 'cell_intersection'):
+        raise ValueError('grid_boundary_selection must be centre_inside or cell_intersection')
     required = {MASTER_ROW_COLUMN, MASTER_COL_COLUMN, POINT_ID_COLUMN}
     missing = sorted(required - set(master_grid.columns))
     if missing:
@@ -286,6 +324,29 @@ def derive_nested_grid_points(master_grid: gpd.GeoDataFrame,
     cols = pd.to_numeric(master_grid[MASTER_COL_COLUMN], errors="raise").astype(np.int64)
     keep = ((rows - int(phase_row)) % factor == 0) & ((cols - int(phase_col)) % factor == 0)
     derived = master_grid.loc[keep].copy()
+    if grid_boundary_selection == 'cell_intersection':
+        if boundary_shape is None or boundary_shape.empty or boundary_shape.crs is None:
+            raise ValueError('cell_intersection derivation requires boundary_shape')
+        if not {'BND_MODE','COVER_M','GRID_CRS'}.issubset(master_grid.columns):
+            raise ValueError('Regenerate master grid with cell_intersection and sufficient coverage_spacing_m')
+        if (not master_grid.BND_MODE.eq('cell_intersection').all()
+                or not (pd.to_numeric(master_grid.COVER_M) >= target_spacing_m).all()
+                or master_grid.GRID_CRS.nunique()!=1):
+            raise ValueError('Master grid boundary mode/coverage is incompatible; regenerate it')
+        metric = derived.to_crs(master_grid.GRID_CRS.iloc[0])
+        domain = boundary_shape.to_crs(metric.crs).geometry.union_all()
+        from shapely import box as vector_box, intersection, area
+        x,y=metric.geometry.x.to_numpy(),metric.geometry.y.to_numpy()
+        half=target_spacing_m/2
+        # Round-trip projection noise must not create edge-touch-only cells.
+        x=np.round(x,6);y=np.round(y,6)
+        positive=metric.geometry.intersects(domain).to_numpy(copy=True)
+        outside=~positive
+        positive[outside]=area(intersection(vector_box(x[outside]-half,y[outside]-half,
+                                                       x[outside]+half,y[outside]+half),domain)) > 0
+        derived=derived.loc[positive].copy()
+    elif 'BND_MODE' in master_grid and master_grid.BND_MODE.eq('cell_intersection').any():
+        raise ValueError('Intersection masters require cell_intersection derivation; regenerate a centre_inside master')
     if derived.empty:
         raise RuntimeError(
             f"No nested points selected at {target_spacing_m:g} m; check the master-grid phase/origin."

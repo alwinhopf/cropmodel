@@ -19,11 +19,15 @@ process_soils_slga <- function(grid_points, slga_raster_dir, output_csv_path,
     clay <- soil_sample_raster(soil_find_raster(slga_raster_dir, "clay", d$token), pts_vect)
     silt_p <- soil_find_raster(slga_raster_dir, "silt", d$token)
     silt <- if (!is.na(silt_p)) soil_sample_raster(silt_p, pts_vect) else 100 - sand - clay
-    bd <- soil_sample_raster(soil_find_raster(slga_raster_dir, c("bulk"), d$token), pts_vect)
+    bd_path <- soil_find_raster(slga_raster_dir, "bulk", d$token)
+    if (is.na(bd_path)) bd_path <- soil_find_raster(slga_raster_dir, "bd", d$token)
+    bd <- soil_sample_raster(bd_path, pts_vect)
     bd_scales <- c("g/cm3" = 1, "cg/cm3" = .01, "kg/m3" = .001)
     if (!bulk_density_units %in% names(bd_scales)) stop("Unsupported bulk-density units")
     bd <- bd * bd_scales[[bulk_density_units]]
-    soc <- soil_sample_raster(soil_find_raster(slga_raster_dir, c("organic", "carbon"), d$token), pts_vect)
+    soc_path <- soil_find_raster(slga_raster_dir, c("organic", "carbon"), d$token)
+    if (is.na(soc_path)) soc_path <- soil_find_raster(slga_raster_dir, "soc", d$token)
+    soc <- soil_sample_raster(soc_path, pts_vect)
     if (!soc_units %in% c("percent", "g/kg")) stop("soc_units must be percent or g/kg")
     soc_pct <- if (soc_units == "g/kg") soc / 10 else soc
     rows[[j]] <- data.frame(ID = ids, latitude = lats, longitude = lons,
@@ -31,14 +35,10 @@ process_soils_slga <- function(grid_points, slga_raster_dir, output_csv_path,
                             sand = sand, clay = clay, silt = silt,
                             bdod = bd, soc_pct = soc_pct, cfvo = 0)
   }
-  df <- do.call(rbind, rows)
-  df <- df[complete.cases(df[, c("sand", "clay", "bdod", "soc_pct")]), ]
-  if (!nrow(df)) stop("No usable SLGA soil data extracted. Check raster names and coordinates.")
-  counts <- table(df$ID)
-  ids <- names(counts)[counts == nrow(depth_specs)]
-  df <- df[df$ID %in% ids, ]
-  if (!nrow(df)) stop("No complete SLGA profiles; missing required layers")
+  df <- soil_complete_profiles(do.call(rbind, rows), depth_specs$bottom,
+    c("sand", "clay", "bdod", "soc_pct"), "SLGA")
+  ids <- unique(df$ID)
   df <- soil_add_physics(df)
-  soil_write_mapping(ids, output_csv_path)
   soil_write_profiles(df, output_sol_dir, source_name, source_tag)
+  soil_write_mapping(ids, output_csv_path)
 }

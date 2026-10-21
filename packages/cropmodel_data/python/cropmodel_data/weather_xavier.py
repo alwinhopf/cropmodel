@@ -54,66 +54,27 @@ def _calc_amp(df):
 
 def _tdew_from_rh(tmean_c, rh_pct):
     """Dew-point (°C) from mean temperature + relative humidity (Magnus)."""
-    t = np.asarray(tmean_c, dtype=float)
-    rh = np.clip(np.asarray(rh_pct, dtype=float), 1.0, 100.0)
-    a, b = 17.625, 243.04
-    with np.errstate(invalid="ignore", divide="ignore"):
-        gamma = np.log(rh / 100.0) + (a * t) / (b + t)
-        return (b * gamma) / (a - gamma)
+    from .weather_gridded_common import tdew_from_rh
+    return tdew_from_rh(tmean_c, rh_pct)
 
 
 def _find_var_files(nc_dir, token):
     """All Xavier NetCDFs for a variable token (filenames may be year-partitioned)."""
-    if not nc_dir or not os.path.isdir(nc_dir):
-        return []
-    hits = []
-    for f in sorted(glob.glob(os.path.join(nc_dir, "*.nc"))):
-        base = os.path.basename(f)
-        # Xavier names start with the variable, e.g. 'Tmax_...nc' / 'pr_...nc'.
-        if base.startswith(f"{token}_") or f"_{token}_" in base or base == f"{token}.nc":
-            hits.append(f)
-    return hits
+    from .weather_gridded_common import find_nc_files
+    return find_nc_files(nc_dir, [token])
 
 
 def _extract_points(paths, dssat_var, ids, lats, lons, year_start, year_end):
     """Per-point daily series ({pid: {YYYYDOY: value}}) across one variable's files."""
-    import xarray as xr
-    out = {pid: {} for pid in ids}
-    pts_lat = xr.DataArray(np.asarray(lats), dims="points")
-    pts_lon = xr.DataArray(np.asarray(lons), dims="points")
-    for path in paths:
-        with xr.open_dataset(path) as ds:
-            ds = ds.load()
-            dv = next((v for v in ds.data_vars), None)
-            if dv is None or "time" not in ds.coords:
-                continue
-            latname = "latitude" if "latitude" in ds.coords else ("lat" if "lat" in ds.coords else None)
-            lonname = "longitude" if "longitude" in ds.coords else ("lon" if "lon" in ds.coords else None)
-            if latname is None or lonname is None:
-                continue
-            times = pd.to_datetime(ds["time"].values)
-            ysel = (times.year >= year_start) & (times.year <= year_end)
-            if not ysel.any():
-                continue
-            da = ds[dv].isel(time=np.where(ysel)[0])
-            times = times[ysel]
-            sel = da.sel({latname: pts_lat, lonname: pts_lon}, method="nearest")
-            vals = np.asarray(sel.values)
-            if vals.ndim == 1:
-                vals = vals.reshape(len(times), 1) if vals.shape[0] == len(times) else vals.reshape(1, -1).T
-            elif vals.shape[0] != len(times):
-                vals = vals.T
-            date_codes = [f"{t.year}{t.dayofyear:03d}" for t in times]
-            for j, pid in enumerate(ids):
-                col = vals[:, j]
-                good = np.isfinite(col)
-                out[pid].update({dc: float(v) for dc, v, g in zip(date_codes, col, good) if g})
-    return out
+    from .weather_gridded_common import extract_netcdf_series
+    kinds = {"TMAX": "temp", "TMIN": "temp", "RAIN": "rain", "SRAD": "srad", "RH2M": "rh", "WIND": "wind"}
+    return extract_netcdf_series(paths, [_XAVIER_VARS[dssat_var]], ids, lats, lons,
+                                 year_start, year_end, kinds[dssat_var], wind_height_m=2)
 
 
 def _write_wth(df, pid, lat, lon, output_dir):
     from .weather_gridded_common import validate_daily_forcing
-    validate_daily_forcing(df)
+    df = validate_daily_forcing(df)
     tav = _calc_tav(df)
     amp = _calc_amp(df)
     header = (

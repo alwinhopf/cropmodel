@@ -213,7 +213,8 @@ def _process_point(args: dict):
     q_prop = (
         "SELECT component.mukey, component.cokey, component.comppct_r, "
         "chorizon.hzdept_r, chorizon.hzdepb_r, chorizon.claytotal_r, "
-        "chorizon.sandtotal_r, chorizon.om_r, chorizon.dbthirdbar_r "
+        "chorizon.sandtotal_r, chorizon.om_r, chorizon.dbthirdbar_r, "
+        "chorizon.wfifteenbar_r, chorizon.wthirdbar_r, chorizon.wtenthbar_r "
         "FROM component INNER JOIN chorizon ON component.cokey = chorizon.cokey "
         f"WHERE component.mukey IN {_format_in(mukeys)}"
     )
@@ -236,26 +237,28 @@ def _process_point(args: dict):
     for col in ["hzdept_r", "hzdepb_r", "claytotal_r", "sandtotal_r", "om_r", "dbthirdbar_r", "comppct_r"]:
         props_df[col] = pd.to_numeric(props_df[col], errors="coerce")
 
-    # 4. Aggregate per layer + Saxton & Rawls (shared with SSURGO).
+    from .soil_hydraulics import predictor, usda_layer, usda_conductivity
+    # Hydraulic aggregation
     layer_rows = []
     for (top, bot) in valid_layers:
         agg = _calc_layer_props(props_df, top, bot)
         if agg is None:
             continue
-        clay = float(agg["clay_pct"]) if not np.isnan(agg["clay_pct"]) else 20.0
-        sand = float(agg["sand_pct"]) if not np.isnan(agg["sand_pct"]) else 40.0
-        om = float(agg["om_pct"]) if not np.isnan(agg["om_pct"]) else 1.0
-        bd = float(agg["bulk_density"]) if not np.isnan(agg["bulk_density"]) else 1.4
+        clay = predictor(agg["clay_pct"], 20, "clay_pct")
+        sand = predictor(agg["sand_pct"], 40, "sand_pct")
+        om = predictor(agg["om_pct"], 1, "om_pct")
+        bd = predictor(agg["bulk_density"], 1.4, "bulk_density")
         silt = max(0.0, 100.0 - clay - sand)
-        SLLL, SDUL, SSAT = _saxton_rawls(sand, clay, om)
-        SSKS = _saxton_rawls_ssks(SSAT, SDUL, SLLL, cf=0.0, bd=bd)
+        hydraulic = usda_layer(agg, sand, clay, om)
+        SLLL, SDUL, SSAT = (hydraulic[k] for k in ("SLLL", "SDUL", "SSAT"))
+        SSKS = usda_conductivity(agg, hydraulic, sand, clay, om)
         layer_rows.append({
             "ID": ID, "latitude": lat, "longitude": lon,
             "depth_top": top, "depth_bottom": bot,
             "clay_pct": clay, "sand_pct": sand, "silt_pct": silt,
             "om_pct": om, "bulk_density": bd,
             "SLLL": SLLL, "SDUL": SDUL, "SSAT": SSAT,
-            "SSKS": SSKS,
+            "SSKS": SSKS, "hydraulic_provenance": hydraulic["hydraulic_provenance"],
         })
 
     if not layer_rows:

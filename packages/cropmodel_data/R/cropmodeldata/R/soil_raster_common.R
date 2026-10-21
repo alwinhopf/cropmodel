@@ -10,19 +10,39 @@ soil_find_raster <- function(root, tokens, depth_token = NULL) {
   files <- list.files(root, pattern = "\\.(tif|tiff|vrt)$", full.names = TRUE,
                       recursive = TRUE, ignore.case = TRUE)
   base <- tolower(basename(files))
-  hit <- Reduce(`&`, lapply(tolower(tokens), function(t) grepl(t, base, fixed = TRUE)))
+  # Match literal property tokens, not substrings (sat must not select ksat).
+  hit <- Reduce(`&`, lapply(tolower(tokens), function(t)
+    grepl(paste0("(^|[^a-z0-9])\\Q", t, "\\E($|[^a-z0-9])"), base, perl = TRUE)))
   if (!is.null(depth_token)) {
-    d1 <- tolower(depth_token); d2 <- gsub("_", "-", d1, fixed = TRUE)
-    hit <- hit & (grepl(d1, base, fixed = TRUE) | grepl(d2, base, fixed = TRUE))
+    depth_pattern <- paste0("(^|[^a-z0-9])", gsub("_", "[_-]", tolower(depth_token), fixed = TRUE), "(cm)?($|[^a-z0-9])")
+    hit <- hit & grepl(depth_pattern, base)
   }
+  if (sum(hit) > 1L) stop("Ambiguous soil rasters: ", paste(files[hit], collapse = ", "))
   if (any(hit)) files[which(hit)[1]] else NA_character_
 }
 
 soil_sample_raster <- function(path, pts_vect, scale = 1) {
   if (is.na(path) || !file.exists(path)) return(rep(NA_real_, nrow(pts_vect)))
-  vals <- tryCatch(as.numeric(terra::extract(terra::rast(path), pts_vect, ID = FALSE)[, 1]),
-                   error = function(e) rep(NA_real_, nrow(pts_vect)))
+  r <- terra::rast(path)
+  if (!nzchar(terra::crs(r))) stop("Soil raster has no CRS: ", path)
+  pts <- terra::project(pts_vect, terra::crs(r))
+  vals <- as.numeric(terra::extract(r, pts, ID = FALSE)[, 1])
   vals * scale
+}
+
+soil_complete_profiles <- function(df, expected_depths, required, source_name) {
+  for (column in union(required, "depth_bottom"))
+    df[[column]] <- suppressWarnings(as.numeric(as.character(df[[column]])))
+  accepted <- character()
+  for (pid in unique(df$ID)) {
+    profile <- df[df$ID == pid, , drop = FALSE]
+    if (identical(sort(profile$depth_bottom, na.last = TRUE), sort(as.numeric(expected_depths))) &&
+        all(is.finite(as.matrix(profile[, required, drop = FALSE])))) {
+      accepted <- c(accepted, pid)
+    } else warning(source_name, " point ", pid, ": incomplete profile; missing required layers/properties")
+  }
+  if (!length(accepted)) stop("No complete ", source_name, " profiles; missing required layers/properties")
+  df[df$ID %in% accepted, , drop = FALSE]
 }
 
 soil_texture_to_pct <- function(cls) {
@@ -36,7 +56,10 @@ soil_texture_to_pct <- function(cls) {
 }
 
 soil_write_mapping <- function(ids, output_csv_path) {
-  utils::write.csv(data.frame(ID = ids, SOIL_ID = ids), output_csv_path, row.names = FALSE)
+  stage <- tempfile(".mapping-", tmpdir = dirname(output_csv_path))
+  on.exit(unlink(stage), add = TRUE)
+  utils::write.csv(data.frame(ID = ids, SOIL_ID = ids), stage, row.names = FALSE)
+  if (!file.rename(stage, output_csv_path)) stop("Soil mapping publication failed")
 }
 
 soil_write_profiles <- function(df, output_sol_dir, source_name, source_tag) {
@@ -47,10 +70,5 @@ soil_write_profiles <- function(df, output_sol_dir, source_name, source_tag) {
 }
 
 soil_add_physics <- function(df) {
-  phys <- lapply(seq_len(nrow(df)), function(i)
-    calculate_soil_physics(df$sand[i], df$clay[i], df$soc_pct[i] * 1.724))
-  df$SLLL <- vapply(phys, `[[`, numeric(1), "SLLL")
-  df$SDUL <- vapply(phys, `[[`, numeric(1), "SDUL")
-  df$SSAT <- vapply(phys, `[[`, numeric(1), "SSAT")
-  df
+  soil_resolve_frame(df)
 }

@@ -99,64 +99,23 @@ def _backtransform(var: str, value: float) -> float:
     return float(10.0 ** value) if var in _LOG10_VARS else float(value)
 
 
-def _vg_theta(psi_kpa: float, theta_r: float, theta_s: float,
-              alpha: float, n: float) -> float:
-    """van Genuchten (1980) water content at matric potential *psi_kpa*.
-
-    theta(psi) = theta_r + (theta_s - theta_r) / [1 + (alpha*|psi|)^n]^(1-1/n)
-    *alpha* is already back-transformed to kPa^-1. Returns NaN if params are
-    unusable (n<=1 makes m<=0).
-    """
-    if not (n and n > 1.0) or any(pd.isna(v) for v in (theta_r, theta_s, alpha)):
-        return float("nan")
-    m = 1.0 - 1.0 / n
-    return theta_r + (theta_s - theta_r) / (1.0 + (alpha * abs(psi_kpa)) ** n) ** m
+def _vg_theta(psi_kpa, theta_r, theta_s, alpha, n):
+    from .soil_hydraulics import vg_theta
+    return vg_theta(psi_kpa, theta_r, theta_s, alpha, n, alpha_units="kPa^-1")
 
 
-def _saxton_rawls(sand_pct: float, clay_pct: float, om_pct: float) -> Dict[str, float]:
-    """Saxton & Rawls (2006) fallback when POLARIS van Genuchten params are
-    missing for a layer. Identical formulation to soil_soilgrids_online.py."""
-    S, C, OM = sand_pct / 100.0, clay_pct / 100.0, om_pct
-    t1500 = (-0.024 * S + 0.487 * C + 0.006 * OM + 0.005 * S * OM
-             - 0.013 * C * OM + 0.068 * S * C + 0.031)
-    lll = t1500 + (0.14 * t1500 - 0.02)
-    t33 = (-0.251 * S + 0.195 * C + 0.011 * OM + 0.006 * S * OM
-           - 0.027 * C * OM + 0.452 * S * C + 0.299)
-    dul = t33 + (1.283 * t33 ** 2 - 0.374 * t33 - 0.015)
-    ts33t = (0.278 * S + 0.034 * C + 0.022 * OM - 0.018 * S * OM
-             - 0.027 * C * OM - 0.584 * S * C + 0.078)
-    ts33 = ts33t + (0.636 * ts33t - 0.107)
-    sat = dul + ts33 - 0.097 * S + 0.043
-    return {"SLLL": lll, "SDUL": dul, "SSAT": sat}
+def _saxton_rawls(sand_pct, clay_pct, om_pct):
+    from .soil_hydraulics import saxton_rawls
+    return saxton_rawls(sand_pct, clay_pct, om_pct, policy="strict")
 
 
-def water_limits(theta_r, theta_s, alpha, n, *,
-                 sand=None, clay=None, om_pct=None) -> Dict[str, float]:
-    """DSSAT SLLL / SDUL / SSAT from the POLARIS van Genuchten curve, with a
-    Saxton-Rawls fallback and the standard ordering/PAW crash guards applied.
-
-    SLLL = theta(1500 kPa), SDUL = theta(33 kPa), SSAT = theta_s. The guards
-    enforce SLLL >= 0.02 and SLLL < SDUL < SSAT with a >= 0.04 gap, which DSSAT
-    requires (else IPSOIL / water-balance crashes -- see README C/B fixes).
-    """
-    lll = _vg_theta(PSI_LL_KPA, theta_r, theta_s, alpha, n)
-    dul = _vg_theta(PSI_DUL_KPA, theta_r, theta_s, alpha, n)
-    sat = float(theta_s) if not pd.isna(theta_s) else float("nan")
-
-    if any(pd.isna(v) for v in (lll, dul, sat)):
-        if None not in (sand, clay, om_pct) and not any(
-                pd.isna(v) for v in (sand, clay, om_pct)):
-            sr = _saxton_rawls(float(sand), float(clay), float(om_pct))
-            lll = sr["SLLL"] if pd.isna(lll) else lll
-            dul = sr["SDUL"] if pd.isna(dul) else dul
-            sat = sr["SSAT"] if pd.isna(sat) else sat
-        else:
-            raise ValueError("No usable van Genuchten or texture data for layer.")
-
-    lll = max(float(lll), _LL_FLOOR)
-    dul = max(float(dul), lll + _PAW_MIN)
-    sat = max(float(sat), dul + _PAW_MIN)
-    return {"SLLL": lll, "SDUL": dul, "SSAT": sat}
+def water_limits(theta_r, theta_s, alpha, n, *, sand=None, clay=None, om_pct=None, policy=None, provenance=False):
+    """Source curve/texture limits with explicit strict or legacy floor policy."""
+    from .soil_hydraulics import curve_limits
+    result = curve_limits(theta_r, theta_s, alpha, n, sand=sand, clay=clay, om_pct=om_pct, policy=policy)
+    if not provenance:
+        result.pop("hydraulic_provenance")
+    return result
 
 
 def _ssks_cmhr(ksat: float) -> float:
@@ -234,6 +193,8 @@ def _format_dssat_sol_file(site_data: pd.DataFrame, output_dir: str,
         if issue:
             raise ValueError(issue)
         os.replace(stage, path)
+        from .soil_hydraulics import write_provenance
+        write_provenance(site_data, path, source_name)
     finally:
         if os.path.exists(stage): os.unlink(stage)
 
@@ -492,7 +453,7 @@ def process_soils_polaris(
         try:
             lim = subset.apply(lambda r: pd.Series(water_limits(
                 r["theta_r"], r["theta_s"], r["alpha"], r["n"],
-                sand=r["sand"], clay=r["clay"], om_pct=r["om"])), axis=1)
+                sand=r["sand"], clay=r["clay"], om_pct=r["om"], provenance=True)), axis=1)
             subset = pd.concat([subset, lim], axis=1)
             _format_dssat_sol_file(subset, output_sol_dir, source_tag=stat)
             success += 1

@@ -85,6 +85,8 @@ def _load_lucas(lucas_csv: str, col_map: Optional[dict]) -> pd.DataFrame:
 
 
 def _write_sol(profile: pd.DataFrame, output_dir: str) -> None:
+    from .soil_ssurgo import _validate_usda_profile
+    _validate_usda_profile(profile)
     soil_id = str(profile["ID"].iloc[0])
     lat = profile["latitude"].iloc[0]
     lon = profile["longitude"].iloc[0]
@@ -119,8 +121,14 @@ def _write_sol(profile: pd.DataFrame, output_dir: str) -> None:
             f"   -99   -99   -99   -99   -99   -99"
         )
     lines.append("")
-    with open(path, "w") as fh:
-        fh.write("\n".join(lines) + "\n")
+    from .soil_validation import _soil_lines_issue
+    from .weather_gridded_common import atomic_write_weather
+    from .soil_hydraulics import write_provenance
+    issue = _soil_lines_issue(lines)
+    if issue:
+        raise ValueError(issue)
+    atomic_write_weather(path, "\n".join(lines) + "\n")
+    write_provenance(profile, path, "lucas")
 
 
 def process_soils_lucas(
@@ -185,7 +193,8 @@ def process_soils_lucas(
         rec = lucas.iloc[k]
         clay = float(rec["clay"]); sand = float(rec["sand"])
         silt = float(rec["silt"]) if np.isfinite(rec["silt"]) else max(0.0, 100 - clay - sand)
-        om = float(rec["oc"]) / 10.0 * 1.724 if np.isfinite(rec["oc"]) else 1.0  # OC g/kg -> OC% -> OM%
+        from .soil_hydraulics import predictor
+        om = predictor(rec["oc"] / 10.0 * 1.724, 1.0, "om_pct")  # OC g/kg -> OC% -> OM%
         SLLL, SDUL, SSAT = _saxton_rawls(sand, clay, om)
         bd = max(0.9, min(1.8, (1.0 - SSAT) * 2.65))   # estimate BD from porosity (no measured BD in LUCAS)
         SSKS = _saxton_rawls_ssks(SSAT, SDUL, SLLL, cf=0.0, bd=bd)
@@ -200,6 +209,11 @@ def process_soils_lucas(
                 "SSKS": SSKS,
             })
         profile_df = pd.DataFrame(rows)
+        from .soil_hydraulics import usda_layer
+        for i, layer in profile_df.iterrows():
+            resolved = usda_layer({}, layer.sand_pct, layer.clay_pct, layer.om_pct)
+            for key, value in resolved.items():
+                profile_df.loc[i, key] = value
         _write_sol(profile_df, output_dir_individual)
         results.append(profile_df)
 

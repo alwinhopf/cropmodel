@@ -74,5 +74,5 @@ def process_soils_wosis(
         rows.append(sub)
     out = add_physics_texture(pd.concat(rows, ignore_index=True))
     pd.DataFrame({"ID": ids, "profile_id": selected["profile_id"].values, "distance_km": distances}).to_csv(output_csv_path + ".provenance.csv", index=False)
-    write_mapping(ids, output_csv_path)
     write_profiles(out, output_sol_dir, "WoSIS processed point profiles", "nearest processed profile")
+    write_mapping(ids, output_csv_path)

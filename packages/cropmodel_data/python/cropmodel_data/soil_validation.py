@@ -50,8 +50,8 @@ def _soil_lines_issue(lines):
             hydraulic = {f.group(): float(row[start:end]) for f, start, end in zip(fields, starts, ends)
                          if f.group() in ("SLLL", "SDUL", "SSAT")}
             if (set(hydraulic) != {"SLLL", "SDUL", "SSAT"} or
-                    not 0 <= hydraulic["SLLL"] < hydraulic["SDUL"] < hydraulic["SSAT"] <= 1):
-                return "SOIL.SOL has invalid or missing hydraulic limits (require 0 <= SLLL < SDUL < SSAT <= 1)"
+                    not 0 < hydraulic["SLLL"] < hydraulic["SDUL"] < hydraulic["SSAT"] <= 1):
+                return "SOIL.SOL has invalid or missing hydraulic limits (require 0 < SLLL < SDUL < SSAT <= 1)"
             depths.append(int(depth))
         if not depths:
             return "SOIL.SOL has no parseable SLB layer depths"

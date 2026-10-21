@@ -41,6 +41,10 @@ soil_attribute_mean <- function(values, weights) {
 }
 
 calculate_soil_properties <- function(soil_properties, top_depth, bottom_depth) {
+  for (field in c("wfifteenbar_r", "wthirdbar_r", "wtenthbar_r")) {
+    if (!field %in% names(soil_properties)) soil_properties[[field]] <- NA_real_
+    soil_properties[[field]] <- suppressWarnings(as.numeric(soil_properties[[field]]))
+  }
   numeric_cols <- c("hzdept_r", "hzdepb_r", "comppct_r", "claytotal_r", "sandtotal_r", "om_r", "dbthirdbar_r")
   for (col in numeric_cols) soil_properties[[col]] <- suppressWarnings(as.numeric(soil_properties[[col]]))
   soil_properties %>%
@@ -54,26 +58,19 @@ calculate_soil_properties <- function(soil_properties, top_depth, bottom_depth) 
       sand_pct = soil_attribute_mean(sandtotal_r, weight),
       silt_pct = 100 - clay_pct - sand_pct,
       om_pct = soil_attribute_mean(om_r, weight),
+      wfifteenbar_r = soil_retention_mean(wfifteenbar_r, weight),
+      wthirdbar_r = soil_retention_mean(wthirdbar_r, weight),
+      wtenthbar_r = soil_retention_mean(wtenthbar_r, weight),
       bulk_density = {
         bd <- soil_attribute_mean(dbthirdbar_r, weight)
-        if (!is.finite(bd) || bd <= 0) 1.4 else bd
+        bd
       }, .groups = "drop")
 }
 
 # # --- Saxton & Rawls (2006) SSKS (cm/h) ---------------------------------------
 .saxton_rawls_ssks <- function(theta_s, theta_33, theta_1500, coarse_fraction = 0, bulk_density = 1.4) {
-  theta_s <- pmax(theta_s, 0.02)
-  theta_33 <- pmax(theta_33, 0.01)
-  theta_1500 <- pmax(theta_1500, 0.005)
-  denom_lambda <- log(1500) - log(33)
-  lambda <- ifelse(theta_33 > theta_1500 & theta_33 > 0 & theta_1500 > 0,
-                   (log(theta_33) - log(theta_1500)) / denom_lambda,
-                   0.5)
-  Ks <- 1930 * (pmax(theta_s - theta_33, 1e-4))^(3 - lambda)
-  denom <- 1 - coarse_fraction * (1 - 3 * (bulk_density / 2.65) / 2)
-  denom <- ifelse(denom == 0, 1e-4, denom)
-  Kb <- Ks * (1 - coarse_fraction) / denom / 10
-  pmin(999.0, pmax(Kb, 0.001))
+  # bulk_density retained for API compatibility; fragments are by volume.
+  soil_saxton_conductivity(theta_s, theta_33, theta_1500, coarse_fraction)
 }
 
 # --- DSSAT Formatting ---
@@ -130,7 +127,11 @@ format_dssat_soil_single <- function(profile_data, output_dir) {
           file = filename, append = TRUE)
     })
   cat("\n", file = filename, append = TRUE)
+  issue <- soil_file_issue(filename)
+  if (!is.null(issue)) stop(issue)
   if (!file.rename(filename, destination)) stop("Cannot atomically publish soil file")
+  profile_data$depth_bottom <- as.numeric(sub(".*-", "", sub("cm", "", profile_data$depth_range)))
+  soil_write_hydraulic_provenance(profile_data, destination, "USDA")
 }
 
 # --- Main Processing Function for SSURGO (Optimized) ---
@@ -254,7 +255,8 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
     # 3. Horizon properties
     q_soil <- sprintf("SELECT component.mukey, component.cokey, component.comppct_r,
                        chorizon.hzdept_r, chorizon.hzdepb_r, chorizon.claytotal_r,
-                       chorizon.sandtotal_r, chorizon.om_r, chorizon.dbthirdbar_r
+                       chorizon.sandtotal_r, chorizon.om_r, chorizon.dbthirdbar_r,
+                       chorizon.wfifteenbar_r, chorizon.wthirdbar_r, chorizon.wtenthbar_r
                        FROM component INNER JOIN chorizon ON component.cokey = chorizon.cokey
                        WHERE component.mukey IN %s", format_sql_func(soil_data_query$mukey))
 
@@ -286,27 +288,9 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
     results_df <- results_df %>% dplyr::mutate(
       ID=ID, longitude=point_data_row[[long_col]], latitude=point_data_row[[lat_col]],
       bedrock_depth_cm=bedrock_depth,
-      sand_dec=sand_pct/100, clay_dec=clay_pct/100, om_dec=om_pct,
-      theta_1500t = -0.024*sand_dec + 0.487*clay_dec + 0.006*om_dec + 0.005*(sand_dec*om_dec) - 0.013*(clay_dec*om_dec) + 0.068*(sand_dec*clay_dec) + 0.031,
-      SLLL_raw = theta_1500t + (0.14*theta_1500t - 0.02),
-      # Floor the wilting point: Saxton & Rawls can return SLLL <= 0 for very
-      # sandy, low-clay layers, which is unphysical and makes DSSAT's soil-water
-      # balance divide-by-zero (SIGFPE). Clamp to 0.02 cm3/cm3; the raw value is
-      # kept (SLLL_raw) so the caller can tally and log the adjustment.
-      SLLL = pmax(SLLL_raw, 0.02),
-      theta_33t = -0.251*sand_dec + 0.195*clay_dec + 0.011*om_dec + 0.006*(sand_dec*om_dec) - 0.027*(clay_dec*om_dec) + 0.452*(sand_dec*clay_dec) + 0.299,
-      SDUL_raw = theta_33t + (1.283*(theta_33t)^2 - 0.374*theta_33t - 0.015),
-      # Floor field capacity so plant-available water (DUL-LL) stays usable: on
-      # near-pure-sand layers Saxton & Rawls returns SDUL barely above the floored
-      # SLLL (DUL-LL ~ 0.005-0.014 cm3/cm3), which drives DSSAT's soil-water
-      # balance to a divide-by-(DUL-LL) singularity and SIGFPEs mid-season.
-      # Guarantee DUL-LL >= 0.04; SDUL_raw is kept so the caller can tally/log it.
-      SDUL = pmax(SDUL_raw, SLLL + 0.04),
-      theta_s33t = 0.278*sand_dec + 0.034*clay_dec + 0.022*om_dec - 0.018*(sand_dec*om_dec) - 0.027*(clay_dec*om_dec) - 0.584*(sand_dec*clay_dec) + 0.078,
-      theta_s33 = theta_s33t + (0.636*theta_s33t - 0.107),
-      SSAT = SDUL + theta_s33 - 0.097*sand_dec + 0.043,
-      SSKS = .saxton_rawls_ssks(SSAT, SDUL, SLLL, coarse_fraction = 0, bulk_density = bulk_density)
+      hydraulic = NULL
     )
+    results_df <- soil_usda_hydraulics(results_df)
 
     # WRITE .SOL FILE IMMEDIATELY
     format_dssat_soil_single(results_df, output_dir_individual)

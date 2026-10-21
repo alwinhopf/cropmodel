@@ -188,3 +188,22 @@ writeLines(jsonlite::toJSON(list(request=.prism_acis_request(30.5,-84.5,"2020-01
     cache = prism._acis_cache_file(str(tmp_path / "cache/acis"),30.5,-84.5,"2020-01-01","2020-12-31")
     assert prism._fetch_acis_point(30.5,-84.5,"2020-01-01","2020-12-31",cache) == records()
     assert prism.requests.post.call_count == 1
+
+
+def test_explicit_precision_preserves_freezing_day_and_invalidates_old_cache(tmp_path, monkeypatch):
+    day = "2020-10-28"
+    raw = [[day, "-0.18", "-0.41", "4.40"]]
+    cache = tmp_path / "old.json"
+    old = prism._acis_request(32.0780, -99.0669, day, day)
+    old["version"] = 2
+    old.pop("precision")
+    cache.write_text(json.dumps({"request":old,"data":[[day,0,0,4.4]]}))
+    post = Mock(return_value=response(raw))
+    monkeypatch.setattr(prism.requests, "post", post)
+    got = prism._fetch_acis_point(32.0780, -99.0669, day, day, str(cache))
+    assert all(e["prec"] == 2 for e in post.call_args.kwargs["json"]["elems"])
+    assert got == raw
+    frame = prism._parse_acis_records(got,32.0780)
+    assert prism._publish_acis_wth(frame,"P1",32.0780,-99.0669,str(tmp_path),"PRISM",day,day,"bristow_campbell")
+    line = next(l for l in (tmp_path/"P1.WTH").read_text().splitlines() if l.startswith("2020302"))
+    assert [float(x) for x in line.split()[2:4]] == [-0.2,-0.4]

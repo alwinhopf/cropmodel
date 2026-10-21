@@ -17,45 +17,21 @@ XAVIER_VARS <- c(TMAX = "Tmax", TMIN = "Tmin", RAIN = "pr",
                  SRAD = "Rs", RH2M = "RH", WIND = "u2")
 
 .xavier_tdew_from_rh <- function(tmean_c, rh_pct) {
-  rh <- pmin(pmax(rh_pct, 1), 100); a <- 17.625; b <- 243.04
-  gamma <- log(rh / 100) + (a * tmean_c) / (b + tmean_c)
-  (b * gamma) / (a - gamma)
+  weather_tdew_from_rh(tmean_c, rh_pct)
 }
 
 .xavier_find_files <- function(nc_dir, token) {
-  if (is.null(nc_dir) || !dir.exists(nc_dir)) return(character(0))
-  files <- list.files(nc_dir, pattern = "\\.nc$", full.names = TRUE)
-  base <- basename(files)
-  files[startsWith(base, paste0(token, "_")) | grepl(paste0("_", token, "_"), base) |
-        base == paste0(token, ".nc")]
+  weather_find_nc_files(nc_dir, token)
 }
 
 # Per-point daily series across one variable's (possibly several) files.
 .xavier_extract <- function(paths, dssat_var, ids, pts_vect, year_start, year_end) {
-  out <- setNames(lapply(ids, function(.) numeric(0)), ids)
-  for (path in paths) {
-    r <- terra::rast(path)
-    tt <- terra::time(r)
-    if (all(is.na(tt))) next
-    tt <- as.Date(tt)
-    yr <- as.integer(format(tt, "%Y"))
-    keep <- which(yr >= year_start & yr <= year_end)
-    if (length(keep) == 0) next
-    r <- r[[keep]]; tt <- tt[keep]
-    ex <- terra::extract(r, pts_vect, ID = FALSE)
-    codes <- sprintf("%d%03d", as.integer(format(tt, "%Y")), as.integer(format(tt, "%j")))
-    for (j in seq_along(ids)) {
-      vals <- as.numeric(ex[j, ])
-      good <- is.finite(vals)
-      v <- vals[good]; names(v) <- codes[good]
-      out[[ids[j]]] <- c(out[[ids[j]]], v)
-    }
-  }
-  out
+  kinds <- c(TMAX = "temp", TMIN = "temp", RAIN = "rain", SRAD = "srad", RH2M = "rh", WIND = "wind")
+  weather_extract_netcdf_series(paths, ids, pts_vect, year_start, year_end, kinds[[dssat_var]], wind_height_m = 2)
 }
 
 .xavier_write_wth <- function(df, pid, lat, lon, output_dir) {
-  weather_validate_daily_forcing(df)
+  df <- weather_validate_daily_forcing(df)
   tavg <- (df$TMAX + df$TMIN) / 2
   tav <- mean(tavg, na.rm = TRUE)
   mon <- tapply(tavg, list(df$YEAR, df$MM), mean, na.rm = TRUE)

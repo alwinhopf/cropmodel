@@ -86,9 +86,9 @@ def _fetch_nasa_power(lat: float, lon: float, start: str, end: str,
         # Replace NASA's documented sentinel and occasional JSON nulls with
         # DSSAT's numeric missing marker. Literal NaN/Inf tokens corrupt the
         # fixed-width WTH row and cannot be repaired reliably downstream.
-        df = df.replace(-999, -99)
         for column in _NASA_PARAMS:
             values = pd.to_numeric(df[column], errors="coerce")
+            values = values.replace([-999, -9999], np.nan)
             df[column] = values.where(np.isfinite(values), -99.0)
         return df
     return provider_retry(operation, attempts=retries, delay_seconds=backoff, sleep=time.sleep)

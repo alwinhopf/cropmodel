@@ -235,6 +235,15 @@ MASTER_GRID_PHASE_ROW <- as.integer(cfg_get("master_grid_phase_row", 0))
 MASTER_GRID_PHASE_COL <- as.integer(cfg_get("master_grid_phase_col", 0))
 MASTER_GRID_PATH_CONFIG <- trimws(as.character(cfg_get("master_grid_path", "")))
 REUSE_MASTER_GRID <- isTRUE(as.logical(cfg_get("reuse_master_grid", TRUE)))
+GRID_BOUNDARY_SELECTION <- as.character(cfg_get("grid_boundary_selection","centre_inside"))
+if(!GRID_BOUNDARY_SELECTION %in% c("centre_inside","cell_intersection")) stop("grid_boundary_selection must be centre_inside or cell_intersection")
+MASTER_GRID_COVERAGE_SPACING <- cfg_get("master_grid_coverage_spacing_m",NULL)
+if(is.null(MASTER_GRID_COVERAGE_SPACING)) MASTER_GRID_COVERAGE_SPACING <- GRID_SPACING_METERS
+if(GRID_BOUNDARY_SELECTION == "cell_intersection") {
+  if(USE_EXISTING_POINT_SHAPEFILE) stop("cell_intersection cannot generate cells from an existing arbitrary point shapefile")
+  if(!is.finite(MASTER_GRID_COVERAGE_SPACING) || MASTER_GRID_COVERAGE_SPACING<GRID_SPACING_METERS) stop("master_grid_coverage_spacing_m must cover the target grid width")
+}
+
 if (USE_MASTER_GRID && USE_EXISTING_POINT_SHAPEFILE) {
   stop("use_master_grid and use_existing_point_shapefile are mutually exclusive; enable only one point-generation mode.",
        call. = FALSE)
@@ -389,6 +398,17 @@ WOSIS_PROFILE_CSV      <- cfg_get("wosis_profile_csv", file.path(INPUT_ROOT_DIR,
 
 # 4. Construct Dynamic Folder Names
 # > Soil & Weather folders: Named by [Location]_[Resolution]_[Source]
+ .boundary_config <- .CONFIG
+.boundary_config$shapefile_dir <- SHAPEFILE_DIR
+.boundary_config$boundary_shapefile_name <- BOUNDARY_SHAPEFILE_NAME
+.BOUNDARY_GRID_KEY <- cropmodelruntime::grid_boundary_key(.boundary_config,CODE_ROOT_DIR)
+.master_boundary_config <- .boundary_config
+.master_boundary_config$grid_spacing_meters <- MASTER_GRID_SPACING_METERS
+.master_boundary_config$master_grid_phase_row <- 0
+.master_boundary_config$master_grid_phase_col <- 0
+.master_boundary_config$master_grid_coverage_spacing_m <- MASTER_GRID_COVERAGE_SPACING
+.MASTER_BOUNDARY_KEY <- cropmodelruntime::grid_boundary_key(.master_boundary_config,CODE_ROOT_DIR)
+if(nzchar(.BOUNDARY_GRID_KEY)) GRID_BASE_NAME <- paste0(GRID_BASE_NAME,"_",.BOUNDARY_GRID_KEY)
 .CACHE_IDENTITY <- gsub("[^A-Za-z0-9_-]", "_", trimws(as.character(cfg_get("cache_identity", ""))))
 .CACHE_SUFFIX <- if (nzchar(.CACHE_IDENTITY)) paste0("_", substr(.CACHE_IDENTITY, 1L, 48L)) else ""
 .sampling_key <- cropmodeldata::fallback_policy_key(list(input_fallback_resolution_fraction=cfg_get("input_fallback_resolution_fraction",0),input_fallback_resolution_m=cfg_get("input_fallback_resolution_m",GRID_SPACING_METERS),input_fallback_mode=cfg_get("input_fallback_mode","nearest_valid_land"),input_fallback_search_step_m=cfg_get("input_fallback_search_step_m",50),input_fallback_enabled=cfg_get("input_fallback_enabled",FALSE), input_fallback_land_mask=cfg_get("input_fallback_land_mask",""), input_fallback_land_values=cfg_get("input_fallback_land_values",list()), input_fallback_max_distance_m=cfg_get("input_fallback_max_distance_m",500), input_fallback_max_candidates=cfg_get("input_fallback_max_candidates",10000), input_fallback_within_cell=cfg_get("input_fallback_within_cell",TRUE), input_fallback_cell_crs=cfg_get("input_fallback_cell_crs","EPSG:5070")))
@@ -485,7 +505,7 @@ MASTER_GRID_PATH <- if (nzchar(MASTER_GRID_PATH_CONFIG)) {
   resolve_config_path(MASTER_GRID_PATH_CONFIG, OUTPUT_ROOT_DIR)
 } else {
   file.path(GRIDPOINTS_OUTPUT_DIR,
-            paste0(MASTER_PROJECT_TAG, "_master_", MASTER_RESOLUTION_TAG, ".gpkg"))
+            paste0(MASTER_PROJECT_TAG, "_master_", MASTER_RESOLUTION_TAG, if(nzchar(.BOUNDARY_GRID_KEY)) paste0("_",.BOUNDARY_GRID_KEY) else "", ".gpkg"))
 }
 
 # Run & Output Paths
@@ -1284,6 +1304,8 @@ apply_cropland_mask <- function(points_sf, raster_file, grid_spacing_m, classes,
     return(fallback("Cropland raster is longitude/latitude. Reproject it to a meter-based CRS before grid-cell fraction extraction."))
   }
 
+  if(get0("GRID_BOUNDARY_SELECTION",ifnotfound="centre_inside") == "cell_intersection" &&
+     !isTRUE(sf::st_crs(terra::crs(r)) == sf::st_crs(MASTER_GRID_CRS))) stop("cell_intersection cropland raster CRS must match master_grid_crs; reproject the raster explicitly")
   message(sprintf("Applying cropland mask from %s (classes: %s)", raster_file, paste(classes, collapse = ", ")))
   pts_r <- st_transform(points_sf, terra::crs(r))
   xy <- st_coordinates(pts_r)
@@ -1432,6 +1454,7 @@ for (.provider_name in grep("^process_(weather|soils)_", getNamespaceExports("cr
   assign(.provider_name, cropmodeldata::spatial_fallback_provider(getExportedValue("cropmodeldata", .provider_name), .fallback_options))
 
 message("STEP 0: PREPARING GRIDFILE / POINTS")
+dir.create(OUTPUT_ROOT_DIR, recursive = TRUE, showWarnings = FALSE)
 setwd(OUTPUT_ROOT_DIR)
 dir.create(GRIDPOINTS_OUTPUT_DIR, recursive = TRUE, showWarnings = FALSE)
 
@@ -1474,6 +1497,10 @@ if (is.null(gridfile) && USE_EXISTING_POINT_SHAPEFILE) {
   raw_grid_path <- if (USE_CROPLAND_MASK) ALL_LAND_POINT_SHAPEFILE_PATH else POINT_SHAPEFILE_PATH
   if (USE_MASTER_GRID) {
     if (file.exists(MASTER_GRID_PATH) && REUSE_MASTER_GRID) {
+      if(nzchar(.MASTER_BOUNDARY_KEY)) {
+        stamp<-paste0(MASTER_GRID_PATH,".boundary-key")
+        if(!file.exists(stamp) || !identical(trimws(paste(readLines(stamp,warn=FALSE),collapse="")),.MASTER_BOUNDARY_KEY)) stop("Master boundary identity changed or is missing; set reuse_master_grid=false to regenerate")
+      }
       message(sprintf("Reusing master grid: %s", MASTER_GRID_PATH))
       master_grid <- st_read(MASTER_GRID_PATH, quiet = TRUE)
     } else {
@@ -1483,8 +1510,11 @@ if (is.null(gridfile) && USE_EXISTING_POINT_SHAPEFILE) {
         boundary_sf, MASTER_GRID_SPACING_METERS, MASTER_GRID_PATH,
         grid_crs = MASTER_GRID_CRS,
         origin_x = MASTER_GRID_ORIGIN_X,
-        origin_y = MASTER_GRID_ORIGIN_Y
+        origin_y = MASTER_GRID_ORIGIN_Y,
+        grid_boundary_selection = GRID_BOUNDARY_SELECTION,
+        coverage_spacing_m = MASTER_GRID_COVERAGE_SPACING
       )
+      if(nzchar(.MASTER_BOUNDARY_KEY)) writeLines(.MASTER_BOUNDARY_KEY,paste0(MASTER_GRID_PATH,".boundary-key"))
     }
     message(sprintf("Deriving exact nested %sm point subset from %d master point(s).",
                     GRID_SPACING_METERS, nrow(master_grid)))
@@ -1492,12 +1522,14 @@ if (is.null(gridfile) && USE_EXISTING_POINT_SHAPEFILE) {
       master_grid, GRID_SPACING_METERS, raw_grid_path,
       master_spacing_meters = MASTER_GRID_SPACING_METERS,
       phase_row = MASTER_GRID_PHASE_ROW,
-      phase_col = MASTER_GRID_PHASE_COL
+      phase_col = MASTER_GRID_PHASE_COL,
+      grid_boundary_selection = GRID_BOUNDARY_SELECTION, boundary_shape = boundary_sf
     )
   } else {
     message(sprintf("Generating independent grid points at %sm spacing from boundary: %s",
                     GRID_SPACING_METERS, BOUNDARY_SHAPEFILE_NAME))
-    gridfile <- create_grid_points(boundary_sf, GRID_SPACING_METERS, raw_grid_path)
+    gridfile <- create_grid_points(boundary_sf, GRID_SPACING_METERS, raw_grid_path,
+      grid_boundary_selection=GRID_BOUNDARY_SELECTION,grid_crs=MASTER_GRID_CRS)
   }
 }
 

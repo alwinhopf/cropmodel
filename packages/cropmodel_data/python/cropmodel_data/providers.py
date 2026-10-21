@@ -143,10 +143,13 @@ def soilgrids(latitude, longitude, cache_dir, *, response=None):
             # Native SoilGrids: sand/clay g/kg; SOC dg/kg; bdod cg/cm3.
             divisor = {'sand': 10, 'clay': 10, 'soc': 100, 'bdod': 100}[prop]
             row[{'sand': 'sand_percent', 'clay': 'clay_percent', 'soc': 'soc_percent', 'bdod': 'bulk_density_g_cm3'}[prop]] = value / divisor
-    from cropmodel_data.soil_soilgrids_online import _calculate_soil_physics
+    from cropmodel_data.soil_hydraulics import resolve_layer
+    hydraulic_records = []
     for row in rows.values():
-        physics = _calculate_soil_physics(row['sand_percent'], row['clay_percent'], row['soc_percent'] * 1.724)
+        physics = resolve_layer(dict(sand=row['sand_percent'], clay=row['clay_percent'],
+                                     soc_pct=row['soc_percent'], bdod=row['bulk_density_g_cm3']))
+        hydraulic_records.append(physics['hydraulic_provenance'])
         row.update(ll15=physics['SLLL'], dul=physics['SDUL'], sat=physics['SSAT'])
     df = validate_soil(pd.DataFrame([rows[k] for k in sorted(rows)]))
-    df.attrs['provenance'] = {'provider': 'SoilGrids mean', 'url': url, 'hydraulics': 'cropmodel_data _calculate_soil_physics', 'estimated': ['ll15', 'dul', 'sat']}
+    df.attrs['provenance'] = {'provider': 'SoilGrids mean', 'url': url, 'hydraulics': 'Saxton-Rawls 2006; shared hydraulic policy', 'estimated': ['ll15', 'dul', 'sat'], 'hydraulic_records': hydraulic_records}
     return df

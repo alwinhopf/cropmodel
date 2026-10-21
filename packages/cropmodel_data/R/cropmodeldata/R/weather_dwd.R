@@ -151,7 +151,7 @@ DWD_STATION_DESC <- "KL_Tageswerte_Beschreibung_Stationen.txt"
 
 # --- .WTH writer (shared format with the other weather modules) ---------------
 .dwd_write_wth <- function(df, pid, lat, lon, elev, output_dir) {
-  weather_validate_daily_forcing(df)
+  df <- weather_validate_daily_forcing(df)
   tavg <- (df$TMAX + df$TMIN) / 2
   tav <- mean(tavg, na.rm = TRUE)
   mon <- tapply(tavg, list(df$YEAR, df$MM), mean, na.rm = TRUE)

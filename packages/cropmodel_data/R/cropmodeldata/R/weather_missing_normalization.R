@@ -24,8 +24,9 @@
 
   log_lines <- character()
   for (var in variables) {
-    x <- weather_data[[var]]
-    bad <- is.na(x) | !is.finite(x)
+    x <- suppressWarnings(as.numeric(as.character(weather_data[[var]])))
+    weather_data[[var]] <- x
+    bad <- is.na(x) | !is.finite(x) | x %in% c(-999, -9999)
     if (!any(bad)) next
 
     dates <- as.character(weather_data$DATE[bad])

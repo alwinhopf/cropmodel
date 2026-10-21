@@ -84,13 +84,13 @@ def _sample_raster(path: str, lats, lons):
 
 def _acis_request(lat, lon, sdate, edate):
     # Match the coordinates actually sent to ACIS in both languages.
-    return {"version": 2, "loc": f"{lon:.4f},{lat:.4f}", "grid": _ACIS_PRISM_GRID,
+    return {"version": 3, "loc": f"{lon:.4f},{lat:.4f}", "grid": _ACIS_PRISM_GRID,
             "sdate": sdate, "edate": edate, "elements": "maxt,mint,pcpn",
-            "units": "degreeC,degreeC,mm"}
+            "units": "degreeC,degreeC,mm", "precision": 2}
 
 
 def _acis_cache_file(cache_dir, lat, lon, sdate, edate):
-    return os.path.join(cache_dir, f"prism_acis_v2_21_{lon:.4f}_{lat:.4f}_{sdate}_{edate}.json")
+    return os.path.join(cache_dir, f"prism_acis_v3_21_{lon:.4f}_{lat:.4f}_{sdate}_{edate}.json")
 
 
 def _complete_acis_records(raw, sdate, edate):
@@ -154,9 +154,9 @@ def _fetch_acis_point(
         "edate": edate,
         "grid": _ACIS_PRISM_GRID,
         "elems": [
-            {"name": "maxt", "units": "degreeC"},
-            {"name": "mint", "units": "degreeC"},
-            {"name": "pcpn", "units": "mm"},
+            {"name": "maxt", "units": "degreeC", "prec": 2},
+            {"name": "mint", "units": "degreeC", "prec": 2},
+            {"name": "pcpn", "units": "mm", "prec": 2},
         ],
     }
 

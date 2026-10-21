@@ -25,6 +25,13 @@ are bundled with cropmodel_runtime in both languages.
 
 ## Run a study
 
+Set `grid_boundary_selection: cell_intersection` to include edge cells whose
+centres are outside the boundary; the default is `centre_inside`. For nested
+grids set `master_grid_coverage_spacing_m` to the largest target width. Clipping
+and cropland sampling are separate settings. See the runtime
+[boundary-grid guide](../../packages/cropmodel_runtime/GRID_BOUNDARIES.md) for
+native R/Python examples, cache identities and CRS requirements.
+
 Edit config.yml or supply a partial overlay through DSSAT_CONFIG_FILE. Set
 DSSAT_EXE to the absolute model executable and output_root_dir to the study's
 output folder. Configure a boundary shapefile for a regular grid, or set

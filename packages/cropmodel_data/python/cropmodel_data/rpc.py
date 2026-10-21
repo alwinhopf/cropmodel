@@ -9,7 +9,7 @@ def dispatch(request):
     args = request["args"]
     import cropmodel_data
     import pandas as pd
-    allowed = {'download_soilgrids_cache', 'read_dssat_weather', 'read_dssat_soil', 'weather_to_met',
+    allowed = {'fill_soil_hydraulics', 'predict_soil_hydraulics', 'download_soilgrids_cache', 'read_dssat_weather', 'read_dssat_soil', 'weather_to_met',
                'nasa_power', 'soilgrids', 'stage_apsim_inputs', 'read_soil_csv',
                'validate_weather', 'validate_soil', 'write_met', 'write_wth',
                'apsim_physical', 'dssat_soil_layers', 'validate_daycent_weather',

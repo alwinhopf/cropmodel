@@ -24,7 +24,7 @@ def test_ssurgo_property_specific_weights_and_all_missing():
     frame = pd.DataFrame({"hzdept_r":["0","0"], "hzdepb_r":["30","30"], "comppct_r":["50","50"],
         "claytotal_r":[20,None], "sandtotal_r":[None,40], "om_r":[2,None], "dbthirdbar_r":[1.4,None]})
     values = _calc_layer_props(frame,0,30)
-    np.testing.assert_allclose(values, [20,40,2,1.4])
+    np.testing.assert_allclose(values[["clay_pct", "sand_pct", "om_pct", "bulk_density"]], [20,40,2,1.4])
     frame["claytotal_r"] = None
     assert np.isnan(_calc_layer_props(frame,0,30)["clay_pct"])
 

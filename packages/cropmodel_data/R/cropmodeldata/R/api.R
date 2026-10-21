@@ -17,17 +17,25 @@ data_request <- function(action, args, python=getOption("cropmodel.python",
   decode(jsonlite::read_json(output, simplifyVector=FALSE))
 }
 
+# Optional author backends are shared with Python, including native euptf2 in R.
+predict_soil_hydraulics <- function(df, method="rosetta", dul_kpa=33, condition_on_retention=FALSE)
+  .data_request("predict_soil_hydraulics", list(df=df, method=method, dul_kpa=dul_kpa,
+                                             condition_on_retention=condition_on_retention))
+
+fill_soil_hydraulics <- function(df, method="rosetta", policy="strict")
+  .data_request("fill_soil_hydraulics", list(df=df, method=method, policy=policy))
+
 `%||%` <- function(x,y) if (is.null(x)) y else x
 .data_request <- function(name, args) {
   for (key in intersect(c("df", "weather", "soil"), names(args))) {
     if (is.data.frame(args[[key]])) {
       args[[paste0(key, "_provenance")]] <- attr(args[[key]], "provenance") %||% list()
-      args[[key]] <- jsonlite::fromJSON(jsonlite::toJSON(args[[key]], dataframe="rows", Date="ISO8601"), simplifyVector=FALSE)
+      args[[key]] <- jsonlite::fromJSON(jsonlite::toJSON(args[[key]], dataframe="rows", Date="ISO8601", digits=NA), simplifyVector=FALSE)
     }
   }
   result <- data_request("data", list(name=name, arguments=args))
   if (is.list(result) && !is.null(result$records)) {
-    frame <- jsonlite::fromJSON(jsonlite::toJSON(result$records, auto_unbox=TRUE))
+    frame <- jsonlite::fromJSON(jsonlite::toJSON(result$records, auto_unbox=TRUE, digits=NA))
     if ("date" %in% names(frame)) frame$date <- as.Date(frame$date)
     attr(frame, "provenance") <- result$provenance
     return(frame)

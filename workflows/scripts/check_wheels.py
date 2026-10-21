@@ -46,6 +46,7 @@ class RejectLegacy(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, RejectLegacy())
 assert all(pathlib.Path(importlib.import_module(n).__file__).is_relative_to(root) for n in {PACKAGES!r})
 assert (root / "cropmodel_runtime" / "templates" / "UFGA8201.MZX").is_file()
+assert (root / "cropmodel_data" / "soil_euptf_runner.R").is_file()
 exec(open({checker!r}).read())
 assert not any(n.split('.')[0] in blocked for n in sys.modules)
 """

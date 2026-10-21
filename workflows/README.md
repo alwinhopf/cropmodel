@@ -12,6 +12,11 @@ There are no sibling source checkouts or private read-token secrets.
 - scripts/validate_r_contracts.R validates the installed R/Python task bridge.
 - scripts/validate_all_apsim.py runs all eleven operational model checks.
 - scripts/validate_dssat.py compares explicit model execution with the adapter.
+- scripts/validate_public_soil_ptfs.py benchmarks fixed PTFs against DOI-pinned
+  laboratory measurements with geographic grouping and explicit volume bases.
+- scripts/validate_public_dssat_soils.py runs isolated, fixed-cultivar public maize
+  comparisons using an explicit Windows DSSAT installation. R twins use the same
+  implementation and arguments. See the [soil validation guide](../packages/cropmodel_data/SOIL_PTF_VALIDATION.md).
 
 Examples and tests use committed small inputs. Model downloads/caches and validation
 output are ignored. Historical reports in docs/history describe previous layouts;

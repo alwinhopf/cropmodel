@@ -80,12 +80,13 @@ test_that("negative raw no-data and absent complete depths cannot publish profil
   raw$depth_label <- c("0-5cm","5-15cm","15-30cm","30-60cm","60-100cm","100-200cm")[match(raw$depth_bottom,c(5,15,30,60,100,200))]
   raw$depth_center <- c(2.5,10,22.5,45,80,150)[match(raw$depth_bottom,c(5,15,30,60,100,200))]
   raw$value <- unname(vals[raw$prop])
-  raw$value[raw$prop=="cfvo" | (raw$ID=="B" & raw$depth_bottom==100)] <- -32768
+  raw$value[raw$ID=="B" & raw$depth_bottom==100] <- -32768
   local_mocked_bindings(fetch_soilgrids_vrt=function(...) raw,.package="cropmodeldata")
   out <- tempfile();dir.create(out);on.exit(unlink(out,recursive=TRUE),add=TRUE)
   sol <- file.path(out,"sol")
   process_soils_soilgrids_online(soilgrids_test_points(),file.path(out,"map.csv"),sol,"ID",use_rest_api=FALSE)
   expect_null(soil_file_issue(file.path(sol,"A.SOL")))
   expect_false(file.exists(file.path(sol,"B.SOL")))
+  expect_equal(read.csv(file.path(out,"map.csv"))$ID,"A")
   expect_match(paste(readLines(file.path(sol,"soil_processing_errors.log")),collapse=" "),"sand at 100")
 })

@@ -15,7 +15,7 @@ import pandas as pd
 import requests
 
 from .soil_raster_common import (
-    add_physics_texture, coords, normalize_bd, write_mapping, write_profiles,
+    add_physics_texture, coords, normalize_bd, write_mapping, write_profiles, complete_profiles, sample_raster,
 )
 
 _STAC_BASE = "https://s3.eu-central-1.wasabisys.com/stac/openlandmap/"
@@ -63,19 +63,7 @@ def _resolve_assets(collection: str):
 
 
 def _sample_cog(url: str, lats, lons):
-    import rasterio
-    from pyproj import Transformer
-    out = np.full(len(lats), np.nan, dtype=float)
-    with rasterio.open("/vsicurl/" + url) as src:
-        dst = src.crs.to_string() if src.crs else "EPSG:4326"
-        xs, ys = Transformer.from_crs("EPSG:4326", dst, always_xy=True).transform(lons, lats)
-        nd = src.nodata
-        for i, cell in enumerate(src.sample(zip(xs, ys))):
-            v = float(cell[0])
-            if nd is not None and v == float(nd):
-                continue
-            out[i] = v
-    return out
+    return sample_raster("/vsicurl/" + url, lats, lons)
 
 
 def _nearest_asset(assets, target_mid):
@@ -117,9 +105,8 @@ def process_soils_openlandmap(
                 "sand": sa, "clay": cl, "silt": si, "bdod": bd[i],
                 "soc_pct": soc_pct[i], "cfvo": 0.0,
             })
-    df = pd.DataFrame(rows).dropna(subset=["sand", "clay", "bdod", "soc_pct"])
-    if df.empty:
-        raise RuntimeError("No usable OpenLandMap data sampled. Check connectivity / coordinates.")
+    df = complete_profiles(pd.DataFrame(rows), [d[0] for d in _LAYERS],
+                           ["sand", "clay", "bdod", "soc_pct"], "OpenLandMap")
     df = add_physics_texture(df)
-    write_mapping(ids, output_csv_path)
     write_profiles(df, output_sol_dir, "OpenLandMap (OpenGeoHub)", "STAC COG sampling")
+    write_mapping(df.ID.drop_duplicates().tolist(), output_csv_path)

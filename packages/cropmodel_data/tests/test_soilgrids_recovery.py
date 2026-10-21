@@ -107,7 +107,7 @@ def test_negative_source_nodata_and_missing_entire_depth_cannot_publish_profile(
         for depth, bottom, center in zip(sg._DEPTHS, sg._DEPTH_BOTTOMS, sg._DEPTH_CENTERS):
             for prop in sg._PROPS:
                 value = values[prop]
-                if prop == "cfvo" or (pid == "B" and bottom == 100):
+                if pid == "B" and bottom == 100:
                     value = -32768.  # old unmasked no-data representation
                 records.append(dict(ID=pid, depth_label=depth, depth_bottom=bottom,
                                     depth_center=center, prop=prop, value=value))
@@ -117,4 +117,5 @@ def test_negative_source_nodata_and_missing_entire_depth_cannot_publish_profile(
     from cropmodel_data.soil_validation import soil_file_issue
     assert soil_file_issue(out / "A.SOL") is None
     assert not (out / "B.SOL").exists()
+    assert pd.read_csv(tmp_path / "map.csv").ID.tolist() == ["A"]
     assert "sand at 100" in (out / "soil_processing_errors.log").read_text()

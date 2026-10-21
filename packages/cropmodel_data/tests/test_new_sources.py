@@ -475,9 +475,10 @@ def test_soilgrids_online_accepts_custom_id_column(tmp_path, monkeypatch):
     rows = []
     values = {"clay": 200, "sand": 400, "silt": 400, "soc": 150,
               "bdod": 130, "cfvo": 10}
-    for prop, value in values.items():
-        rows.append({"prop": prop, "depth_label": "0-5cm", "depth_bottom": 5,
-                     "depth_center": 2.5, "value": value})
+    for depth, bottom, center in zip(sg._DEPTHS, sg._DEPTH_BOTTOMS, sg._DEPTH_CENTERS):
+        for prop, value in values.items():
+            rows.append({"prop": prop, "depth_label": depth, "depth_bottom": bottom,
+                         "depth_center": center, "value": value})
 
     monkeypatch.setattr(sg, "USE_REST_API", True)
     monkeypatch.setattr(sg, "_fetch_soilgrids_rest",

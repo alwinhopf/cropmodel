@@ -26,6 +26,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+ptf = ["rosetta-soil==0.3.2; python_version >= '3.11'"]
+validation = ["py7zr>=1.0,<2", "rosetta-soil==0.3.2; python_version >= '3.11'"]
 # CDS-backed weather sources need a free Copernicus CDS API key + cdsapi.
 cds = ["cdsapi>=0.7"]
 # Backwards-compatible extras for source-specific installs.
@@ -35,8 +37,8 @@ eobs-cds = ["cdsapi>=0.7"]
 # HWSD only needs pyodbc when hwsd_db_file points at the FAO Microsoft Access
 # .mdb directly (plus the OS Microsoft Access ODBC driver). Not needed for .sqlite.
 hwsd = ["pyodbc>=4.0"]
-# Everything optional (CDS-backed weather + HWSD .mdb + anything added later).
-all = ["cdsapi>=0.7", "pyodbc>=4.0"]
+# Runtime extras; public benchmark archive extraction remains validation-only.
+all = ["cdsapi>=0.7", "pyodbc>=4.0", "rosetta-soil==0.3.2; python_version >= '3.11'"]
 # The offline AgERA5 recovery tests exercise the lazy CDS client import with a
 # mocked client, so the test environment still needs the small cdsapi package.
 dev = ["pytest>=7.0", "cdsapi>=0.7"]
@@ -51,7 +53,7 @@ Homepage = "https://github.com/alwinhopf/cropmodel_data"
 where = ["python"]
 
 [tool.setuptools.package-data]
-cropmodel_data = ["config.yml", "api_manifest.json"]
+cropmodel_data = ["config.yml", "api_manifest.json", "soil_euptf_runner.R"]
 
 [tool.pytest.ini_options]
 pythonpath = ["python"]

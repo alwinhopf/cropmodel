@@ -59,6 +59,8 @@ state_name_filter:    ["Iowa"]       # list; matched against boundary_filter_col
 use_master_grid:              false
 master_grid_spacing_meters:   1000
 master_grid_crs:              "EPSG:6933"  # global equal-area; use EPSG:5070 for CONUS studies
+grid_boundary_selection:     "centre_inside"  # or cell_intersection (positive-area square overlap)
+master_grid_coverage_spacing_m: null        # intersection mode: largest target width; null=current width
 master_grid_origin_x:         0
 master_grid_origin_y:         0
 master_grid_phase_row:        0
