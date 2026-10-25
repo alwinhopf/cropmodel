@@ -74,6 +74,21 @@ APSIM integration; committed provider responses can be replayed.
 See [VALIDATION.md](VALIDATION.md) for completed local checks and limits and
 [MIGRATION.md](MIGRATION.md) for ownership and source-history preservation.
 
+## Cloud Compute Engine
+
+The autonomous, cross-platform Google Cloud batch execution engine is located in
+[`workflows/cloud`](workflows/cloud/README.md). It supports running high-throughput
+simulations on ephemeral GCP Spot VMs with a 24 GB `/dev/shm` RAM disk, continuous
+GCS checkpoint synchronization, and automatic self-deletion within a €10/month budget:
+
+```sh
+# Cross-platform execution (Windows, macOS, Linux):
+python workflows/cloud/cloud_runner.py smoke-test
+```
+
+See [workflows/cloud/README.md](workflows/cloud/README.md) for complete Windows/macOS/Linux setup,
+economics, and operational commands.
+
 ## R/Python parity note
 
 Optional Rosetta/euptfv2 soil estimators share the author backends via the data

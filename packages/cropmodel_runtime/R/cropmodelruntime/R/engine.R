@@ -342,6 +342,8 @@ load_existing_points <- function(input_path, output_path,
     if (any(bad)) {
       message("ID column exists but has NA/blank/duplicates; regenerating sequential IDs.")
       pts_ll[[id_col]] <- sprintf("%08d", seq_len(nrow(pts_ll)))
+    } else if (all(grepl("^\\d{1,8}$", ids))) {
+      pts_ll[[id_col]] <- sprintf("%08d", as.integer(ids))
     } else {
       pts_ll[[id_col]] <- sprintf("%08d", match(ids, unique(ids)))
     }

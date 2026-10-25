@@ -392,6 +392,8 @@ def load_existing_points(input_path: str, output_path: str) -> gpd.GeoDataFrame:
         if bad.any():
             print("ID column has NA/blank/duplicates; regenerating sequential IDs.")
             pts[POINT_ID_COLUMN] = [f"{i+1:08d}" for i in range(len(pts))]
+        elif ids.str.match(r"^\d{1,8}$").all():
+            pts[POINT_ID_COLUMN] = ids.map(lambda x: f"{int(x):08d}")
         else:
             unique_order = dict(zip(ids.unique(), range(len(ids.unique()))))
             pts[POINT_ID_COLUMN] = ids.map(lambda x: f"{unique_order[x]+1:08d}")
