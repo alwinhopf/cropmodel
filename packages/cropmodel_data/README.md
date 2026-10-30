@@ -438,3 +438,8 @@ cached soil files are not migrated: use a fresh output/cache identity to evaluat
 the corrected fragment conversion or a new policy, retaining old runs for
 comparison. Offline equation/format tests do not certify regional predictive
 accuracy or substitute for held-out soil and model validation.
+
+PRISM ACIS failure outcomes distinguish full all-missing histories (`no_data`,
+no repeated same-location download) from transport or incomplete responses
+(`retryable`, bounded retries at the original coordinate). Neither is published
+as weather or cached as valid forcing. Python and native R follow this contract.

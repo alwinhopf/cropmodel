@@ -39,6 +39,18 @@ def find_gcloud_binary() -> str:
         if os.path.exists(p) and os.access(p, os.X_OK):
             return p
 
+    # Fallback to standard Google Cloud SDK install locations on Windows
+    if platform.system() == 'Windows':
+        win_paths = [
+            os.path.expanduser(r'~\AppData\Local\Google\Cloud SDK\google-cloud-sdk\bin\gcloud.cmd'),
+            os.path.expanduser(r'~\AppData\Local\Google\Cloud SDK\google-cloud-sdk\bin\gcloud.exe'),
+            r'C:\Program Files\Google\Cloud SDK\google-cloud-sdk\bin\gcloud.cmd',
+            r'C:\Program Files (x86)\Google\Cloud SDK\google-cloud-sdk\bin\gcloud.cmd',
+        ]
+        for p_win in win_paths:
+            if os.path.exists(p_win):
+                return p_win
+
     raise FileNotFoundError(
         "The Google Cloud CLI ('gcloud') was not found in PATH.\n"
         "Please install gcloud:\n"
@@ -49,15 +61,24 @@ def find_gcloud_binary() -> str:
     )
 
 
-def run_command(cmd: List[str], check: bool = True, capture: bool = True) -> subprocess.CompletedProcess[str]:
+def run_command(cmd: List[str], check: bool = True, capture: bool = True, timeout: int = 900) -> subprocess.CompletedProcess[str]:
     """Execute a command across platforms safely."""
     try:
+        if os.environ.get("CROPMODEL_DNS_FALLBACK") == "1" and Path(cmd[0]).name.lower() in {"gcloud", "gcloud.cmd", "gcloud.exe"}:
+            sdk = Path(cmd[0]).resolve().parent.parent
+            script = sdk / "lib" / "gcloud.py"
+            python = sdk / "platform" / "bundledpython" / "python.exe"
+            if script.is_file():
+                interpreter = str(python) if python.is_file() else sys.executable
+                cmd = [interpreter, "-S", str(Path(__file__).with_name("dns_bootstrap.py")), str(script), *cmd[1:]]
         proc = subprocess.run(
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE if capture else None,
             stderr=subprocess.PIPE if capture else None,
             text=True,
             check=check,
+            timeout=timeout,
         )
         return proc
     except subprocess.CalledProcessError as err:
@@ -78,13 +99,19 @@ def get_default_project(gcloud_bin: str) -> str:
     return proj
 
 
-def ensure_gcs_bucket(gcloud_bin: str, bucket_name: str, region: str) -> str:
+def ensure_gcs_bucket(gcloud_bin: str, bucket_name: str, region: str, project: str | None = None) -> str:
     """Check if the GCS bucket exists; create it if not."""
     gcs_uri = f"gs://{bucket_name}"
     check = run_command([gcloud_bin, "storage", "buckets", "describe", gcs_uri], check=False)
     if check.returncode != 0:
         print(f">>> Creating regional GCS bucket {gcs_uri} in {region}...")
-        run_command([gcloud_bin, "storage", "buckets", "create", gcs_uri, f"--location={region}"])
+        args = [gcloud_bin, "storage", "buckets", "create", gcs_uri, f"--location={region}"]
+        if project:
+            args.append(f"--project={project}")
+        created = run_command(args, check=False)
+        if created.returncode:
+            # Independent scenario threads may create the same study bucket.
+            run_command([gcloud_bin, "storage", "buckets", "describe", gcs_uri])
     return gcs_uri
 
 
@@ -110,121 +137,33 @@ def create_posix_tarball(archive_path: Path, source_dir: Path, exclude_patterns:
                 tar.add(full_path, arcname=rel_str)
 
 
-def run_smoke_test(
-    project_id: Optional[str] = None,
-    region: str = "europe-west1",
-    zone: str = "europe-west1-b",
-    machine_type: str = "c2d-highcpu-16",
-    output_dir: Optional[Path] = None,
-) -> int:
-    """Run a fast 75ms end-to-end cloud smoke test (< €0.01)."""
-    gcloud = find_gcloud_binary()
-    project = project_id or get_default_project(gcloud)
-    bucket_name = f"dssat-bioenergy-{project}"
-    gcs_bucket = ensure_gcs_bucket(gcloud, bucket_name, region)
+def run_smoke_test(project_id=None, region="europe-west1", zone="europe-west1-b",
+                   machine_type="c2d-highcpu-16", output_dir=None, source_dir=None,
+                   store_results_in_cloud=False) -> int:
+    """Use the same lifecycle and failure checks as production jobs."""
+    import tempfile
+    root = Path(__file__).resolve().parents[2]
+    fixture = root / "workflows/gridded/tests/fixtures/dssat_model_smoke"
+    if not fixture.exists():
+        fixture = root.parent / "DSSAT_Gridded_Run_Tutorial/tests/fixtures/dssat_model_smoke"
+    source = Path(source_dir) if source_dir else None
+    if source is None or not (source / "CMakeLists.txt").is_file():
+        raise ValueError("Smoke test requires --source-dir with an explicit DSSAT source checkout")
+    with tempfile.TemporaryDirectory() as scratch:
+        payload = Path(scratch) / "payload"
+        payload.mkdir()
+        for name in ("00000001.MZX", "00000001.WTH", "DSSBatch.V48", "SOIL.SOL"):
+            shutil.copy2(fixture / name, payload / name)
+        shutil.copytree(source, payload / "dssat_source", ignore=shutil.ignore_patterns(".git", "build*"))
+        return submit_job(payload, "smoke-test", project_id=project_id, region=region,
+                          zone=zone, machine_type=machine_type, output_dir=output_dir,
+                          store_results_in_cloud=store_results_in_cloud)
 
-    downloads_dir = output_dir or (Path.home() / "Downloads" / "cropmodel_cloud_results")
-    downloads_dir.mkdir(parents=True, exist_ok=True)
 
-    run_id = f"smoke_test_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}"
-    instance_name = "cropmodel-smoke-test"
-
-    script_dir = Path(__file__).resolve().parent
-    repo_root = script_dir.parents[1]
-
-    # Find smoke test fixture payload
-    fixture_dir = repo_root.parent / "DSSAT_Gridded_Run_Tutorial" / "tests" / "fixtures" / "dssat_model_smoke"
-    if not fixture_dir.exists():
-        fixture_dir = repo_root / "workflows" / "gridded" / "tests" / "fixtures" / "dssat_model_smoke"
-
-    print("==================================================================")
-    print("🚀 Launching CropModel Cloud Compute Smoke Test")
-    print(f"Project:      {project}")
-    print(f"Region/Zone:  {region} / {zone}")
-    print(f"Machine:      {machine_type} (Spot VM)")
-    print(f"Bucket:       {gcs_bucket}")
-    print(f"Run ID:       {run_id}")
-    print(f"Results Dir:  {downloads_dir}")
-    print("==================================================================")
-
-    # 1. Package test payload
-    staging_tar = script_dir / "smoke_test_payload.tar.gz"
-    print(">>> Packaging smoke test payload...")
-    with tarfile.open(staging_tar, "w:gz", format=tarfile.PAX_FORMAT) as tar:
-        for item in ["00000001.MZX", "00000001.WTH", "DSSBatch.V48", "SOIL.SOL"]:
-            item_path = fixture_dir / item
-            if item_path.exists():
-                tar.add(item_path, arcname=item)
-            else:
-                raise FileNotFoundError(f"Required fixture file not found: {item_path}")
-
-    # 2. Upload to GCS
-    print(f">>> Uploading payload to {gcs_bucket}/staging/...")
-    run_command([gcloud, "storage", "cp", str(staging_tar), f"{gcs_bucket}/staging/smoke_test_payload.tar.gz"])
-    if staging_tar.exists():
-        staging_tar.unlink()
-
-    # Clean previous run state
-    run_command([gcloud, "storage", "rm", f"{gcs_bucket}/runs/{run_id}/**"], check=False)
-    run_command([gcloud, "compute", "instances", "delete", instance_name, f"--zone={zone}", "--quiet"], check=False)
-
-    # 3. Launch Spot VM
-    print(f">>> Launching Spot VM ({instance_name})...")
-    startup_script = script_dir / "worker_startup.sh"
-    shutdown_script = script_dir / "worker_shutdown.sh"
-
-    metadata = f"gcs-bucket={gcs_bucket},input-tarball=smoke_test_payload.tar.gz,run-id={run_id},run-cmd=smoke-test"
-    metadata_files = f"startup-script={startup_script},shutdown-script={shutdown_script}"
-
-    run_command([
-        gcloud, "compute", "instances", "create", instance_name,
-        f"--project={project}",
-        f"--zone={zone}",
-        f"--machine-type={machine_type}",
-        "--provisioning-model=SPOT",
-        "--instance-termination-action=DELETE",
-        "--scopes=storage-rw,compute-rw",
-        "--image-family=ubuntu-2404-lts-amd64",
-        "--image-project=ubuntu-os-cloud",
-        "--boot-disk-size=30GB",
-        "--boot-disk-type=pd-balanced",
-        f"--metadata={metadata}",
-        f"--metadata-from-file={metadata_files}",
-    ])
-
-    print("==================================================================")
-    print("✅ Spot VM running in cloud! Waiting for job completion...")
-
-    # 4. Poll for completion
-    start_time = time.time()
-    done = False
-    while not done:
-        time.sleep(15)
-        elapsed = int(time.time() - start_time)
-        check = run_command([gcloud, "storage", "ls", f"{gcs_bucket}/runs/{run_id}/DONE"], check=False)
-        if check.returncode == 0:
-            done = True
-            print(f"\n🎉 Cloud execution finished successfully in {elapsed} seconds!")
-            break
-
-        print(f"\r⏳ Waiting for cloud job... ({elapsed}s elapsed)", end="", flush=True)
-        if elapsed > 600:
-            print("\n⚠️ Timed out after 10 minutes.")
-            break
-
-    # 5. Download results
-    print(f"\n>>> Downloading results to {downloads_dir}...")
-    run_command([gcloud, "storage", "cp", f"{gcs_bucket}/runs/{run_id}/results/*", str(downloads_dir)], check=False)
-    run_command([gcloud, "storage", "cp", f"{gcs_bucket}/runs/{run_id}/logs/*", str(downloads_dir)], check=False)
-    run_command([gcloud, "storage", "cp", f"{gcs_bucket}/runs/{run_id}/raw_outputs/*", str(downloads_dir)], check=False)
-
-    print("==================================================================")
-    print(f"📁 Completed! Artifacts available at: {downloads_dir}")
-    for item in sorted(downloads_dir.glob("*")):
-        if item.is_file():
-            print(f"  - {item.name} ({item.stat().st_size} bytes)")
-    print("==================================================================")
-    return 0
+def submit_job(*args, **kwargs) -> int:
+    """Submit with verified local downloads; cloud result storage is opt-in."""
+    from job_controller import submit_job as submit
+    return submit(*args, **kwargs)
 
 
 def main() -> None:
@@ -233,11 +172,91 @@ def main() -> None:
 
     # Smoke Test Subcommand
     smoke_parser = subparsers.add_parser("smoke-test", help="Run a quick low-cost (< €0.01) cloud verification job")
+    smoke_parser.add_argument("--source-dir", required=True, type=Path, help="Explicit DSSAT source checkout")
+    smoke_parser.add_argument("--store-results-in-cloud", action="store_true")
     smoke_parser.add_argument("--project", default=None, help="GCP Project ID (default: active gcloud project)")
     smoke_parser.add_argument("--region", default="europe-west1", help="GCP Region (default: europe-west1)")
     smoke_parser.add_argument("--zone", default="europe-west1-b", help="GCP Zone (default: europe-west1-b)")
     smoke_parser.add_argument("--machine-type", default="c2d-highcpu-16", help="GCP Machine Type (default: c2d-highcpu-16)")
     smoke_parser.add_argument("--output-dir", type=Path, default=None, help="Directory to save downloaded results")
+
+    # Submit Job Subcommand
+    submit_parser = subparsers.add_parser("submit-job", help="Submit a custom simulation workload or sweep to GCP Spot VM")
+    submit_parser.add_argument("--payload", required=True, type=Path, help="Directory or tarball containing simulation files to stage in /dev/shm")
+    submit_parser.add_argument("--run-cmd", required=True, help="Execution command to run on the worker in RAM disk")
+    submit_parser.add_argument("--run-id", default=None, help="Custom run/job identifier")
+    submit_parser.add_argument("--instance-name", default=None, help="Custom GCP VM instance name")
+    submit_parser.add_argument("--project", default=None, help="GCP Project ID (default: active gcloud project)")
+    submit_parser.add_argument("--region", default="europe-west1", help="GCP Region (default: europe-west1)")
+    submit_parser.add_argument("--zone", default="europe-west1-b", help="GCP Zone (default: europe-west1-b)")
+    submit_parser.add_argument("--machine-type", default="c2d-highcpu-16", help="GCP Machine Type (default: c2d-highcpu-16)")
+    submit_parser.add_argument("--output-dir", type=Path, default=None, help="Directory to save downloaded results")
+    submit_parser.add_argument("--resume-dir", type=Path, default=None, help="Directory containing previously downloaded checkpoints to resume from")
+    submit_parser.add_argument("--no-wait", action="store_true", help="Submit and detach without polling for completion")
+    submit_parser.add_argument("--timeout", type=int, default=7200, help="Timeout in seconds when waiting for completion")
+    submit_parser.add_argument("--checkpoint-interval", type=int, default=120, help="Seconds between live checkpoint snapshots (default: 120)")
+    submit_parser.add_argument("--collection-timeout-seconds", type=int, default=600, help="Seconds allowed for checkpoint restore and final collection (60-7200)")
+    submit_parser.add_argument("--weather-on-disk", action="store_true", help="Bind-mount weather inputs on boot disk instead of RAM")
+    submit_parser.add_argument("--results-on-disk", action="store_true", help="Bind-mount results/checkpoints on boot disk instead of RAM")
+    submit_parser.add_argument("--boot-disk-gb", type=int, default=30, help="Boot disk size in GB (30-500, default: 30)")
+    submit_parser.add_argument("--bucket-name", default=None, help="Optional custom GCS staging bucket name")
+    submit_parser.add_argument("--store-results-in-cloud", action="store_true", help="Opt in to GCS result/checkpoint/log storage")
+    submit_parser.add_argument("--spot-retries", type=int, default=2)
+
+    # Build Payload Subcommand
+    build_parser = subparsers.add_parser("build-payload", help="Build a fingerprinted cloud/Colab payload archive for any DSSAT study")
+    build_parser.add_argument("--weather-dir", required=True, type=Path, help="Directory containing .WTH files")
+    build_parser.add_argument("--soil-path", required=True, type=Path, help="Path to combined .SOL file or directory of .SOL files")
+    build_parser.add_argument("--template", required=True, type=Path, help="Path to FileX template (.SQX, .MZX, .WHX, etc.)")
+    build_parser.add_argument("--source-dir", required=True, type=Path, help="Explicit DSSAT source checkout with CMakeLists.txt")
+    build_parser.add_argument("--spatial-meta", required=True, type=Path, help="Path to spatial metadata (.json, .csv, or shapefile)")
+    build_parser.add_argument("--output", required=True, type=Path, help="Output .tar.gz payload path")
+    build_parser.add_argument("--treatments", default="1", help="Comma-separated treatment IDs (default: 1)")
+    build_parser.add_argument("--run-mode", choices=["sequence", "experiment"], default=None, help="DSSAT execution mode (default: inferred from template extension)")
+    build_parser.add_argument("--sequence-start", type=int, default=1, help="First sequence phase (sequence mode)")
+    build_parser.add_argument("--sequence-end", type=int, default=None, help="Last sequence phase (sequence mode)")
+    build_parser.add_argument("--expected-rows", type=int, default=1, help="Expected summary rows per treatment per point")
+    build_parser.add_argument("--require-cropland", action="store_true", help="Require cropland_ha/crop_frac fields in spatial metadata")
+    build_parser.add_argument("--save-raw-summaries", action="store_true", help="Archive original ASCII Summary.OUT files via isolated replay")
+    build_parser.add_argument("--weather-source", default="UNKNOWN")
+    build_parser.add_argument("--soil-source", default="UNKNOWN")
+    build_parser.add_argument("--resolution-km", type=float, default=0)
+    build_parser.add_argument("--output-name", default="cloud_results.csv")
+
+    # Submit Sharded Subcommand
+    shard_parser = subparsers.add_parser("submit-sharded", help="Partition a large DSSAT study into shards and run across bounded Spot VMs")
+    shard_parser.add_argument("--weather-dir", required=True, type=Path)
+    shard_parser.add_argument("--soil-path", required=True, type=Path)
+    shard_parser.add_argument("--template", required=True, type=Path)
+    shard_parser.add_argument("--source-dir", required=True, type=Path)
+    shard_parser.add_argument("--spatial-meta", required=True, type=Path)
+    shard_parser.add_argument("--output-dir", required=True, type=Path)
+    shard_parser.add_argument("--shards", type=int, required=True, help="Number of point shards to create")
+    shard_parser.add_argument("--max-concurrent-vms", type=int, default=1, help="Max concurrent VMs (1-7, <=28 total vCPUs)")
+    shard_parser.add_argument("--treatments", default="1")
+    shard_parser.add_argument("--run-mode", choices=["sequence", "experiment"], default=None)
+    shard_parser.add_argument("--sequence-start", type=int, default=1)
+    shard_parser.add_argument("--sequence-end", type=int, default=None)
+    shard_parser.add_argument("--expected-rows", type=int, default=1)
+    shard_parser.add_argument("--require-cropland", action="store_true")
+    shard_parser.add_argument("--save-raw-summaries", action="store_true")
+    shard_parser.add_argument("--weather-source", default="UNKNOWN")
+    shard_parser.add_argument("--soil-source", default="UNKNOWN")
+    shard_parser.add_argument("--resolution-km", type=float, default=0)
+    shard_parser.add_argument("--output-name", default="cloud_results.csv")
+    shard_parser.add_argument("--project", default=None)
+    shard_parser.add_argument("--region", default="europe-west1")
+    shard_parser.add_argument("--zone", default="europe-west1-b")
+    shard_parser.add_argument("--machine-type", default="c2d-highcpu-4")
+    shard_parser.add_argument("--timeout", type=int, default=7200)
+    shard_parser.add_argument("--checkpoint-interval", type=int, default=120)
+    shard_parser.add_argument("--collection-timeout-seconds", type=int, default=600)
+    shard_parser.add_argument("--weather-on-disk", action="store_true")
+    shard_parser.add_argument("--results-on-disk", action="store_true")
+    shard_parser.add_argument("--boot-disk-gb", type=int, default=30)
+    shard_parser.add_argument("--bucket-name", default=None)
+    shard_parser.add_argument("--store-results-in-cloud", action="store_true")
+    shard_parser.add_argument("--spot-retries", type=int, default=2)
 
     # Status Subcommand
     status_parser = subparsers.add_parser("status", help="List active cloud compute instances")
@@ -245,6 +264,7 @@ def main() -> None:
 
     # Teardown Subcommand
     teardown_parser = subparsers.add_parser("teardown", help="Force-terminate a lingering cloud instance")
+    teardown_parser.add_argument("--project", required=True, help="Project owning the instance")
     teardown_parser.add_argument("instance_name", help="Name of the compute instance to delete")
     teardown_parser.add_argument("--zone", default="europe-west1-b", help="Zone of the compute instance")
 
@@ -252,12 +272,98 @@ def main() -> None:
 
     if args.subcommand == "smoke-test":
         sys.exit(run_smoke_test(
+            source_dir=args.source_dir,
+            store_results_in_cloud=args.store_results_in_cloud,
             project_id=args.project,
             region=args.region,
             zone=args.zone,
             machine_type=args.machine_type,
             output_dir=args.output_dir,
         ))
+    elif args.subcommand == "submit-job":
+        sys.exit(submit_job(
+            payload_path=args.payload,
+            run_cmd=args.run_cmd,
+            run_id=args.run_id,
+            instance_name=args.instance_name,
+            project_id=args.project,
+            region=args.region,
+            zone=args.zone,
+            machine_type=args.machine_type,
+            output_dir=args.output_dir,
+            resume_dir=args.resume_dir,
+            poll=not args.no_wait,
+            timeout_seconds=args.timeout,
+            checkpoint_interval=args.checkpoint_interval,
+            collection_timeout_seconds=args.collection_timeout_seconds,
+            weather_on_disk=args.weather_on_disk,
+            results_on_disk=args.results_on_disk,
+            boot_disk_gb=args.boot_disk_gb,
+            bucket_name=args.bucket_name,
+            store_results_in_cloud=args.store_results_in_cloud,
+            spot_retries=args.spot_retries,
+        ))
+    elif args.subcommand == "build-payload":
+        from payload_builder import build_payload, write_payload
+        from cloud_io import sha256_file
+        mapping, manifest, meta = build_payload(
+            weather_dir=args.weather_dir,
+            soil_path=args.soil_path,
+            template_path=args.template,
+            source_dir=args.source_dir,
+            spatial_meta=args.spatial_meta,
+            treatments=args.treatments,
+            run_mode=args.run_mode,
+            sequence_start=args.sequence_start,
+            sequence_end=args.sequence_end,
+            expected_rows_per_treatment=args.expected_rows,
+            save_raw_summaries=args.save_raw_summaries,
+            require_cropland=args.require_cropland,
+            weather_source=args.weather_source,
+            soil_source=args.soil_source,
+            resolution_km=args.resolution_km,
+            output_name=args.output_name,
+        )
+        out = write_payload(args.output, mapping, manifest, meta)
+        print(f"Payload written: {out} (sha256={sha256_file(out)}, fingerprint={meta['payload_fingerprint']})")
+        sys.exit(0)
+    elif args.subcommand == "submit-sharded":
+        from payload_builder import submit_sharded_job
+        report = submit_sharded_job(
+            output_dir=args.output_dir,
+            num_shards=args.shards,
+            max_concurrent_vms=args.max_concurrent_vms,
+            machine_type=args.machine_type,
+            project_id=args.project,
+            region=args.region,
+            zone=args.zone,
+            timeout_seconds=args.timeout,
+            spot_retries=args.spot_retries,
+            checkpoint_interval=args.checkpoint_interval,
+            collection_timeout_seconds=args.collection_timeout_seconds,
+            weather_on_disk=args.weather_on_disk,
+            results_on_disk=args.results_on_disk,
+            boot_disk_gb=args.boot_disk_gb,
+            store_results_in_cloud=args.store_results_in_cloud,
+            bucket_name=args.bucket_name,
+            weather_dir=args.weather_dir,
+            soil_path=args.soil_path,
+            template_path=args.template,
+            source_dir=args.source_dir,
+            spatial_meta=args.spatial_meta,
+            treatments=args.treatments,
+            run_mode=args.run_mode,
+            sequence_start=args.sequence_start,
+            sequence_end=args.sequence_end,
+            expected_rows_per_treatment=args.expected_rows,
+            save_raw_summaries=args.save_raw_summaries,
+            require_cropland=args.require_cropland,
+            weather_source=args.weather_source,
+            soil_source=args.soil_source,
+            resolution_km=args.resolution_km,
+            output_name=args.output_name,
+        )
+        sys.exit(0 if report.get("status") == "SUCCESS" else 2)
     elif args.subcommand == "status":
         gcloud = find_gcloud_binary()
         project = args.project or get_default_project(gcloud)
@@ -265,7 +371,7 @@ def main() -> None:
         sys.exit(res.returncode)
     elif args.subcommand == "teardown":
         gcloud = find_gcloud_binary()
-        res = run_command([gcloud, "compute", "instances", "delete", args.instance_name, f"--zone={args.zone}", "--quiet"], capture=False)
+        res = run_command([gcloud, "compute", "instances", "delete", args.instance_name, f"--project={args.project}", f"--zone={args.zone}", "--quiet"], capture=False)
         sys.exit(res.returncode)
     else:
         parser.print_help()

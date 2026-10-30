@@ -362,10 +362,22 @@ def derive_nested_grid_points(master_grid: gpd.GeoDataFrame,
     return derived
 
 def load_existing_points(input_path: str, output_path: str) -> gpd.GeoDataFrame:
+    from pathlib import Path
+    import shutil
+    sidecars = [Path(input_path).with_suffix(ext) for ext in (".cells.gpkg", ".sampling.json")]
+    sampled = any(path.exists() for path in sidecars)
+    if sampled and not all(path.exists() for path in sidecars):
+        raise ValueError("Sampling points require both cell support and sampling provenance")
     if not os.path.exists(input_path):
         raise FileNotFoundError(f"Existing point shapefile not found: {input_path}")
 
     pts = gpd.read_file(input_path)
+    if sampled:
+        ids = pts[POINT_ID_COLUMN].astype(str) if POINT_ID_COLUMN in pts else pd.Series(dtype=str)
+        if (len(ids) != len(pts) or ids.duplicated().any()
+                or not ids.str.fullmatch(r"[0-9]{8}").all()
+                or not pts.geometry.geom_type.eq("Point").all()):
+            raise ValueError("Sampling IDs/geometries must be preserved, not regenerated")
 
     if pts.crs is None:
         raise ValueError("Input spatial data must have a defined CRS")
@@ -400,6 +412,11 @@ def load_existing_points(input_path: str, output_path: str) -> gpd.GeoDataFrame:
 
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     pts.to_file(output_path)
+    if sampled:
+        for source in sidecars:
+            target = Path(output_path).with_suffix(".cells.gpkg" if source.name.endswith(".cells.gpkg") else ".sampling.json")
+            if source.resolve() != target.resolve():
+                shutil.copy2(source, target)
     return pts
 
 def _read_wth_file(path: str):

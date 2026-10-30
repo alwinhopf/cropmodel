@@ -100,3 +100,8 @@ zero yield, failed native completion, calendar dates and successful cache reuse.
 ## Regional sampling
 
 Native R/Python `build_sampling_grid`, `select_cropland_samples`, and `sampling_grid_identity` support anchor, nearest crop, snapped crop centroid and weighted spatial strata. `audit_cells` and `cell_intersections` audit real polygon support rather than assuming nested grids. Sidecars preserve fixed cells, partitions, crop hectares, mask provenance and coverage. See the sibling Bioenergy study SAMPLING_EXPERIMENT.md for the experimental contract and limitations.
+
+Loading sampling points preserves their eight-digit IDs and copies both
+`.cells.gpkg` and `.sampling.json` support sidecars. Incomplete sidecars or
+sampling identities that would need regeneration are rejected in both native
+R and Python, preventing fallback from losing its intended spatial support.

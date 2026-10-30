@@ -76,18 +76,13 @@ See [VALIDATION.md](VALIDATION.md) for completed local checks and limits and
 
 ## Cloud Compute Engine
 
-The autonomous, cross-platform Google Cloud batch execution engine is located in
-[`workflows/cloud`](workflows/cloud/README.md). It supports running high-throughput
-simulations on ephemeral GCP Spot VMs with a 24 GB `/dev/shm` RAM disk, continuous
-GCS checkpoint synchronization, and automatic self-deletion within a €10/month budget:
-
-```sh
-# Cross-platform execution (Windows, macOS, Linux):
-python workflows/cloud/cloud_runner.py smoke-test
-```
-
-See [workflows/cloud/README.md](workflows/cloud/README.md) for complete Windows/macOS/Linux setup,
-economics, and operational commands.
+The cross-platform Google Cloud batch controller is located in
+[`workflows/cloud`](workflows/cloud/README.md). It runs bounded Spot VMs with
+RAM-sized working storage, per-point checkpoints and verified local downloads.
+Cloud result/log/checkpoint storage is **disabled by default** and requires
+`--store-results-in-cloud`. Input staging is temporary. Explicit model sources
+are required; guest/controller cleanup and a server-side lifetime bound control
+idle costs. The documentation describes recovery, costs and validation limits.
 
 ## R/Python parity note
 

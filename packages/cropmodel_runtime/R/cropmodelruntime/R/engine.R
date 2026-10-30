@@ -316,7 +316,17 @@ load_existing_points <- function(input_path, output_path,
                                  lat_col = "LAT",
                                  lon_col = "LONG") {
   if (!file.exists(input_path)) stop(sprintf("Existing point shapefile not found at: %s", input_path))
+  stem <- tools::file_path_sans_ext(input_path)
+  sidecars <- paste0(stem, c(".cells.gpkg", ".sampling.json"))
+  sampled <- any(file.exists(sidecars))
+  if (sampled && !all(file.exists(sidecars))) stop("Sampling points require both cell support and sampling provenance")
   pts <- sf::st_read(input_path, quiet = TRUE)
+  if (sampled) {
+    ids <- if (id_col %in% names(pts)) as.character(pts[[id_col]]) else character()
+    if (length(ids) != nrow(pts) || anyNA(ids) || anyDuplicated(ids) ||
+        !all(grepl("^[0-9]{8}$", ids)) || !all(sf::st_geometry_type(pts) == "POINT"))
+      stop("Sampling IDs/geometries must be preserved, not regenerated")
+  }
   if (is.na(sf::st_crs(pts))) stop("Input spatial data must have a defined CRS", call. = FALSE)
   
   gtype <- unique(as.character(sf::st_geometry_type(pts)))
@@ -351,6 +361,12 @@ load_existing_points <- function(input_path, output_path,
   
   dir.create(dirname(output_path), recursive = TRUE, showWarnings = FALSE)
   sf::st_write(pts_ll, output_path, append = FALSE, delete_layer = TRUE, quiet = TRUE)
+  if (sampled) {
+    targets <- paste0(tools::file_path_sans_ext(output_path), c(".cells.gpkg", ".sampling.json"))
+    for (i in seq_along(sidecars)) if (normalizePath(sidecars[i], mustWork=FALSE) != normalizePath(targets[i], mustWork=FALSE)) {
+      if (!file.copy(sidecars[i], targets[i], overwrite=TRUE)) stop("Failed to copy sampling support")
+    }
+  }
   return(pts_ll)
 }
 

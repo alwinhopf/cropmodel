@@ -80,6 +80,13 @@ ACIS_PRISM_GRID <- "21"
   TRUE
 }
 
+.prism_all_missing_acis_matrix <- function(mat, sdate, edate) {
+  dates <- format(seq(as.Date(sdate), as.Date(edate), by = "day"), "%Y-%m-%d")
+  is.matrix(mat) && ncol(mat) == 4L && nrow(mat) == length(dates) &&
+    length(dates) > 0L && identical(as.character(mat[, 1]), dates) &&
+    all(toupper(trimws(as.character(mat[, 2:4]))) %in% c("-999", "-999.0", "M"))
+}
+
 .prism_fetch_acis_point <- function(lat, lon, sdate, edate, cache_file = NULL, max_retries = 3) {
   request <- .prism_acis_request(lat, lon, sdate, edate)
   if (!is.null(cache_file) && file.exists(cache_file)) {
@@ -119,6 +126,9 @@ ACIS_PRISM_GRID <- "21"
       txt <- httr::content(res, "text", encoding = "UTF-8")
       if (nzchar(trimws(txt))) {
         parsed <- tryCatch(jsonlite::fromJSON(txt), error = function(e) NULL)
+        if (is.list(parsed) && .prism_all_missing_acis_matrix(parsed$data, sdate, edate)) {
+          return(parsed$data) # Evidence only: never cache or publish missing forcing.
+        }
         if (is.list(parsed) && .prism_complete_acis_matrix(parsed$data, sdate, edate)) {
           if (!is.null(cache_file)) {
             dir.create(dirname(cache_file), recursive = TRUE, showWarnings = FALSE)
@@ -268,6 +278,10 @@ process_weather_prism <- function(shapefile, start_year, end_year, output_dir,
       }
       mat <- .prism_fetch_acis_point(lat, lon, sdate, edate, cache_file)
       if (!.prism_complete_acis_matrix(mat, sdate, edate)) {
+        no_data <- .prism_all_missing_acis_matrix(mat, sdate, edate)
+        record_provider_outcome(output_dir, pid, if (no_data) "no_data" else "retryable",
+          if (no_data) "ACIS returned a full all-missing history" else
+            "ACIS transport or incomplete/invalid response; retry at the original coordinate")
         write(sprintf("PRISM point %s: incomplete or invalid ACIS history for %s through %s; not published",
                       pid, sdate, edate), file = log_file, append = TRUE)
         next

@@ -207,3 +207,25 @@ def test_explicit_precision_preserves_freezing_day_and_invalidates_old_cache(tmp
     assert prism._publish_acis_wth(frame,"P1",32.0780,-99.0669,str(tmp_path),"PRISM",day,day,"bristow_campbell")
     line = next(l for l in (tmp_path/"P1.WTH").read_text().splitlines() if l.startswith("2020302"))
     assert [float(x) for x in line.split()[2:4]] == [-0.2,-0.4]
+
+
+def test_missing_coverage_is_not_retried_or_published(tmp_path, monkeypatch):
+    from cropmodel_data.spatial_fallback import provider_outcomes
+    raw = [[row[0], "-999", "-999", "-999"] for row in records()]
+    post = Mock(return_value=response(raw))
+    monkeypatch.setattr(prism.requests, "post", post)
+    run_point(tmp_path)
+    assert post.call_count == 1
+    assert provider_outcomes(tmp_path / "wth")["P1"]["status"] == "no_data"
+    assert not list((tmp_path / "wth").glob("*.WTH"))
+    assert not list((tmp_path / "cache").rglob("*.json"))
+
+
+def test_transport_failure_is_retryable_not_spatial_missing(tmp_path, monkeypatch):
+    from cropmodel_data.spatial_fallback import provider_outcomes
+    post = Mock(side_effect=prism.requests.exceptions.Timeout("timed out"))
+    monkeypatch.setattr(prism.requests, "post", post)
+    run_point(tmp_path)
+    assert post.call_count == 3
+    assert provider_outcomes(tmp_path / "wth")["P1"]["status"] == "retryable"
+    assert not list((tmp_path / "wth").glob("*.WTH"))

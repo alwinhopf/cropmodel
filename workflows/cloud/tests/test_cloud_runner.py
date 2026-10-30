@@ -62,3 +62,30 @@ def test_gcloud_discovery():
     except FileNotFoundError:
         # Expected in environments where gcloud is not installed
         pass
+
+
+def test_submit_job_help():
+    """Verify that submit-job subcommand help runs without error."""
+    import subprocess
+    cmd = [sys.executable, str(cloud_dir / "cloud_runner.py"), "submit-job", "--help"]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    assert res.returncode == 0
+    assert "--payload" in res.stdout
+    assert "--run-cmd" in res.stdout
+    assert "--resume-dir" in res.stdout
+    assert "--weather-on-disk" in res.stdout
+    assert "--results-on-disk" in res.stdout
+    assert "--boot-disk-gb" in res.stdout
+
+
+def test_build_payload_and_submit_sharded_help():
+    """Verify that build-payload and submit-sharded subcommands expose help."""
+    import subprocess
+    for subcmd, expected_flag in [
+        ("build-payload", "--source-dir"),
+        ("submit-sharded", "--shards"),
+    ]:
+        cmd = [sys.executable, str(cloud_dir / "cloud_runner.py"), subcmd, "--help"]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        assert res.returncode == 0
+        assert expected_flag in res.stdout

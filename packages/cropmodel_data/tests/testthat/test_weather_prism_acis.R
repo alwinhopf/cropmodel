@@ -12,6 +12,29 @@
     file.path(tmp, "cache"), ...)
 }
 
+test_that("all-missing coverage is diagnosed without repeated requests", {
+  tmp <- tempfile(); dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  calls <- 0L
+  mat <- .prism_test_records(); mat[, 2:4] <- "-999"
+  local_mocked_bindings(POST = function(...) {
+    calls <<- calls + 1L; .prism_test_response(mat)
+  }, .package = "httr")
+  .prism_test_run(tmp)
+  expect_equal(calls, 1L)
+  expect_equal(provider_outcomes(file.path(tmp, "wth"))$P1$status, "no_data")
+  expect_length(list.files(file.path(tmp, "wth"), pattern = "WTH$"), 0)
+})
+
+test_that("transport failure stays retryable at the original coordinate", {
+  tmp <- tempfile(); dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  local_mocked_bindings(POST = function(...) stop("timed out"), .package = "httr")
+  local_mocked_bindings(Sys.sleep = function(...) NULL, .package = "base")
+  .prism_test_run(tmp)
+  expect_equal(provider_outcomes(file.path(tmp, "wth"))$P1$status, "retryable")
+})
+
 test_that("ACIS character response coercion uses the shared offline fixture", {
   mat <- jsonlite::fromJSON(test_path("..", "fixtures", "prism_acis_records.json"))$data
   df <- .prism_parse_acis_matrix(mat, 30)

@@ -129,6 +129,18 @@ def _publish_acis_wth(df, pid, lat, lon, output_dir, source_label, sdate, edate,
     return True
 
 
+def _all_missing_acis_records(raw, sdate, edate):
+    """Recognize an explicit complete all-missing response, not a transport error."""
+    dates = pd.date_range(sdate, edate).strftime("%Y-%m-%d").tolist()
+    try:
+        return (len(raw) == len(dates) and bool(dates)
+                and all(len(row) == 4 and row[0] == day
+                        and all(str(v).strip().upper() in {"-999", "-999.0", "M"} for v in row[1:])
+                        for row, day in zip(raw, dates)))
+    except (TypeError, ValueError):
+        return False
+
+
 def _fetch_acis_point(
     lat: float,
     lon: float,
@@ -167,6 +179,9 @@ def _fetch_acis_point(
                 txt = resp.text.strip()
                 if txt:
                     data = resp.json()
+                    if isinstance(data, dict) and _all_missing_acis_records(data.get("data"), sdate, edate):
+                        # Preserve the evidence for the caller; never cache or publish it.
+                        return data["data"]
                     if isinstance(data, dict) and _complete_acis_records(data.get("data"), sdate, edate):
                         if cache_file:
                             parent = os.path.dirname(os.path.abspath(cache_file))
@@ -333,6 +348,11 @@ def process_weather_prism(
             cfile = _acis_cache_file(cache_dir, lat, lon, sdate, edate) if cache_dir else None
             raw = _fetch_acis_point(lat, lon, sdate, edate, cfile)
             if not _complete_acis_records(raw, sdate, edate):
+                from .spatial_fallback import record_provider_outcome
+                no_data = _all_missing_acis_records(raw, sdate, edate)
+                record_provider_outcome(output_dir, pid, "no_data" if no_data else "retryable",
+                    "ACIS returned a full all-missing history" if no_data else
+                    "ACIS transport or incomplete/invalid response; retry at the original coordinate")
                 return pid, lat, lon, pd.DataFrame()
             df = _parse_acis_records(raw, lat, srad_method)
             if srad_method == "prism":
