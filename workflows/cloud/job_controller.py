@@ -18,7 +18,10 @@ from cloud_io import export_results, import_results, sha256_file
 
 REMOTE = "/var/lib/cropmodel"
 _STAGING_LOCK = threading.Lock()
-_SSH_KEY_EXPIRATION = (datetime.now(timezone.utc) + timedelta(days=1)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _new_ssh_key_expiration() -> str:
+    return (datetime.now(timezone.utc) + timedelta(days=2)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def machine_cpus(machine):
@@ -53,11 +56,12 @@ def completion_ok(marker):
 class RemoteJob:
     def __init__(self, gcloud, project, zone, name):
         self.gcloud, self.project, self.zone, self.name = gcloud, project, zone, name
+        self._ssh_key_expiration = _new_ssh_key_expiration()
 
     def command(self, command, check=True):
         return cli.run_command([self.gcloud, "compute", "ssh", self.name,
                                 f"--project={self.project}", f"--zone={self.zone}",
-                                "--quiet", f"--ssh-key-expiration={_SSH_KEY_EXPIRATION}", "--command", command], check=check)
+                                "--quiet", f"--ssh-key-expiration={self._ssh_key_expiration}", "--command", command], check=check)
 
     def scp(self, source, destination, upload=False):
         args = [self.gcloud, "compute", "scp", f"--project={self.project}",
@@ -75,8 +79,8 @@ class RemoteJob:
             return None
 
     def snapshot(self, destination):
-        self.command(f"sudo /usr/bin/python3 /dev/shm/dssat_work/cloud_io.py export "
-                     f"/dev/shm/dssat_work/results /tmp/cropmodel-results.tar.gz && "
+        self.command("sudo /usr/bin/python3 $([ -f /dev/shm/dssat_work/cloud_io.py ] && echo /dev/shm/dssat_work/cloud_io.py || echo /var/lib/cropmodel/cloud_io.py) export "
+                     "/dev/shm/dssat_work/results /tmp/cropmodel-results.tar.gz && "
                      "sudo chmod 644 /tmp/cropmodel-results.tar.gz")
         with tempfile.TemporaryDirectory() as scratch:
             archive = Path(scratch) / "results.tar.gz"
@@ -87,11 +91,12 @@ class RemoteJob:
         if source.exists() and any(source.iterdir()):
             with tempfile.TemporaryDirectory() as scratch:
                 archive = Path(scratch) / "resume.tar.gz"
-                export_results(source, archive, prefixes=("checkpoints/", "raw_summaries/"))
-                self.scp(archive, "/tmp/cropmodel-resume.tar.gz", upload=True)
-                self.command("sudo /usr/bin/python3 /dev/shm/dssat_work/cloud_io.py import "
-                             "/tmp/cropmodel-resume.tar.gz /dev/shm/dssat_work/results && "
-                             "rm /tmp/cropmodel-resume.tar.gz")
+                count = export_results(source, archive, prefixes=("checkpoints/", "raw_summaries/"))
+                if count:
+                    self.scp(archive, "/tmp/cropmodel-resume.tar.gz", upload=True)
+                    self.command("sudo /usr/bin/python3 $([ -f /dev/shm/dssat_work/cloud_io.py ] && echo /dev/shm/dssat_work/cloud_io.py || echo /var/lib/cropmodel/cloud_io.py) import "
+                                 "/tmp/cropmodel-resume.tar.gz /dev/shm/dssat_work/results && "
+                                 "rm /tmp/cropmodel-resume.tar.gz")
         self.command(f"sudo touch {REMOTE}/START")
 
     def delete(self):
@@ -112,7 +117,39 @@ def submit_job(payload_path, run_cmd, run_id=None, instance_name=None, project_i
                region="europe-west1", zone="europe-west1-b", machine_type="c2d-highcpu-16",
                output_dir=None, poll=True, timeout_seconds=7200, store_results_in_cloud=False,
                spot_retries=2, checkpoint_interval=120, resume_dir=None, collection_timeout_seconds=600,
-               weather_on_disk=False, results_on_disk=False, boot_disk_gb=30, bucket_name=None):
+               weather_on_disk=False, results_on_disk=False, boot_disk_gb=30, bucket_name=None,
+               orchestrate_in_cloud=False, orchestrator_machine_type="e2-small",
+               orchestrator_zone=None, orchestrator_spot=False, orchestrator_boot_disk_gb=30,
+               wait_for_orchestrator=False, wait_for_instances_pattern=None):
+    if orchestrate_in_cloud:
+        from orchestrator import submit_orchestrated_job
+        submit_orchestrated_job(
+            payload_path=payload_path,
+            run_cmd=run_cmd,
+            run_id=run_id,
+            project_id=project_id,
+            region=region,
+            zone=zone,
+            machine_type=machine_type,
+            output_dir=output_dir,
+            timeout_seconds=timeout_seconds,
+            spot_retries=spot_retries,
+            checkpoint_interval=checkpoint_interval,
+            resume_dir=resume_dir,
+            collection_timeout_seconds=collection_timeout_seconds,
+            weather_on_disk=weather_on_disk,
+            results_on_disk=results_on_disk,
+            boot_disk_gb=boot_disk_gb,
+            bucket_name=bucket_name,
+            store_results_in_cloud=store_results_in_cloud,
+            orchestrator_machine_type=orchestrator_machine_type,
+            orchestrator_zone=orchestrator_zone,
+            orchestrator_spot=orchestrator_spot,
+            orchestrator_boot_disk_gb=orchestrator_boot_disk_gb,
+            wait_for_orchestrator=wait_for_orchestrator,
+            wait_for_instances_pattern=wait_for_instances_pattern,
+        )
+        return 0
     if os.environ.get("CROPMODEL_NATIVE_SSH") == "1":
         from native_ssh import install_native_transport
         install_native_transport()

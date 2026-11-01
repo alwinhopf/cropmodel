@@ -182,3 +182,28 @@ def test_ninety_five_percent_is_not_full_completion(sequence, monkeypatch):
     assert worker.consolidate(work, meta, points, outcomes) == 2
     report = json.loads((work / 'results/completion.json').read_text())
     assert report['status'] == 'INCOMPLETE' and report['successful_points'] == 19
+
+
+def test_signed_soc_delta_of_minus_99_is_preserved_not_masked_as_sentinel(sequence):
+    work, summary, meta, spatial = sequence
+    summary.to_csv(work / 'summary.csv', index=False)
+    # Valid start/end SOMCT stocks whose difference is legitimately -99.0 kg C/ha
+    soilorg_rows = []
+    for run_no in summary['RUNNO']:
+        soilorg_rows.append({'RUN': run_no, 'SOMCT': 99185.0})
+        soilorg_rows.append({'RUN': run_no, 'SOMCT': 99086.0})
+    pd.DataFrame(soilorg_rows).to_csv(work / 'soilorg.csv', index=False)
+    rows = worker.parse_summary(work, '00000001', meta, spatial)
+    assert all(r['soil_organic_carbon_start_kg_C_ha'] == 99185.0 for r in rows)
+    assert all(r['soil_organic_carbon_end_kg_C_ha'] == 99086.0 for r in rows)
+    assert all(r['soil_organic_carbon_delta_kg_C_ha'] == -99.0 for r in rows)
+
+    # Whereas an actual -99.0 sentinel in SOMCT_end still yields null delta
+    soilorg_sentinel = []
+    for run_no in summary['RUNNO']:
+        soilorg_sentinel.append({'RUN': run_no, 'SOMCT': 99185.0})
+        soilorg_sentinel.append({'RUN': run_no, 'SOMCT': -99.0})
+    pd.DataFrame(soilorg_sentinel).to_csv(work / 'soilorg.csv', index=False)
+    rows_sentinel = worker.parse_summary(work, '00000001', meta, spatial)
+    assert all(r['soil_organic_carbon_end_kg_C_ha'] is None for r in rows_sentinel)
+    assert all(r['soil_organic_carbon_delta_kg_C_ha'] is None for r in rows_sentinel)

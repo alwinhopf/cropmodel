@@ -71,3 +71,45 @@ def test_large_sdk_transfer_timeout_is_forwarded(monkeypatch):
     monkeypatch.setattr(cloud_runner.subprocess, 'run', lambda *args, **kwargs: calls.append(kwargs) or subprocess.CompletedProcess(args, 0, '', ''))
     cloud_runner.run_command(['fixture-command'], timeout=7200)
     assert calls[0]['timeout'] == 7200
+
+
+def test_native_transport_prefers_internal_ip_when_requested(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    (home / '.ssh').mkdir(parents=True)
+    (home / '.ssh/google_compute_engine').write_text('test fixture')
+    binary = tmp_path / 'Windows/System32/OpenSSH'
+    binary.mkdir(parents=True)
+    for name in ('ssh.exe', 'scp.exe'):
+        (binary / name).write_text('mock executable')
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
+    monkeypatch.setenv('WINDIR', str(tmp_path / 'Windows'))
+    monkeypatch.setenv('CROPMODEL_SSH_USER', 'cropmodel')
+    monkeypatch.setenv('CROPMODEL_INTERNAL_IP', '1')
+    if os.name != 'nt':
+        monkeypatch.setattr(native_ssh.shutil, 'which', lambda name: str(binary / (name + '.exe')))
+    monkeypatch.setattr(job_controller.RemoteJob, 'command', job_controller.RemoteJob.command)
+    monkeypatch.setattr(job_controller.RemoteJob, 'scp', job_controller.RemoteJob.scp)
+    transport_calls = []
+    monkeypatch.setattr(
+        cloud_runner,
+        'run_command',
+        lambda args, **kwargs: subprocess.CompletedProcess(
+            args,
+            0,
+            json.dumps({'id': '999', 'networkInterfaces': [{'networkIP': '10.132.0.99', 'accessConfigs': [{'natIP': '192.0.2.99'}]}]}),
+            '',
+        ),
+    )
+    monkeypatch.setattr(
+        native_ssh.subprocess,
+        'run',
+        lambda args, **kwargs: transport_calls.append(args) or subprocess.CompletedProcess(args, 0, '', ''),
+    )
+    native_ssh.install_native_transport.cache_clear()
+    try:
+        native_ssh.install_native_transport()
+        job = job_controller.RemoteJob('gcloud', 'project', 'zone', 'instance')
+        job.command('status')
+        assert 'cropmodel@10.132.0.99' in transport_calls[0]
+    finally:
+        native_ssh.install_native_transport.cache_clear()

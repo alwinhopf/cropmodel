@@ -2025,6 +2025,8 @@ if __name__ == '__main__':
 
     if "SOIL_ID" not in points.columns:
         points["SOIL_ID"] = points[POINT_ID_COLUMN] if SOIL_SOURCE in _PER_POINT_SOIL else None
+    elif SOIL_SOURCE in _PER_POINT_SOIL:
+        points["SOIL_ID"] = points["SOIL_ID"].fillna(points[POINT_ID_COLUMN])
 
     # --- Precompute run-folder support files ONCE (not per point) ---------------
     # DSSATPRO.V48 lets DSSAT find genotype/SDA/CO2 files in the install dir, so we

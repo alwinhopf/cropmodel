@@ -206,7 +206,7 @@ def test_sharded_payloads_slice_weather_and_soil_and_merge(general_study, tmp_pa
 
     merged_csv = tmp_path / "merged" / "all_results.csv"
     merged_report = builder.merge_shard_results(
-        shard_out_dirs,
+        list(reversed(shard_out_dirs)),
         merged_csv,
         expected_point_ids=["00000001", "00000002", "00000003"],
     )
@@ -214,6 +214,13 @@ def test_sharded_payloads_slice_weather_and_soil_and_merge(general_study, tmp_pa
     assert merged_report["successful_points"] == 3
     df = pd.read_csv(merged_csv, dtype={"point_id": str})
     assert list(df["point_id"]) == ["00000001", "00000002", "00000003"]
+
+    # Reject duplicate keys across shards
+    with pytest.raises(ValueError, match="Duplicate row key"):
+        builder.merge_shard_results(
+            [shard_out_dirs[0], shard_out_dirs[0]],
+            tmp_path / "merged" / "dup.csv",
+        )
 
 
 def test_tasks_mode_executes_and_checkpoints_runspecs(general_study, tmp_path):
@@ -256,3 +263,29 @@ def test_tasks_mode_executes_and_checkpoints_runspecs(general_study, tmp_path):
     assert worker.consolidate(work, meta, ["draw_0001"], [outcome]) == 0
     report = json.loads((work / "results/completion.json").read_text(encoding="utf-8"))
     assert report["status"] == "SUCCESS" and report["successful_points"] == 1
+
+
+def test_genotype_fallback_and_bundling(general_study, tmp_path):
+    _, weather, soil_file, spatial_path, source_dir, _, mzx = general_study
+    # template_path parent does not contain .CUL files
+    isolated_dir = tmp_path / "isolated_template"
+    isolated_dir.mkdir()
+    isolated_template = isolated_dir / "TEST.MZX"
+    isolated_template.write_text(mzx.read_text(encoding="utf-8"), encoding="utf-8")
+
+    # Build without genotype_dir: should fall back to bundled runtime templates
+    mapping, manifest, meta = builder.build_payload(
+        weather_dir=weather,
+        soil_path=soil_file,
+        template_path=isolated_template,
+        source_dir=source_dir,
+        spatial_meta=spatial_path,
+        treatments="1,2",
+        expected_rows_per_treatment=2,
+    )
+    # Check that root has cultivar and ecotype files
+    assert "BCGRO048.CUL" in mapping
+    assert "BCGRO048.ECO" in mapping
+    assert "BCGRO048.SPE" in mapping
+    assert "dssat_worker.py" in mapping
+    assert "cloud_io.py" in mapping

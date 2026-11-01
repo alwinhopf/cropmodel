@@ -252,3 +252,16 @@ def test_status_polling_reuses_one_key_expiration(monkeypatch):
     expirations = [[v for v in args if v.startswith('--ssh-key-expiration=')] for args in calls]
     assert expirations[0] and expirations[0] == expirations[1]
     assert all('--ssh-key-expire-after=1d' not in args for args in calls)
+
+
+def test_new_remote_job_refreshes_ssh_key_expiration(monkeypatch):
+    exps = iter(['2026-11-01T00:00:00Z', '2026-11-02T00:00:00Z'])
+    monkeypatch.setattr(controller, '_new_ssh_key_expiration', lambda: next(exps))
+    calls = []
+    monkeypatch.setattr(controller.cli, 'run_command', lambda args, **kw: calls.append(args) or result())
+    job1 = controller.RemoteJob('gcloud', 'project', 'europe-west1-b', 'vm1')
+    job2 = controller.RemoteJob('gcloud', 'project', 'europe-west1-b', 'vm2')
+    job1.command('a')
+    job2.command('b')
+    assert '--ssh-key-expiration=2026-11-01T00:00:00Z' in calls[0]
+    assert '--ssh-key-expiration=2026-11-02T00:00:00Z' in calls[1]
