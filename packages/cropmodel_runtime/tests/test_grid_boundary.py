@@ -127,6 +127,20 @@ def test_boundary_cache_identity_and_native_parity(tmp_path):
     if not r:
         if os.environ.get('CROPMODEL_REQUIRE_R_PARITY')=='1':pytest.fail('Rscript required')
         pytest.skip('Native R unavailable')
+    probe = tmp_path / 'boundary-requirements.R'
+    probe.write_text('''packages <- c("sf", "dplyr", "jsonlite", "digest")
+missing <- packages[!vapply(packages, requireNamespace, logical(1), quietly=TRUE)]
+if (length(missing)) {
+  cat("R boundary dependencies unavailable:", paste(missing, collapse=", "))
+  quit(status=42L)
+}
+''', encoding='utf-8')
+    probe_res = subprocess.run([r, '--vanilla', str(probe)], capture_output=True, text=True, timeout=30)
+    if probe_res.returncode == 42:
+        if os.environ.get('CROPMODEL_REQUIRE_R_PARITY') == '1':
+            pytest.fail(probe_res.stdout.strip())
+        pytest.skip(probe_res.stdout.strip())
+    assert probe_res.returncode == 0, probe_res.stdout + probe_res.stderr
     package=Path(__file__).resolve().parents[1]
     config=tmp_path/'config.json';config.write_text(json.dumps(cfg))
     script=tmp_path/'native.R'

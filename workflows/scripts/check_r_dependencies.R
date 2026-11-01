@@ -19,7 +19,7 @@ ensure_r43_macos_tbb()
 
 # Installation success does not guarantee that compiled dependencies can load.
 # loadNamespace preserves the actual DLL/ABI error for CI diagnostics.
-for (package in c("sensitivity", "posterior", "DBI", "RSQLite", "processx", "testthat")) {
+for (package in c("sensitivity", "posterior", "DBI", "RSQLite", "processx", "testthat", "R.utils", "zoo")) {
   loadNamespace(package)
   cat(package, as.character(packageVersion(package)), "loaded\n")
 }

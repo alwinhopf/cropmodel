@@ -48,6 +48,8 @@ Suggests:
     xml2,
     DBI,
     RSQLite,
+    R.utils,
+    zoo,
     odbc,
     RODBC,
     getPass,

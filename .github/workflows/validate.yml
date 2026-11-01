@@ -103,6 +103,8 @@ jobs:
             any::DBI
             any::RSQLite
             any::processx
+            any::R.utils
+            any::zoo
           dependencies: 'TRUE'
           install-pandoc: false
       - name: Verify R dependency loading
