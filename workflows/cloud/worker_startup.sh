@@ -5,6 +5,8 @@ export DEBIAN_FRONTEND=noninteractive
 STATE=/var/lib/cropmodel
 WORK_DIR=/dev/shm/dssat_work
 mkdir -p "$STATE"
+sed -i 's/#\?RemoveIPC=.*/RemoveIPC=no/' /etc/systemd/logind.conf 2>/dev/null || true
+systemctl reload systemd-logind 2>/dev/null || true
 METADATA=http://metadata.google.internal/computeMetadata/v1
 get_meta() { curl --fail --retry 3 --max-time 15 -s -H 'Metadata-Flavor: Google' "$METADATA/$1"; }
 PROJECT=$(get_meta project/project-id)
@@ -87,6 +89,8 @@ elif [ "$RESULTS_ON_DISK" != false ]; then
     exit 2
 fi
 get_meta instance/attributes/cloud-io > "$WORK_DIR/cloud_io.py"
+cp "$WORK_DIR/cloud_io.py" "$STATE/cloud_io.py"
+chmod 755 "$WORK_DIR/cloud_io.py" "$STATE/cloud_io.py"
 apt-get update -qq
 apt-get install -y -qq build-essential gfortran cmake rsync curl jq \
     python3 python3-pandas python3-numpy python3-geopandas python3-shapely python3-yaml
@@ -94,7 +98,8 @@ cd "$WORK_DIR"
 gcloud storage cp "$GCS_BUCKET/staging/$INPUT_TARBALL" /tmp/cropmodel-payload.tar.gz
 printf '%s  %s\n' "$PAYLOAD_HASH" /tmp/cropmodel-payload.tar.gz | sha256sum --check
 # No mutable shared worker download or unpinned upstream source fallback.
-tar -xzf /tmp/cropmodel-payload.tar.gz -C "$WORK_DIR"
+tar -xzf /tmp/cropmodel-payload.tar.gz -C "$WORK_DIR" --no-same-owner
+chown -R root:root "$WORK_DIR"
 rm /tmp/cropmodel-payload.tar.gz
 gcloud storage rm "$GCS_BUCKET/staging/$INPUT_TARBALL"
 [ -f "$WORK_DIR/dssat_source/CMakeLists.txt" ]
@@ -109,14 +114,22 @@ for name, digest in manifest['files'].items():
         raise SystemExit('Payload fingerprint mismatch: ' + name)
 VERIFY
 fi
-cmake -S "$WORK_DIR/dssat_source" -B /tmp/cropmodel-build \
-    -DCMAKE_INSTALL_PREFIX=/opt/dssat -DCMAKE_BUILD_TYPE=Release
+mv "$WORK_DIR/dssat_source" /tmp/dssat_source
+cmake -S /tmp/dssat_source -B /tmp/cropmodel-build \
+    -DCMAKE_INSTALL_PREFIX=/opt/dssat -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+    -DCMAKE_Fortran_FLAGS_RELEASE="-O3 -funroll-loops -finline-functions"
 cmake --build /tmp/cropmodel-build --parallel "$(nproc)" --target install
-rm -rf "$WORK_DIR/dssat_source" /tmp/cropmodel-build
+rm -rf /tmp/dssat_source /tmp/cropmodel-build
 DSSAT_CSM=$(find /opt/dssat -name 'dscsm*' -type f -executable | head -n 1)
 export DSSAT_CSM
 [ -n "$DSSAT_CSM" ]
 for file in /opt/dssat/DSSATPRO.*48; do [ ! -f "$file" ] || cp "$file" "$WORK_DIR/"; done
+if [ -d /opt/dssat/Genotype ]; then
+    cp -n /opt/dssat/Genotype/* "$WORK_DIR/" 2>/dev/null || true
+fi
+if [ -d /opt/dssat/StandardData ]; then
+    cp -n /opt/dssat/StandardData/* "$WORK_DIR/" 2>/dev/null || true
+fi
 dpkg-query -W > "$WORK_DIR/results/system_packages.txt"
 gfortran --version > "$WORK_DIR/results/compiler.txt"
 sha256sum "$DSSAT_CSM" > "$WORK_DIR/results/binary.sha256"

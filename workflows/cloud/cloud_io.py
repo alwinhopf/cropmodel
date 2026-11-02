@@ -30,7 +30,7 @@ def export_results(source, destination, prefixes=None):
     source, destination = Path(source), Path(destination)
     temp = destination.with_name(destination.name + ".tmp")
     inventory = {}
-    with tarfile.open(temp, "w:gz") as archive:
+    with tarfile.open(temp, "w:gz", compresslevel=1) as archive:
         for path in sorted(source.rglob("*")):
             if not path.is_file() or path.is_symlink() or path.name.endswith(".tmp"):
                 continue
@@ -53,6 +53,7 @@ def export_results(source, destination, prefixes=None):
         info.size = len(data)
         archive.addfile(info, io.BytesIO(data))
     os.replace(temp, destination)
+    return len(inventory)
 
 
 def import_results(archive_path, destination):

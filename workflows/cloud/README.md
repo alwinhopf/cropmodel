@@ -58,6 +58,23 @@ python workflows/cloud/cloud_runner.py submit-job \
   --run-cmd "/usr/bin/python3 dssat_worker.py" \
   --project PROJECT_ID --store-results-in-cloud
 
+# Optional Cloud Orchestrator VM (runs polling, Spot retries, and shard/queue
+# coordination inside GCP on a lightweight e2-small VM so the workstation can disconnect)
+python workflows/cloud/cloud_runner.py submit-job \
+  --payload /absolute/path/payload.tar.gz \
+  --run-cmd "/usr/bin/python3 dssat_worker.py" \
+  --project PROJECT_ID --output-dir /absolute/path/results \
+  --orchestrate-in-cloud --orchestrator-machine-type e2-small
+
+python workflows/cloud/cloud_runner.py submit-orchestrator \
+  --queue-spec /absolute/path/queue.json \
+  --project PROJECT_ID --output-dir /absolute/path/results
+
+python workflows/cloud/cloud_runner.py orchestrator-status \
+  --orchestrator-id ORCH_ID --project PROJECT_ID
+python workflows/cloud/cloud_runner.py orchestrator-collect \
+  --orchestrator-id ORCH_ID --project PROJECT_ID --output-dir /absolute/path/results
+
 python workflows/cloud/cloud_runner.py smoke-test \
   --source-dir /absolute/path/dssat-source --project PROJECT_ID
 python workflows/cloud/cloud_runner.py status --project PROJECT_ID

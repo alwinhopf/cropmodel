@@ -1644,11 +1644,7 @@ remove_unresolvable_point_ids <- function(cache_path, ids_to_remove) {
 # STEP 1: SOIL DATA
 #-----------------------------------------------------------------------
 message("STEP 1: PROCESSING SOIL DATA")
-.input_soil_lock <- if (RUN_STEP_1_SOILS) {
-  cropmodeldata::acquire_input_lock(file.path(SOIL_ROOT_DIR, paste0(SOIL_BASENAME, "_individual_SOL")))
-} else {
-  NULL
-}
+.input_soil_lock <- cropmodeldata::acquire_input_lock(file.path(SOIL_ROOT_DIR, paste0(SOIL_BASENAME, "_individual_SOL")))
 # Completion exclusions exist even when providers are disabled and inputs are reused.
 soil_unresolvable_file <- file.path(CENTRAL_SOIL_DIR,paste0(SOIL_BASENAME,"_unresolvable.json"))
 unresolvable_soil_ids <- load_soil_exclusions(soil_unresolvable_file)
@@ -1968,17 +1964,10 @@ if (RUN_STEP_1_SOILS) {
 #-----------------------------------------------------------------------
 # STEP 2: WEATHER DATA
 #-----------------------------------------------------------------------
-if (!is.null(.input_soil_lock)) {
-  cropmodeldata::release_input_lock(.input_soil_lock)
-  .input_soil_lock <- NULL
-}
+cropmodeldata::release_input_lock(.input_soil_lock)
 message("STEP 2: DOWNLOADING WEATHER DATA")
 output_dir <- file.path(CENTRAL_WEATHER_DIR, WEATHER_DIR_NAME)
-.input_weather_lock <- if (RUN_STEP_2_WEATHER) {
-  cropmodeldata::acquire_input_lock(output_dir)
-} else {
-  NULL
-}
+.input_weather_lock <- cropmodeldata::acquire_input_lock(output_dir)
 apply_weather_repairs <- function(target_ids = NULL) {
   if (!dir.exists(output_dir)) return()
   repair_log <- file.path(output_dir, "weather_repair.log")
@@ -2041,7 +2030,7 @@ apply_weather_repairs <- function(target_ids = NULL) {
 ids <- as.character(gridfile[[POINT_ID_COLUMN]])
 
 # Run configured repairs on existing files before validation
-if (RUN_STEP_2_WEATHER && dir.exists(output_dir)) {
+if (dir.exists(output_dir)) {
   apply_weather_repairs(ids)
 }
 
@@ -2344,10 +2333,7 @@ if (EXTEND_WEATHER_DATA) {
   }
 }
 
-if (!is.null(.input_weather_lock)) {
-  cropmodeldata::release_input_lock(.input_weather_lock)
-  .input_weather_lock <- NULL
-}
+cropmodeldata::release_input_lock(.input_weather_lock)
 if (DOWNLOAD_ONLY) {
   coverage <- list()
   point_ids <- as.character(gridfile[[POINT_ID_COLUMN]])
@@ -2508,6 +2494,11 @@ if (!("SOIL_ID" %in% names(points))) {
   } else {
     message("WARNING: SOIL_ID column missing. Initializing as NA.")
     points$SOIL_ID <- NA_character_
+  }
+} else if (SOIL_SOURCE %in% PER_POINT_SOIL) {
+  missing_soil <- is.na(points$SOIL_ID)
+  if (any(missing_soil)) {
+    points$SOIL_ID[missing_soil] <- points[[POINT_ID_COLUMN]][missing_soil]
   }
 }
 

@@ -543,6 +543,9 @@ extend_weather_repeat_single_ignore_partial <- function(f,
 }
 
 safe_write_lines <- function(text, path, max_attempts = 5, delay_sec = 1) {
+  if (isTRUE(nzchar(Sys.readlink(path), keepNA = TRUE))) {
+    unlink(path)
+  }
   for (attempt in seq_len(max_attempts)) {
     ok <- tryCatch({
       con <- file(path, open = "w", encoding = "UTF-8")

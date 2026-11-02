@@ -36,6 +36,8 @@ def safe_write_lines(text, path: str | os.PathLike,
                      max_attempts: int = 5, delay_sec: float = 1) -> Path:
     """Write UTF-8 lines with bounded retries, matching the R helper."""
     import time
+    if os.path.islink(path):
+        os.unlink(path)
     lines = [text] if isinstance(text, str) else list(text)
     for attempt in range(1, int(max_attempts) + 1):
         try:
@@ -599,6 +601,8 @@ def write_dssbatch(experiment_file: str, trtno_list: list,
         filex_padded = f"{fname:<93s}"
         lines.append(f"{filex_padded}{trt:6d}  1  0  1  0")
 
+    if os.path.islink(batch_path):
+        os.unlink(batch_path)
     with open(batch_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(header)
         fh.write("\n".join(lines) + "\n")
@@ -630,6 +634,8 @@ def write_dssbatch_sequence(experiment_file: str, trt: int,
         #   <92 FileX> SP <TRTNO i6> SP <RP i6> SP <SQ i6> SP <OP i6> SP <CO i6>
         lines.append(f"{fname:<92s} {trt:6d} {1:6d} {sq:6d} {1:6d} {0:6d}")
 
+    if os.path.islink(batch_path):
+        os.unlink(batch_path)
     with open(batch_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(header)
         fh.write("\n".join(lines) + "\n")

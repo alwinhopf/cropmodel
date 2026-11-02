@@ -79,7 +79,7 @@ def tree_files(root: Path, prefix: str):
     for current, directories, files in os.walk(root):
         directories[:] = sorted(
             d for d in directories
-            if d not in {".git", ".github", ".vscode", "__pycache__", ".pytest_cache"}
+            if d not in {".git", ".github", ".vscode", "__pycache__", ".pytest_cache", "validation"}
             and not d.startswith(("build", "cmake-build", "."))
         )
         for name in sorted(files):
@@ -237,6 +237,9 @@ def build_payload(
     required_genotypes: Sequence[str] = (),
     slice_inputs: bool = True,
     allow_unversioned: bool = True,
+    verify_binary_sha256: bool = True,
+    verify_fingerprint: bool = True,
+    prior_fingerprints: Sequence[str] = (),
 ) -> tuple[dict[str, Path | bytes], dict[str, Any], dict[str, Any]]:
     """Construct a general DSSAT cloud/Colab payload mapping, manifest, and metadata."""
     cloud_dir = Path(__file__).resolve().parent
@@ -251,17 +254,27 @@ def build_payload(
     soil_path = Path(soil_path)
     template_path = Path(template_path)
     if template_path.is_dir():
-        templates_dir = template_path
+        template_dir_candidate = template_path
         candidates = sorted(
-            p for p in templates_dir.iterdir()
+            p for p in template_dir_candidate.iterdir()
             if p.is_file() and len(p.suffix) == 4 and p.suffix.upper().endswith("X")
         )
         if len(candidates) != 1:
             raise ValueError(f"Specify an explicit FileX template file; found {[c.name for c in candidates]}")
         template_file = candidates[0]
+        parent_candidate = template_dir_candidate
     else:
         template_file = template_path
-        templates_dir = Path(genotype_dir) if genotype_dir else template_file.parent
+        parent_candidate = template_file.parent
+
+    if genotype_dir:
+        templates_dir = Path(genotype_dir)
+    elif parent_candidate.is_dir() and any(p.suffix.upper() in {".CUL", ".ECO", ".SPE"} for p in parent_candidate.iterdir()):
+        templates_dir = parent_candidate
+    elif (runtime_pkg / "templates").is_dir():
+        templates_dir = runtime_pkg / "templates"
+    else:
+        templates_dir = parent_candidate
 
     if not template_file.is_file():
         raise FileNotFoundError(f"Template FileX not found: {template_file}")
@@ -376,6 +389,9 @@ def build_payload(
         "excluded_point_ids": excluded_points,
         "cloud_schema": CLOUD_SCHEMA,
         "output_name": output_name,
+        "verify_binary_sha256": bool(verify_binary_sha256),
+        "verify_fingerprint": bool(verify_fingerprint),
+        "prior_fingerprints": list(prior_fingerprints),
     }
     manifest = {
         "files": {name: _digest_item(item) for name, item in sorted(mapping.items())},
@@ -397,6 +413,9 @@ def build_tasks_payload(
     template_dirs: dict[str, Path | str] | None = None,
     output_name: str = "cloud_tasks_results.csv",
     allow_unversioned: bool = True,
+    verify_binary_sha256: bool = True,
+    verify_fingerprint: bool = True,
+    prior_fingerprints: Sequence[str] = (),
 ) -> tuple[dict[str, Path | bytes], dict[str, Any], dict[str, Any]]:
     """Build a payload for executing generic RunSpec tasks (e.g. calibration draws)."""
     cloud_dir = Path(__file__).resolve().parent
@@ -442,6 +461,9 @@ def build_tasks_payload(
         "require_cropland": False,
         "cloud_schema": CLOUD_SCHEMA,
         "output_name": output_name,
+        "verify_binary_sha256": bool(verify_binary_sha256),
+        "verify_fingerprint": bool(verify_fingerprint),
+        "prior_fingerprints": list(prior_fingerprints),
     }
     manifest = {
         "files": {name: _digest_item(item) for name, item in sorted(mapping.items())},
@@ -550,16 +572,19 @@ def merge_shard_results(
     output_csv.parent.mkdir(parents=True, exist_ok=True)
     completion_path = Path(completion_path) if completion_path else output_csv.parent / "completion.json"
 
-    all_rows_by_point: dict[str, list[dict[str, Any]]] = {}
-    seen_keys: set[tuple[str, int, int]] = set()
+    point_spans: dict[str, list[tuple[Path, int, int]]] = {}
+    point_owner: dict[str, int] = {}
+    multi_shard_keys: dict[str, set[tuple[int, int]]] = {}
     successful_points: set[str] = set()
     expected_union: set[str] = set(expected_point_ids) if expected_point_ids is not None else set()
     failures: list[Any] = []
     treatments: list[int] | None = None
     expected_rows: int | None = None
     run_mode = "sequence"
+    header_fields: list[str] | None = None
+    header_bytes: bytes | None = None
 
-    for sdir in shard_dirs:
+    for shard_idx, sdir in enumerate(shard_dirs):
         sdir = Path(sdir)
         comp_file = sdir / "completion.json"
         if not comp_file.is_file():
@@ -576,33 +601,113 @@ def merge_shard_results(
         expected_rows = comp.get("expected_rows_per_treatment", expected_rows)
         run_mode = comp.get("run_mode", run_mode)
 
-        with shard_csv.open(newline="", encoding="utf-8") as stream:
-            for row in csv.DictReader(stream):
-                if row.get("status") != "SUCCESS" or int(row.get("cloud_schema", 0)) != CLOUD_SCHEMA:
+        shard_seen_keys: set[tuple[str, int, int]] = set()
+        with shard_csv.open("rb") as stream:
+            raw_hdr = stream.readline()
+            if not raw_hdr:
+                if comp.get("successful_point_ids"):
+                    raise ValueError(f"Empty shard CSV with successful points: {shard_csv}")
+                continue
+            cols = next(csv.reader([raw_hdr.decode("utf-8-sig")]))
+            if header_fields is None:
+                header_fields = cols
+                header_bytes = raw_hdr.replace(b"\r\n", b"\n")
+                if not header_bytes.endswith(b"\n"):
+                    header_bytes += b"\n"
+            elif cols != header_fields:
+                raise ValueError(f"Mismatched CSV header columns across shards in {shard_csv}")
+
+            col_idx = {name: i for i, name in enumerate(cols)}
+            idx_pid = col_idx["point_id"]
+            idx_status = col_idx.get("status")
+            idx_schema = col_idx.get("cloud_schema")
+            idx_trt = col_idx.get("treatment")
+            idx_run = col_idx.get("run_number")
+
+            while True:
+                start_off = stream.tell()
+                raw_line = stream.readline()
+                if not raw_line:
+                    break
+                if not raw_line.strip():
+                    continue
+                end_off = stream.tell()
+                vals = next(csv.reader([raw_line.decode("utf-8")]))
+                status_val = vals[idx_status] if idx_status is not None else ""
+                schema_val = int(vals[idx_schema]) if idx_schema is not None and vals[idx_schema] else 0
+                if status_val != "SUCCESS" or schema_val != CLOUD_SCHEMA:
                     raise ValueError(f"Invalid row status/schema in {shard_csv}")
-                pid = row["point_id"]
-                trt = int(row.get("treatment", 1))
-                run_no = int(row.get("run_number", 1))
+                pid = vals[idx_pid]
+                trt = int(float(vals[idx_trt])) if idx_trt is not None and vals[idx_trt] else 1
+                run_no = int(float(vals[idx_run])) if idx_run is not None and vals[idx_run] else 1
                 key = (pid, trt, run_no)
-                if key in seen_keys:
+                if key in shard_seen_keys:
                     raise ValueError(f"Duplicate row key across shards: {key}")
-                seen_keys.add(key)
-                all_rows_by_point.setdefault(pid, []).append(row)
+                shard_seen_keys.add(key)
+
+                prev_owner = point_owner.get(pid)
+                if prev_owner is None:
+                    point_owner[pid] = shard_idx
+                elif prev_owner != shard_idx:
+                    # Point spans multiple shards: populate cross-shard key set lazily if needed
+                    if pid not in multi_shard_keys:
+                        existing: set[tuple[int, int]] = set()
+                        for prev_path, s_b, e_b in point_spans.get(pid, []):
+                            with prev_path.open("rb") as pstream:
+                                pstream.seek(s_b)
+                                block = pstream.read(e_b - s_b).decode("utf-8")
+                            for pvals in csv.reader(block.splitlines()):
+                                ptrt = int(float(pvals[idx_trt])) if idx_trt is not None and pvals[idx_trt] else 1
+                                prun = int(float(pvals[idx_run])) if idx_run is not None and pvals[idx_run] else 1
+                                existing.add((ptrt, prun))
+                        multi_shard_keys[pid] = existing
+                    if (trt, run_no) in multi_shard_keys[pid]:
+                        raise ValueError(f"Duplicate row key across shards: {key}")
+                    multi_shard_keys[pid].add((trt, run_no))
+
+                spans = point_spans.setdefault(pid, [])
+                if spans and spans[-1][0] == shard_csv and spans[-1][2] == start_off:
+                    spans[-1] = (shard_csv, spans[-1][1], end_off)
+                else:
+                    spans.append((shard_csv, start_off, end_off))
+
         successful_points.update(comp.get("successful_point_ids", []))
 
     ordered_expected = sorted(expected_union)
     ordered_successful = sorted(successful_points)
     temp_csv = output_csv.with_name(output_csv.name + ".tmp")
-    writer = None
-    with temp_csv.open("w", newline="", encoding="utf-8") as stream:
-        for pid in ordered_successful:
-            rows = all_rows_by_point.get(pid, [])
-            if not rows:
-                raise ValueError(f"Point {pid} marked successful but has no output rows")
-            if writer is None:
-                writer = csv.DictWriter(stream, fieldnames=list(rows[0].keys()))
-                writer.writeheader()
-            writer.writerows(rows)
+    with temp_csv.open("wb") as out_stream:
+        if ordered_successful and header_bytes is not None:
+            out_stream.write(header_bytes)
+        open_path: Path | None = None
+        in_stream = None
+        try:
+            for pid in ordered_successful:
+                spans = point_spans.get(pid, [])
+                if not spans:
+                    raise ValueError(f"Point {pid} marked successful but has no output rows")
+                for src_path, start_off, end_off in spans:
+                    if open_path != src_path:
+                        if in_stream is not None:
+                            in_stream.close()
+                        in_stream = src_path.open("rb")
+                        open_path = src_path
+                    in_stream.seek(start_off)
+                    remaining = end_off - start_off
+                    last_byte = b"\n"
+                    while remaining > 0:
+                        chunk = in_stream.read(min(1024 * 1024, remaining))
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
+                        chunk = chunk.replace(b"\r\n", b"\n")
+                        last_byte = chunk[-1:]
+                        out_stream.write(chunk)
+                    if last_byte != b"\n":
+                        out_stream.write(b"\n")
+        finally:
+            if in_stream is not None:
+                in_stream.close()
     os.replace(temp_csv, output_csv)
 
     complete = (ordered_successful == ordered_expected) and bool(ordered_expected)
@@ -644,9 +749,43 @@ def submit_sharded_job(
     boot_disk_gb: int = 30,
     store_results_in_cloud: bool = False,
     bucket_name: str | None = None,
+    orchestrate_in_cloud: bool = False,
+    orchestrator_machine_type: str = "e2-small",
+    orchestrator_zone: str | None = None,
+    orchestrator_spot: bool = False,
+    orchestrator_boot_disk_gb: int = 30,
+    wait_for_orchestrator: bool = False,
+    wait_for_instances_pattern: str | None = None,
     **build_kwargs: Any,
 ) -> dict[str, Any]:
     """Build sharded payloads, run them across bounded Spot VMs, and merge outputs."""
+    if orchestrate_in_cloud:
+        from orchestrator import submit_orchestrated_sharded_job
+        return submit_orchestrated_sharded_job(
+            output_dir=output_dir,
+            num_shards=num_shards,
+            max_concurrent_vms=max_concurrent_vms,
+            machine_type=machine_type,
+            project_id=project_id,
+            region=region,
+            zone=zone,
+            timeout_seconds=timeout_seconds,
+            spot_retries=spot_retries,
+            checkpoint_interval=checkpoint_interval,
+            collection_timeout_seconds=collection_timeout_seconds,
+            weather_on_disk=weather_on_disk,
+            results_on_disk=results_on_disk,
+            boot_disk_gb=boot_disk_gb,
+            store_results_in_cloud=store_results_in_cloud,
+            bucket_name=bucket_name,
+            orchestrator_machine_type=orchestrator_machine_type,
+            orchestrator_zone=orchestrator_zone,
+            orchestrator_spot=orchestrator_spot,
+            orchestrator_boot_disk_gb=orchestrator_boot_disk_gb,
+            wait_for_orchestrator=wait_for_orchestrator,
+            wait_for_instances_pattern=wait_for_instances_pattern,
+            **build_kwargs,
+        )
     from job_controller import submit_job, validate_resources
 
     validate_resources(machine_type, max_concurrent_vms)
@@ -660,6 +799,20 @@ def submit_sharded_job(
     def _run_shard(record: dict[str, Any]) -> Path:
         s_artifacts = output_dir / "shards" / record["shard_name"]
         s_artifacts.mkdir(parents=True, exist_ok=True)
+        comp_file = s_artifacts / "completion.json"
+        shard_csv = s_artifacts / record["output_name"]
+        if comp_file.is_file() and shard_csv.is_file():
+            try:
+                comp = json.loads(comp_file.read_text(encoding="utf-8"))
+                if (
+                    comp.get("status") == "SUCCESS"
+                    and int(comp.get("cloud_schema", 0)) == CLOUD_SCHEMA
+                    and sha256_file(shard_csv) == comp.get("output_sha256")
+                    and sorted(comp.get("successful_point_ids", [])) == sorted(record["point_ids"])
+                ):
+                    return s_artifacts
+            except Exception:
+                pass
         code = submit_job(
             payload_path=Path(record["payload_path"]),
             run_cmd="/usr/bin/python3 dssat_worker.py",

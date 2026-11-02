@@ -43,7 +43,11 @@ def install_native_transport():
             response = cli.run_command([job.gcloud, "compute", "instances", "describe", job.name,
                                         f"--project={job.project}", f"--zone={job.zone}", "--format=json"])
             instance = json.loads(response.stdout)
-            ip = instance["networkInterfaces"][0]["accessConfigs"][0]["natIP"]
+            net_if = instance["networkInterfaces"][0]
+            if os.environ.get("CROPMODEL_INTERNAL_IP") == "1" and net_if.get("networkIP"):
+                ip = net_if["networkIP"]
+            else:
+                ip = net_if["accessConfigs"][0]["natIP"]
             import ipaddress
             ip = str(ipaddress.ip_address(ip))
             # The existing key comment is the GCE login name for this workspace.

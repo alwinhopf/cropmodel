@@ -104,6 +104,9 @@ def ensure_gcs_bucket(gcloud_bin: str, bucket_name: str, region: str, project: s
     gcs_uri = f"gs://{bucket_name}"
     check = run_command([gcloud_bin, "storage", "buckets", "describe", gcs_uri], check=False)
     if check.returncode != 0:
+        ls_check = run_command([gcloud_bin, "storage", "ls", gcs_uri], check=False)
+        if ls_check.returncode == 0:
+            return gcs_uri
         print(f">>> Creating regional GCS bucket {gcs_uri} in {region}...")
         args = [gcloud_bin, "storage", "buckets", "create", gcs_uri, f"--location={region}"]
         if project:
@@ -202,6 +205,12 @@ def main() -> None:
     submit_parser.add_argument("--bucket-name", default=None, help="Optional custom GCS staging bucket name")
     submit_parser.add_argument("--store-results-in-cloud", action="store_true", help="Opt in to GCS result/checkpoint/log storage")
     submit_parser.add_argument("--spot-retries", type=int, default=2)
+    submit_parser.add_argument("--orchestrate-in-cloud", action="store_true", help="Delegate job polling, Spot retries, and collection to a lightweight Cloud Orchestrator VM")
+    submit_parser.add_argument("--orchestrator-machine-type", default="e2-small", help="Machine type for Cloud Orchestrator VM (default: e2-small)")
+    submit_parser.add_argument("--orchestrator-zone", default=None, help="Zone for Cloud Orchestrator VM (default: same as --zone)")
+    submit_parser.add_argument("--orchestrator-spot", action="store_true", help="Use Spot provisioning for Orchestrator VM (default: STANDARD)")
+    submit_parser.add_argument("--orchestrator-boot-disk-gb", type=int, default=30, help="Boot disk size in GB for Orchestrator VM (default: 30)")
+    submit_parser.add_argument("--wait-for-orchestrator", action="store_true", help="Wait for Cloud Orchestrator VM to finish and collect results automatically")
 
     # Build Payload Subcommand
     build_parser = subparsers.add_parser("build-payload", help="Build a fingerprinted cloud/Colab payload archive for any DSSAT study")
@@ -217,6 +226,7 @@ def main() -> None:
     build_parser.add_argument("--sequence-end", type=int, default=None, help="Last sequence phase (sequence mode)")
     build_parser.add_argument("--expected-rows", type=int, default=1, help="Expected summary rows per treatment per point")
     build_parser.add_argument("--require-cropland", action="store_true", help="Require cropland_ha/crop_frac fields in spatial metadata")
+    build_parser.add_argument("--genotype-dir", type=Path, default=None, help="Directory containing cultivar/ecotype/species files (.CUL, .ECO, .SPE)")
     build_parser.add_argument("--save-raw-summaries", action="store_true", help="Archive original ASCII Summary.OUT files via isolated replay")
     build_parser.add_argument("--weather-source", default="UNKNOWN")
     build_parser.add_argument("--soil-source", default="UNKNOWN")
@@ -239,6 +249,7 @@ def main() -> None:
     shard_parser.add_argument("--sequence-end", type=int, default=None)
     shard_parser.add_argument("--expected-rows", type=int, default=1)
     shard_parser.add_argument("--require-cropland", action="store_true")
+    shard_parser.add_argument("--genotype-dir", type=Path, default=None, help="Directory containing cultivar/ecotype/species files (.CUL, .ECO, .SPE)")
     shard_parser.add_argument("--save-raw-summaries", action="store_true")
     shard_parser.add_argument("--weather-source", default="UNKNOWN")
     shard_parser.add_argument("--soil-source", default="UNKNOWN")
@@ -257,6 +268,51 @@ def main() -> None:
     shard_parser.add_argument("--bucket-name", default=None)
     shard_parser.add_argument("--store-results-in-cloud", action="store_true")
     shard_parser.add_argument("--spot-retries", type=int, default=2)
+    shard_parser.add_argument("--orchestrate-in-cloud", action="store_true", help="Coordinate all shards and merge outputs on a Cloud Orchestrator VM")
+    shard_parser.add_argument("--orchestrator-machine-type", default="e2-small", help="Machine type for Cloud Orchestrator VM (default: e2-small)")
+    shard_parser.add_argument("--orchestrator-zone", default=None, help="Zone for Cloud Orchestrator VM (default: same as --zone)")
+    shard_parser.add_argument("--orchestrator-spot", action="store_true", help="Use Spot provisioning for Orchestrator VM (default: STANDARD)")
+    shard_parser.add_argument("--orchestrator-boot-disk-gb", type=int, default=30, help="Boot disk size in GB for Orchestrator VM (default: 30)")
+    shard_parser.add_argument("--wait-for-orchestrator", action="store_true", help="Wait for Cloud Orchestrator VM to finish and collect results automatically")
+
+    # Submit Orchestrator Queue Subcommand
+    orch_parser = subparsers.add_parser("submit-orchestrator", help="Submit a multi-job queue specification to a single Cloud Orchestrator VM")
+    orch_parser.add_argument("--queue-spec", required=True, type=Path, help="JSON file containing a list of single/sharded job specifications")
+    orch_parser.add_argument("--output-dir", type=Path, default=None, help="Local directory to record submission metadata or collected outputs")
+    orch_parser.add_argument("--run-id", default=None, help="Custom prefix for orchestrator ID")
+    orch_parser.add_argument("--project", default=None, help="GCP Project ID")
+    orch_parser.add_argument("--region", default="europe-west1", help="GCP Region (default: europe-west1)")
+    orch_parser.add_argument("--zone", default="europe-west1-b", help="Default GCP Zone (default: europe-west1-b)")
+    orch_parser.add_argument("--bucket-name", default=None, help="Optional custom GCS bucket name")
+    orch_parser.add_argument("--orchestrator-machine-type", default="e2-small", help="Orchestrator VM machine type (default: e2-small)")
+    orch_parser.add_argument("--orchestrator-zone", default=None, help="Orchestrator VM zone (default: same as --zone)")
+    orch_parser.add_argument("--orchestrator-spot", action="store_true", help="Use Spot provisioning for Orchestrator VM")
+    orch_parser.add_argument("--orchestrator-boot-disk-gb", type=int, default=30, help="Orchestrator VM boot disk size in GB (default: 30)")
+    orch_parser.add_argument("--timeout", type=int, default=None, help="Total orchestrator timeout in seconds")
+    orch_parser.add_argument("--wait-for-orchestrator", action="store_true", help="Wait for queue completion and collect results")
+    orch_parser.add_argument("--wait-for-instances-pattern", default=None, help="Pattern of running GCE instance names to wait for before starting child workers")
+
+    # Orchestrator Status Subcommand
+    orch_status_parser = subparsers.add_parser("orchestrator-status", help="Query status and active child workers of a Cloud Orchestrator run")
+    orch_status_parser.add_argument("--orchestrator-id", required=True, help="Orchestrator ID returned at submission")
+    orch_status_parser.add_argument("--project", default=None, help="GCP Project ID")
+    orch_status_parser.add_argument("--bucket-name", default=None, help="Optional custom GCS bucket name")
+    orch_status_parser.add_argument("--zone", default=None, help="Optional orchestrator VM zone")
+
+    # Orchestrator Collect Subcommand
+    orch_collect_parser = subparsers.add_parser("orchestrator-collect", help="Download and verify outputs from a Cloud Orchestrator run")
+    orch_collect_parser.add_argument("--orchestrator-id", required=True, help="Orchestrator ID returned at submission")
+    orch_collect_parser.add_argument("--output-dir", required=True, type=Path, help="Local directory to download results into")
+    orch_collect_parser.add_argument("--project", default=None, help="GCP Project ID")
+    orch_collect_parser.add_argument("--bucket-name", default=None, help="Optional custom GCS bucket name")
+    orch_collect_parser.add_argument("--cleanup-cloud", action="store_true", help="Delete GCS orchestrator artifacts after verified collection")
+
+    # Orchestrator Teardown Subcommand
+    orch_teardown_parser = subparsers.add_parser("orchestrator-teardown", help="Terminate a Cloud Orchestrator VM and any active child Worker VMs")
+    orch_teardown_parser.add_argument("--orchestrator-id", required=True, help="Orchestrator ID or instance name")
+    orch_teardown_parser.add_argument("--project", default=None, help="GCP Project ID")
+    orch_teardown_parser.add_argument("--zone", default="europe-west1-b", help="Orchestrator VM zone")
+    orch_teardown_parser.add_argument("--bucket-name", default=None, help="Optional custom GCS bucket name")
 
     # Status Subcommand
     status_parser = subparsers.add_parser("status", help="List active cloud compute instances")
@@ -302,6 +358,12 @@ def main() -> None:
             bucket_name=args.bucket_name,
             store_results_in_cloud=args.store_results_in_cloud,
             spot_retries=args.spot_retries,
+            orchestrate_in_cloud=args.orchestrate_in_cloud,
+            orchestrator_machine_type=args.orchestrator_machine_type,
+            orchestrator_zone=args.orchestrator_zone,
+            orchestrator_spot=args.orchestrator_spot,
+            orchestrator_boot_disk_gb=args.orchestrator_boot_disk_gb,
+            wait_for_orchestrator=args.wait_for_orchestrator,
         ))
     elif args.subcommand == "build-payload":
         from payload_builder import build_payload, write_payload
@@ -317,6 +379,7 @@ def main() -> None:
             sequence_start=args.sequence_start,
             sequence_end=args.sequence_end,
             expected_rows_per_treatment=args.expected_rows,
+            genotype_dir=args.genotype_dir,
             save_raw_summaries=args.save_raw_summaries,
             require_cropland=args.require_cropland,
             weather_source=args.weather_source,
@@ -356,14 +419,77 @@ def main() -> None:
             sequence_start=args.sequence_start,
             sequence_end=args.sequence_end,
             expected_rows_per_treatment=args.expected_rows,
+            genotype_dir=args.genotype_dir,
             save_raw_summaries=args.save_raw_summaries,
             require_cropland=args.require_cropland,
             weather_source=args.weather_source,
             soil_source=args.soil_source,
             resolution_km=args.resolution_km,
             output_name=args.output_name,
+            orchestrate_in_cloud=args.orchestrate_in_cloud,
+            orchestrator_machine_type=args.orchestrator_machine_type,
+            orchestrator_zone=args.orchestrator_zone,
+            orchestrator_spot=args.orchestrator_spot,
+            orchestrator_boot_disk_gb=args.orchestrator_boot_disk_gb,
+            wait_for_orchestrator=args.wait_for_orchestrator,
         )
-        sys.exit(0 if report.get("status") == "SUCCESS" else 2)
+        sys.exit(0 if report.get("status") in ("SUCCESS", "BOOTING", "DONE") else 2)
+    elif args.subcommand == "submit-orchestrator":
+        import json
+        from orchestrator import submit_orchestrated_queue
+        raw_spec = json.loads(args.queue_spec.read_text(encoding="utf-8"))
+        jobs_list = raw_spec["jobs"] if isinstance(raw_spec, dict) and "jobs" in raw_spec else raw_spec
+        st = submit_orchestrated_queue(
+            jobs_list,
+            output_dir=args.output_dir,
+            project_id=args.project,
+            region=args.region,
+            zone=args.zone,
+            bucket_name=args.bucket_name,
+            run_id=args.run_id,
+            orchestrator_machine_type=args.orchestrator_machine_type,
+            orchestrator_zone=args.orchestrator_zone,
+            orchestrator_spot=args.orchestrator_spot,
+            orchestrator_boot_disk_gb=args.orchestrator_boot_disk_gb,
+            orchestrator_timeout_seconds=args.timeout,
+            wait_for_orchestrator=args.wait_for_orchestrator,
+            wait_for_instances_pattern=args.wait_for_instances_pattern,
+        )
+        sys.exit(0 if st.get("status") in ("BOOTING", "DONE") else 2)
+    elif args.subcommand == "orchestrator-status":
+        import json
+        from orchestrator import orchestrator_status
+        st = orchestrator_status(
+            args.orchestrator_id,
+            project_id=args.project,
+            bucket_name=args.bucket_name,
+            zone=args.zone,
+        )
+        print(json.dumps(st, indent=2))
+        sys.exit(0)
+    elif args.subcommand == "orchestrator-collect":
+        import json
+        from orchestrator import collect_orchestrator_results
+        res = collect_orchestrator_results(
+            args.orchestrator_id,
+            output_dir=args.output_dir,
+            project_id=args.project,
+            bucket_name=args.bucket_name,
+            cleanup_cloud=args.cleanup_cloud,
+        )
+        print(json.dumps(res, indent=2))
+        sys.exit(0)
+    elif args.subcommand == "orchestrator-teardown":
+        import json
+        from orchestrator import teardown_orchestrator
+        res = teardown_orchestrator(
+            args.orchestrator_id,
+            project_id=args.project,
+            zone=args.zone,
+            bucket_name=args.bucket_name,
+        )
+        print(json.dumps(res, indent=2))
+        sys.exit(0)
     elif args.subcommand == "status":
         gcloud = find_gcloud_binary()
         project = args.project or get_default_project(gcloud)

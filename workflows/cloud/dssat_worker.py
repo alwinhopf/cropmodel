@@ -40,10 +40,25 @@ def runtime_engine():
 
 def _stage_file(source: Path, destination: Path) -> None:
     """Symlink static read-only inputs when supported; fall back to copy2."""
+    if destination.is_symlink() or destination.exists():
+        destination.unlink()
     try:
         destination.symlink_to(source.resolve())
     except OSError:
         shutil.copy2(source, destination)
+
+
+EXCLUDE_STATIC_STAGING = {
+    "DSSBATCH.V48",
+    "OUTPUT.LST",
+    "RUNLIST.OUT",
+    "ERROR.OUT",
+    "SUMMARY.OUT",
+    "SUMMARY.CSV",
+    "OVERVIEW.OUT",
+    "WARNING.OUT",
+    "EXECUTION.LOG",
+}
 
 
 METRICS = {
@@ -204,9 +219,20 @@ def parse_summary(point_dir, point, meta, spatial):
     text_columns = {"point_id", "crop_code", "weather_station_id", "soil_profile_id",
                     "dssat_file_id", "dssat_description", "flux_period_basis", "soc_delta_period_basis",
                     "weather_source", "soil_source", "payload_fingerprint", "status"}
+    # Derived signed differences and validated coordinates can legitimately equal -99.0
+    # (raw DSSAT -99 sentinels on SOMCT_start/end and CO2EM were already masked in _read_csv_safe).
+    signed_non_sentinel_columns = {
+        "soil_organic_carbon_delta_kg_C_ha",
+        "cumulative_net_co2_emissions_kg_CO2_ha",
+        "latitude",
+        "longitude",
+    }
     for column in set(result.columns) - text_columns:
         numeric = pd.to_numeric(result[column], errors="coerce")
-        result[column] = numeric.mask(~np.isfinite(numeric) | (numeric == -99))
+        if column in signed_non_sentinel_columns:
+            result[column] = numeric.mask(~np.isfinite(numeric))
+        else:
+            result[column] = numeric.mask(~np.isfinite(numeric) | (numeric == -99))
     # Convert pandas/numpy missing and scalar values to portable JSON null/numbers.
     return json.loads(result.to_json(orient="records"))
 
@@ -217,22 +243,30 @@ def checkpoint_valid(path, meta, point):
             record = json.load(stream)
         rows = record["rows"]
         run_mode = str(meta.get("run_mode", "sequence")).lower()
+        allowed_fps = {meta["payload_fingerprint"]}
+        if meta.get("prior_fingerprints"):
+            if isinstance(meta["prior_fingerprints"], (list, tuple, set)):
+                allowed_fps.update(meta["prior_fingerprints"])
+            else:
+                allowed_fps.add(str(meta["prior_fingerprints"]))
+        verify_fp = meta.get("verify_fingerprint", True)
+        fp_valid = (record.get("fingerprint") in allowed_fps) if verify_fp else True
         if run_mode == "tasks":
-            valid = (record["fingerprint"] == meta["payload_fingerprint"]
+            valid = (fp_valid
                      and record["point_id"] == point and record["cloud_schema"] == CLOUD_SCHEMA
                      and bool(rows)
                      and all(r.get("status") == "SUCCESS" and r.get("point_id") == point
                              and r.get("cloud_schema") == CLOUD_SCHEMA for r in rows))
         else:
             counts = {t: sum(r.get("treatment") == t for r in rows) for t in meta["treatments"]}
-            valid = (record["fingerprint"] == meta["payload_fingerprint"]
+            valid = (fp_valid
                      and record["point_id"] == point and record["cloud_schema"] == CLOUD_SCHEMA
                      and len(rows) == len(meta["treatments"]) * meta["expected_rows_per_treatment"]
                      and all(n == meta["expected_rows_per_treatment"] for n in counts.values())
                      and all(r.get("status") == "SUCCESS" and r.get("point_id") == point
                              and r.get("cloud_schema") == CLOUD_SCHEMA for r in rows)
                      and len({(r["treatment"], r["run_number"]) for r in rows}) == len(rows))
-        if meta.get("binary_sha256"):
+        if meta.get("verify_binary_sha256", True) and meta.get("binary_sha256"):
             valid = valid and record.get("binary_sha256") == meta["binary_sha256"]
         if valid and meta.get("save_raw_summaries"):
             raw = Path(path).parent.parent / "raw_summaries" / f"{point}.tar.gz"
@@ -242,13 +276,18 @@ def checkpoint_valid(path, meta, point):
         return None
 
 
+@lru_cache(maxsize=128)
+def _read_template_text(path_str: str) -> str:
+    return Path(path_str).read_text(encoding="utf-8")
+
+
 def _resolve_template_and_filex(work: Path, point: str, meta: dict) -> tuple[str, str]:
     """Return (filex_filename, adapted_template_text) for *point*."""
     filex_dir = work / "filex"
     if filex_dir.is_dir():
         matches = sorted(filex_dir.glob(f"{point}.*X"))
         if matches:
-            return matches[0].name, matches[0].read_text(encoding="utf-8")
+            return matches[0].name, _read_template_text(str(matches[0].resolve()))
 
     template_name = meta.get("template_name")
     if not template_name:
@@ -266,7 +305,7 @@ def _resolve_template_and_filex(work: Path, point: str, meta: dict) -> tuple[str
             template_name = candidates[0]
 
     template_path = work / template_name
-    template = template_path.read_text(encoding="utf-8")
+    template = _read_template_text(str(template_path.resolve()))
     require_placeholders = bool(meta.get("require_placeholders", True))
     has_wid = bool(re.search(r"WID\d{5}", template))
     has_sid = bool(re.search(r"SID\d{5}", template))
@@ -368,8 +407,9 @@ def simulate_point(task):
         _stage_file(work / "weather" / f"{point}.WTH", point_dir / f"{point}.WTH")
         _stage_file(soil_source, point_dir / "SOIL.SOL")
         for source in work.iterdir():
-            if source.is_file() and source.suffix.upper() in {".CUL", ".ECO", ".SPE", ".SDA", ".WDA", ".CDE", ".L48", ".V48"}:
-                _stage_file(source, point_dir / source.name)
+            if (source.is_file() or source.is_symlink()) and source.suffix.upper() in {".CUL", ".ECO", ".SPE", ".SDA", ".WDA", ".CDE", ".L48", ".V48"}:
+                if source.name.upper() not in EXCLUDE_STATIC_STAGING:
+                    _stage_file(source, point_dir / source.name)
 
         filex, adapted = _resolve_template_and_filex(work, point, meta)
         (point_dir / filex).write_text(adapted, encoding="utf-8", newline="\n")
@@ -387,9 +427,11 @@ def simulate_point(task):
                 treatment_dir = point_dir / f"treatment_{treatment}"
                 treatment_dir.mkdir()
                 for source in point_dir.iterdir():
-                    if source.is_file() or source.is_symlink():
+                    if (source.is_file() or source.is_symlink()) and source.name.upper() not in EXCLUDE_STATIC_STAGING:
                         _stage_file(source, treatment_dir / source.name)
                 batch = treatment_dir / "DSSBatch.V48"
+                if batch.is_symlink() or batch.exists():
+                    batch.unlink()
                 if is_sequence:
                     write_dssbatch_sequence(filex, treatment, seq_start, seq_end, str(batch))
                 else:
@@ -408,16 +450,19 @@ def simulate_point(task):
                     native_dir = treatment_dir / "native"
                     native_dir.mkdir()
                     for source in point_dir.iterdir():
-                        if (source.is_file() or source.is_symlink()) and source.name != filex:
+                        if (source.is_file() or source.is_symlink()) and source.name != filex and source.name.upper() not in EXCLUDE_STATIC_STAGING:
                             _stage_file(source, native_dir / source.name)
                     (native_dir / filex).write_text(native_output_template(adapted),
                                                    encoding="utf-8", newline="\n")
+                    batch_native = native_dir / "DSSBatch.V48"
+                    if batch_native.is_symlink() or batch_native.exists():
+                        batch_native.unlink()
                     if is_sequence:
-                        write_dssbatch_sequence(filex, treatment, seq_start, seq_end, str(native_dir / batch.name))
+                        write_dssbatch_sequence(filex, treatment, seq_start, seq_end, str(batch_native))
                     else:
-                        write_dssbatch(filex, [treatment], str(native_dir / batch.name), run_mode="experiment")
+                        write_dssbatch(filex, [treatment], str(batch_native), run_mode="experiment")
                     with (native_dir / "execution.log").open("w") as log:
-                        native_proc = subprocess.run([binary, mode_flag, batch.name], cwd=native_dir,
+                        native_proc = subprocess.run([binary, mode_flag, batch_native.name], cwd=native_dir,
                             stdout=log, stderr=subprocess.STDOUT,
                             timeout=meta.get("point_timeout_seconds", 1800))
                     if native_proc.returncode:
@@ -432,7 +477,7 @@ def simulate_point(task):
                     if native_count != meta["expected_rows_per_treatment"]:
                         raise ValueError("Native summary replay has incomplete coverage")
                     raw_archive.add(raw, arcname=f"treatment_{treatment}_Summary.OUT")
-                shutil.rmtree(treatment_dir)
+                shutil.rmtree(treatment_dir, ignore_errors=True)
         for row in rows:
             row["sim_seconds"] = round(time.monotonic() - started, 3)
         raw_hash = None

@@ -10,7 +10,13 @@ CLOUD = Path(__file__).resolve().parents[1]
 
 def bash_binary():
     candidates = [Path('C:/msys64/usr/bin/bash.exe'), Path('C:/rtools45/usr/bin/bash.exe')]
-    if os.name != 'nt':
+    if os.name == 'nt':
+        git = shutil.which('git')
+        if git:
+            git_bash = Path(git).resolve().parents[1] / 'bin/bash.exe'
+            if git_bash.is_file():
+                candidates.insert(0, git_bash)
+    else:
         binary = shutil.which('bash')
         if binary:
             return binary
@@ -47,7 +53,9 @@ printf '%s\\n' "$*" >> "$TEST_CALLS"
     gcloud.chmod(0o755)
     calls = tmp_path / 'calls.txt'
     env = {**os.environ, 'TEST_OPT_IN': opt_in, 'TEST_CALLS': bash_path(calls)}
-    command = f'export PATH="{bash_path(mocks)}:/usr/bin:/bin:$PATH"; /usr/bin/bash "{bash_path(CLOUD / "worker_shutdown.sh")}"'
+    script_copy = tmp_path / 'worker_shutdown.sh'
+    script_copy.write_bytes((CLOUD / 'worker_shutdown.sh').read_bytes().replace(b'\r\n', b'\n'))
+    command = f'export PATH="{bash_path(mocks)}:/usr/bin:/bin:$PATH"; "{bash_path(binary)}" "{bash_path(script_copy)}"'
     completed = subprocess.run([binary, '-c', command], env=env, capture_output=True, text=True)
     assert completed.returncode == 0, completed.stderr
     if opt_in == 'true':
@@ -58,5 +66,6 @@ printf '%s\\n' "$*" >> "$TEST_CALLS"
 
 def test_guest_scripts_have_valid_bash_syntax():
     binary = bash_binary()
-    for name in ['worker_startup.sh', 'worker_shutdown.sh']:
+    for name in ['worker_startup.sh', 'worker_shutdown.sh', 'orchestrator_startup.sh', 'orchestrator_shutdown.sh']:
+        assert b'\r\n' not in (CLOUD / name).read_bytes(), f'{name} must use LF line endings'
         subprocess.run([binary, '-n', bash_path(CLOUD / name)], check=True, capture_output=True, text=True)

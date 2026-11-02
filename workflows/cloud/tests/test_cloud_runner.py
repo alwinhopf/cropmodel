@@ -84,6 +84,11 @@ def test_build_payload_and_submit_sharded_help():
     for subcmd, expected_flag in [
         ("build-payload", "--source-dir"),
         ("submit-sharded", "--shards"),
+        ("submit-sharded", "--orchestrate-in-cloud"),
+        ("submit-orchestrator", "--queue-spec"),
+        ("orchestrator-status", "--orchestrator-id"),
+        ("orchestrator-collect", "--output-dir"),
+        ("orchestrator-teardown", "--orchestrator-id"),
     ]:
         cmd = [sys.executable, str(cloud_dir / "cloud_runner.py"), subcmd, "--help"]
         res = subprocess.run(cmd, capture_output=True, text=True)
