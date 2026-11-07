@@ -58,6 +58,7 @@ def test_submit_job_orchestrate_in_cloud_delegates_and_writes_submission(monkeyp
         output_dir=out_dir,
         machine_type="e2-standard-2",
         orchestrate_in_cloud=True,
+        store_results_in_cloud=True,
         orchestrator_machine_type="e2-small",
     )
     assert code == 0
@@ -113,7 +114,7 @@ def test_execute_orchestrator_plan_single_and_collect(monkeypatch, tmp_path: Pat
                 "weather_on_disk": False,
                 "results_on_disk": False,
                 "boot_disk_gb": 30,
-                "store_results_in_cloud": False,
+                "store_results_in_cloud": True,
             }
         ],
     }
@@ -143,9 +144,10 @@ def test_execute_orchestrator_plan_single_and_collect(monkeypatch, tmp_path: Pat
         out = Path(kwargs["output_dir"])
         out.mkdir(parents=True, exist_ok=True)
         csv_file = out / "cloud_results.csv"
-        csv_file.write_text("point_id,final_grain_kg_ha\n00000001,9500\n", encoding="utf-8")
+        csv_file.write_text("point_id,treatment,run_number,cloud_schema,status,final_grain_kg_ha\n00000001,1,1,3,SUCCESS,9500\n", encoding="utf-8")
         comp = {
-            "status": "SUCCESS",
+            "status": "SUCCESS", "cloud_schema":3,"fingerprint":"payload","run_mode":"experiment",
+            "treatments":[1],"expected_rows_per_treatment":1,"expected_point_ids":["00000001"],"successful_point_ids":["00000001"],
             "output_name": "cloud_results.csv",
             "output_sha256": sha256_file(csv_file),
         }
@@ -215,8 +217,8 @@ def test_submit_orchestrated_queue_and_teardown(monkeypatch, tmp_path: Path):
 
     st = orchestrator.submit_orchestrated_queue(
         [
-            {"job_id": "scn_1", "mode": "single", "payload_path": str(p1), "machine_type": "e2-standard-2"},
-            {"job_id": "scn_2", "mode": "single", "payload_path": str(p2), "machine_type": "e2-standard-2"},
+            {"job_id": "scn_1", "mode": "single", "payload_path": str(p1), "machine_type": "e2-standard-2", "store_results_in_cloud":True},
+            {"job_id": "scn_2", "mode": "single", "payload_path": str(p2), "machine_type": "e2-standard-2", "store_results_in_cloud":True},
         ],
         output_dir=tmp_path / "queue_out",
         project_id="test-proj",
@@ -271,7 +273,7 @@ def test_execute_orchestrator_plan_wait_for_instances(monkeypatch, tmp_path: Pat
                 "weather_on_disk": False,
                 "results_on_disk": False,
                 "boot_disk_gb": 30,
-                "store_results_in_cloud": False,
+                "store_results_in_cloud": True,
             }
         ],
     }
@@ -305,8 +307,9 @@ def test_execute_orchestrator_plan_wait_for_instances(monkeypatch, tmp_path: Pat
         out = Path(kwargs["output_dir"])
         out.mkdir(parents=True, exist_ok=True)
         csv_file = out / "cloud_results.csv"
-        csv_file.write_text("point_id,final_grain_kg_ha\n00000001,9500\n", encoding="utf-8")
-        comp = {"status": "SUCCESS", "output_name": "cloud_results.csv", "output_sha256": sha256_file(csv_file)}
+        csv_file.write_text("point_id,treatment,run_number,cloud_schema,status,final_grain_kg_ha\n00000001,1,1,3,SUCCESS,9500\n", encoding="utf-8")
+        comp = {"status": "SUCCESS", "cloud_schema":3,"fingerprint":"payload","run_mode":"experiment",
+            "treatments":[1],"expected_rows_per_treatment":1,"expected_point_ids":["00000001"],"successful_point_ids":["00000001"], "output_name": "cloud_results.csv", "output_sha256": sha256_file(csv_file)}
         (out / "completion.json").write_text(json.dumps(comp), encoding="utf-8")
         return 0
 

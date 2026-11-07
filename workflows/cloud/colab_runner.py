@@ -80,7 +80,10 @@ def run(payload, expected_sha256, work, workers, output, resume=None,
     results.mkdir(exist_ok=True)
     if str(work) not in sys.path:
         sys.path.insert(0, str(work))
-    from cloud_io import import_results, export_results
+    try:
+        from .cloud_io import import_results, export_results
+    except ImportError:
+        from cloud_io import import_results, export_results
     if resume:
         import_results(resume, results)
     with tempfile.TemporaryDirectory(prefix='cropmodel-build-') as tmp:

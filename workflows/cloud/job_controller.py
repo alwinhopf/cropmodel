@@ -13,8 +13,18 @@ import uuid
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
-import cloud_runner as cli
-from cloud_io import export_results, import_results, sha256_file
+try:
+    from . import cloud_runner as cli
+except ImportError:
+    import cloud_runner as cli
+try:
+    from .cloud_io import export_results, import_results, sha256_file
+except ImportError:
+    from cloud_io import export_results, import_results, sha256_file
+try:
+    from .resource_admission import admit, preflight_vm
+except ImportError:
+    from resource_admission import admit, preflight_vm
 
 REMOTE = "/var/lib/cropmodel"
 _STAGING_LOCK = threading.Lock()
@@ -122,7 +132,10 @@ def submit_job(payload_path, run_cmd, run_id=None, instance_name=None, project_i
                orchestrator_zone=None, orchestrator_spot=False, orchestrator_boot_disk_gb=30,
                wait_for_orchestrator=False, wait_for_instances_pattern=None):
     if orchestrate_in_cloud:
-        from orchestrator import submit_orchestrated_job
+        try:
+            from .orchestrator import submit_orchestrated_job
+        except ImportError:
+            from orchestrator import submit_orchestrated_job
         submit_orchestrated_job(
             payload_path=payload_path,
             run_cmd=run_cmd,
@@ -151,7 +164,10 @@ def submit_job(payload_path, run_cmd, run_id=None, instance_name=None, project_i
         )
         return 0
     if os.environ.get("CROPMODEL_NATIVE_SSH") == "1":
-        from native_ssh import install_native_transport
+        try:
+            from .native_ssh import install_native_transport
+        except ImportError:
+            from native_ssh import install_native_transport
         install_native_transport()
     validate_resources(machine_type)
     if timeout_seconds < 60 or timeout_seconds > 86400:
@@ -207,6 +223,7 @@ def submit_job(payload_path, run_cmd, run_id=None, instance_name=None, project_i
                     if not re.fullmatch(r"[a-z][a-z0-9-]{0,40}", instance_name):
                         raise ValueError("Instance prefix must be a lowercase GCE name, <=41 characters")
                     name = instance_name + "-" + uuid.uuid4().hex[:16]
+                preflight_vm(gcloud, zone, machine_type, payload, boot_disk_gb, weather_on_disk, results_on_disk)
                 job = None
                 for candidate in [zone] + [f"{region}-{s}" for s in "bcd" if f"{region}-{s}" != zone]:
                     metadata = {
@@ -237,8 +254,9 @@ def submit_job(payload_path, run_cmd, run_id=None, instance_name=None, project_i
                     spec = ",".join(f"{key}={path}" for key, path in metadata_files.items())
                     candidate_job = RemoteJob(gcloud, project, candidate, name)
                     try:
-                        create = cli.run_command([
-                            gcloud, "compute", "instances", "create", name, f"--project={project}",
+                        with admit(gcloud, project, region, machine_cpus(machine_type)):
+                            create = cli.run_command([
+                                gcloud, "compute", "instances", "create", name, f"--project={project}",
                             f"--zone={candidate}", f"--machine-type={machine_type}",
                             "--provisioning-model=SPOT", "--instance-termination-action=DELETE",
                             # Server-side lifetime remains effective if the controller or guest dies.
@@ -271,6 +289,7 @@ def submit_job(payload_path, run_cmd, run_id=None, instance_name=None, project_i
                 next_snapshot = time.monotonic() + checkpoint_interval
                 started = False
                 marker = None
+                preserve_for_collection = False
                 try:
                     while time.monotonic() < deadline:
                         marker = job.status()
@@ -278,7 +297,9 @@ def submit_job(payload_path, run_cmd, run_id=None, instance_name=None, project_i
                             job.restore(downloads)
                             started = True
                         elif marker and marker.get("status") in {"DONE", "ERROR"}:
+                            preserve_for_collection = True
                             job.snapshot(downloads)
+                            preserve_for_collection = False
                             job.command(f"sudo touch {REMOTE}/COLLECTED", check=False)
                             if not completion_ok(marker):
                                 raise RuntimeError(f"Worker failed: {marker}")
@@ -309,8 +330,15 @@ def submit_job(payload_path, run_cmd, run_id=None, instance_name=None, project_i
                     last_error = "Spot VM interrupted; retrying from verified local checkpoints"
                     print(last_error)
                 finally:
-                    # Includes Ctrl-C, timeout, parse failure and failed download paths.
-                    job.delete()
+                    if preserve_for_collection:
+                        # Do not destroy the only copy after an unverified transfer.
+                        # Guest collection timeout/server lifetime remain bounded;
+                        # this is a recovery window, not durable cloud retention.
+                        print(f"Final collection failed; leaving {job.name} in {job.zone} "
+                              f"available for recovery within its remaining collection/lifetime window. "
+                              f"Local destination: {downloads}")
+                    else:
+                        job.delete()
             raise RuntimeError(last_error)
         finally:
             if not detached:

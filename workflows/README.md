@@ -9,6 +9,10 @@ There are no sibling source checkouts or private read-token secrets.
 - scripts/validate_workspace.py runs all four offline gates and records results.
 - scripts/check_public_api.py verifies packaged inherited function inventories.
 - scripts/check_wheels.py builds isolated sources and rejects retired imports.
+- The CI requirements also install `workflows/cloud`. The isolated wheel check
+  imports the cloud modules used by consumer applications and checks the four
+  worker/orchestrator scripts, so source-tree imports cannot conceal packaging
+  omissions. All four package builds must be included in a coordinated release.
 - scripts/validate_r_contracts.R validates the installed R/Python task bridge.
 - scripts/validate_all_apsim.py runs all eleven operational model checks.
 - scripts/validate_dssat.py compares explicit model execution with the adapter.

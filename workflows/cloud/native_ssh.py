@@ -18,8 +18,14 @@ from pathlib import Path
 
 @lru_cache(maxsize=1)
 def install_native_transport():
-    import cloud_runner as cli
-    from job_controller import RemoteJob
+    try:
+        from . import cloud_runner as cli
+    except ImportError:
+        import cloud_runner as cli
+    try:
+        from .job_controller import RemoteJob
+    except ImportError:
+        from job_controller import RemoteJob
     command_timeout = int(os.environ.get('CROPMODEL_COMMAND_TIMEOUT_SECONDS', '300'))
     transfer_timeout = int(os.environ.get('CROPMODEL_TRANSFER_TIMEOUT_SECONDS', '600'))
     if not 60 <= command_timeout <= 3600 or not 60 <= transfer_timeout <= 7200:

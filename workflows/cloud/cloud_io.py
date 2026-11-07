@@ -25,6 +25,17 @@ def atomic_json(path, value):
     os.replace(temp, path)
 
 
+def workload_mode(directory):
+    """Generic/smoke payloads predate scenario metadata; malformed metadata fails."""
+    path = Path(directory) / "scenario_meta.json"
+    if not path.exists():
+        return "model"
+    mode = json.loads(path.read_text(encoding="utf-8")).get("run_mode", "sequence")
+    if mode not in {"sequence", "experiment", "tasks", "analysis"}:
+        raise ValueError(f"Unsupported workload mode: {mode}")
+    return mode
+
+
 def export_results(source, destination, prefixes=None):
     """Snapshot only completed files; each open descriptor survives atomic replacement."""
     source, destination = Path(source), Path(destination)

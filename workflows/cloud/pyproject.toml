@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cropmodel-cloud"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["cropmodel-runtime>=0.1.0", "cropmodel-data>=0.1.0"]
+
+[project.scripts]
+cropmodel-cloud = "cropmodel_cloud.cloud_runner:main"
+cropmodel-workflow = "cropmodel_cloud.study_workflow:main"
+
+[tool.setuptools]
+include-package-data = false
+packages = ["cropmodel_cloud"]
+package-dir = {cropmodel_cloud = "."}
+
+[tool.setuptools.package-data]
+cropmodel_cloud = ["worker_startup.sh", "worker_shutdown.sh", "orchestrator_startup.sh", "orchestrator_shutdown.sh", "acceptance_cases.example.json"]

@@ -32,15 +32,14 @@ def general_study(tmp_path, monkeypatch):
     weather = study / "weather"
     weather.mkdir(parents=True)
     for pid in ("00000001", "00000002", "00000003"):
-        (weather / f"{pid}.WTH").write_bytes(f"*WEATHER: {pid}\r\n2024001  15.0  25.0   5.0   0.0\r\n".encode())
+        (weather / f"{pid}.WTH").write_bytes(f"*WEATHER: {pid}\r\n@ DATE SRAD TMAX TMIN RAIN TDEW RH2M WIND\r\n2024001 15 25 5 0 -99 -99 -99\r\n".encode())
 
     soil_file = study / "SOIL.SOL"
-    soil_file.write_bytes(
-        b"*SOILS: General Study Soils\r\n\r\n"
-        b"*00000001 GENERIC   SCL   100 Profile 1\r\n@SITE\r\n\r\n"
-        b"*00000002 GENERIC   SCL   100 Profile 2\r\n@SITE\r\n\r\n"
-        b"*00000003 GENERIC   SCL   100 Profile 3\r\n@SITE\r\n"
-    )
+    header='@  SLB  SLMH  SLLL  SDUL  SSAT  SRGF  SSKS  SBDM  SLOC  SLCL  SLSI  SLCF  SLNI  SLHW  SLHB  SCEC  SADC'
+    vals=['-99','.1','.2','.4','1','1','1.3','1','20','30','-99','-99','7','-99','10','-99']
+    soil_file.write_text('*SOILS: General Study Soils\n'+''.join(
+        '*'+pid+' GENERIC SCL 100 Profile\n'+header+'\n'+f'{20:6d}'+' '+' '.join(v.rjust(5) for v in vals)+'\n'
+        for pid in ('00000001','00000002','00000003')))
     # Non-cropland spatial metadata (latitude/longitude only)
     spatial = {
         "00000001": {"latitude": 42.0, "longitude": -93.5},
@@ -196,6 +195,8 @@ def test_sharded_payloads_slice_weather_and_soil_and_merge(general_study, tmp_pa
             "run_mode": "experiment",
             "treatments": [1],
             "expected_rows_per_treatment": 1,
+            "fingerprint": rec["payload_fingerprint"],
+            "study_fingerprint": "shared-study",
             "expected_point_ids": rec["point_ids"],
             "successful_point_ids": rec["point_ids"],
             "output_name": rec["output_name"],

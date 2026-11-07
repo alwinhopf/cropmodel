@@ -165,7 +165,10 @@ def run_smoke_test(project_id=None, region="europe-west1", zone="europe-west1-b"
 
 def submit_job(*args, **kwargs) -> int:
     """Submit with verified local downloads; cloud result storage is opt-in."""
-    from job_controller import submit_job as submit
+    try:
+        from .job_controller import submit_job as submit
+    except ImportError:
+        from job_controller import submit_job as submit
     return submit(*args, **kwargs)
 
 
@@ -324,7 +327,20 @@ def main() -> None:
     teardown_parser.add_argument("instance_name", help="Name of the compute instance to delete")
     teardown_parser.add_argument("--zone", default="europe-west1-b", help="Zone of the compute instance")
 
+    workflow_parser = subparsers.add_parser('workflow',help='Validate or execute a dependent scientific workflow')
+    workflow_parser.add_argument('--spec',required=True,type=Path)
+    workflow_parser.add_argument('--output-dir',required=True,type=Path)
+    workflow_parser.add_argument('--execute',action='store_true')
     args = parser.parse_args()
+    if args.subcommand == 'workflow':
+        import json
+        try:
+            from .study_workflow import validate_workflow, run_workflow
+        except ImportError:
+            from study_workflow import validate_workflow, run_workflow
+        spec=json.loads(args.spec.read_text());validate_workflow(spec)
+        print(json.dumps(run_workflow(spec,args.output_dir) if args.execute else {'status':'validated_plan','stages':[s['id'] for s in spec['stages']]},indent=2))
+        return
 
     if args.subcommand == "smoke-test":
         sys.exit(run_smoke_test(
@@ -366,8 +382,14 @@ def main() -> None:
             wait_for_orchestrator=args.wait_for_orchestrator,
         ))
     elif args.subcommand == "build-payload":
-        from payload_builder import build_payload, write_payload
-        from cloud_io import sha256_file
+        try:
+            from .payload_builder import build_payload, write_payload
+        except ImportError:
+            from payload_builder import build_payload, write_payload
+        try:
+            from .cloud_io import sha256_file
+        except ImportError:
+            from cloud_io import sha256_file
         mapping, manifest, meta = build_payload(
             weather_dir=args.weather_dir,
             soil_path=args.soil_path,
@@ -391,7 +413,10 @@ def main() -> None:
         print(f"Payload written: {out} (sha256={sha256_file(out)}, fingerprint={meta['payload_fingerprint']})")
         sys.exit(0)
     elif args.subcommand == "submit-sharded":
-        from payload_builder import submit_sharded_job
+        try:
+            from .payload_builder import submit_sharded_job
+        except ImportError:
+            from payload_builder import submit_sharded_job
         report = submit_sharded_job(
             output_dir=args.output_dir,
             num_shards=args.shards,
@@ -436,7 +461,10 @@ def main() -> None:
         sys.exit(0 if report.get("status") in ("SUCCESS", "BOOTING", "DONE") else 2)
     elif args.subcommand == "submit-orchestrator":
         import json
-        from orchestrator import submit_orchestrated_queue
+        try:
+            from .orchestrator import submit_orchestrated_queue
+        except ImportError:
+            from orchestrator import submit_orchestrated_queue
         raw_spec = json.loads(args.queue_spec.read_text(encoding="utf-8"))
         jobs_list = raw_spec["jobs"] if isinstance(raw_spec, dict) and "jobs" in raw_spec else raw_spec
         st = submit_orchestrated_queue(
@@ -458,7 +486,10 @@ def main() -> None:
         sys.exit(0 if st.get("status") in ("BOOTING", "DONE") else 2)
     elif args.subcommand == "orchestrator-status":
         import json
-        from orchestrator import orchestrator_status
+        try:
+            from .orchestrator import orchestrator_status
+        except ImportError:
+            from orchestrator import orchestrator_status
         st = orchestrator_status(
             args.orchestrator_id,
             project_id=args.project,
@@ -469,7 +500,10 @@ def main() -> None:
         sys.exit(0)
     elif args.subcommand == "orchestrator-collect":
         import json
-        from orchestrator import collect_orchestrator_results
+        try:
+            from .orchestrator import collect_orchestrator_results
+        except ImportError:
+            from orchestrator import collect_orchestrator_results
         res = collect_orchestrator_results(
             args.orchestrator_id,
             output_dir=args.output_dir,
@@ -481,7 +515,10 @@ def main() -> None:
         sys.exit(0)
     elif args.subcommand == "orchestrator-teardown":
         import json
-        from orchestrator import teardown_orchestrator
+        try:
+            from .orchestrator import teardown_orchestrator
+        except ImportError:
+            from orchestrator import teardown_orchestrator
         res = teardown_orchestrator(
             args.orchestrator_id,
             project_id=args.project,

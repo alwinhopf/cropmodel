@@ -60,12 +60,12 @@ finish() {
     mkdir -p "$WORK_DIR/outputs/logs"
     cp /var/log/cropmodel_orchestrator.log "$WORK_DIR/outputs/logs/orchestrator.log" 2>/dev/null || true
     gcloud storage rsync "$WORK_DIR/outputs" "$GCS_BUCKET/orchestrator/$ORCH_ID/results" \
-        --recursive --exclude='.*[.]tmp$' 2>/dev/null || true
+        --recursive --exclude='.*[.]tmp$' || code=3
     gcloud storage cp /var/log/cropmodel_orchestrator.log \
-        "$GCS_BUCKET/orchestrator/$ORCH_ID/logs/orchestrator.log" 2>/dev/null || true
+        "$GCS_BUCKET/orchestrator/$ORCH_ID/logs/orchestrator.log" || code=3
     status=DONE
     [ "$code" -eq 0 ] || status=ERROR
-    if [ ! -f "$STATE/plan_started" ]; then
+    if [ ! -f "$STATE/plan_started" ] || [ "$code" -ne 0 ]; then
         write_local_status "$status" "$code"
         gcloud storage cp "$STATE/status.json" "$GCS_BUCKET/orchestrator/$ORCH_ID/status.json" 2>/dev/null || true
     fi

@@ -21,8 +21,18 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-from cloud_io import atomic_json, sha256_file
-from dssat_worker import CLOUD_SCHEMA, validate_spatial
+try:
+    from .cloud_io import atomic_json, sha256_file
+except ImportError:
+    from cloud_io import atomic_json, sha256_file
+try:
+    from .artifact_contract import validate_completion
+except ImportError:
+    from artifact_contract import validate_completion
+try:
+    from .dssat_worker import CLOUD_SCHEMA, validate_spatial
+except ImportError:
+    from dssat_worker import CLOUD_SCHEMA, validate_spatial
 
 
 def parse_treatments(value: str | Iterable[int]) -> list[int]:
@@ -240,11 +250,16 @@ def build_payload(
     verify_binary_sha256: bool = True,
     verify_fingerprint: bool = True,
     prior_fingerprints: Sequence[str] = (),
+    study_fingerprint: str | None = None,
+    resource_requirements: dict | None = None,
 ) -> tuple[dict[str, Path | bytes], dict[str, Any], dict[str, Any]]:
     """Construct a general DSSAT cloud/Colab payload mapping, manifest, and metadata."""
     cloud_dir = Path(__file__).resolve().parent
     cropmodel_root = cloud_dir.parents[1]
     runtime_pkg = cropmodel_root / "packages" / "cropmodel_runtime" / "python" / "cropmodel_runtime"
+    if not runtime_pkg.is_dir():
+        import importlib.util
+        runtime_pkg = Path(importlib.util.find_spec('cropmodel_runtime').origin).parent
 
     source_dir = Path(source_dir)
     if not (source_dir / "CMakeLists.txt").is_file():
@@ -279,6 +294,8 @@ def build_payload(
     if not template_file.is_file():
         raise FileNotFoundError(f"Template FileX not found: {template_file}")
 
+    if not verify_binary_sha256 or not verify_fingerprint or prior_fingerprints:
+        raise ValueError('Cloud payloads require strict input and executable provenance; rebuild obsolete checkpoints')
     trt_list = parse_treatments(treatments)
     inferred_mode = "sequence" if template_file.suffix.upper() == ".SQX" else "experiment"
     effective_mode = (run_mode or inferred_mode).lower()
@@ -350,6 +367,12 @@ def build_payload(
         weather_map[pid] for pid in (selected_points if slice_inputs else sorted(weather_map))
     ]
 
+    try:
+        from .input_acceptance import accept_inputs
+    except ImportError:
+        from input_acceptance import accept_inputs
+    quality = accept_inputs(selected_weather_files + (sorted(soil_path.glob('*.SOL')) if soil_path.is_dir() else [soil_path]))
+
     mapping: dict[str, Path | bytes] = dict(tree_files(source_dir, "dssat_source"))
     mapping.update(tree_files(runtime_pkg, "shared_runtime"))
     mapping.update({f"weather/{p.name}": p for p in selected_weather_files})
@@ -357,9 +380,9 @@ def build_payload(
     mapping[template_file.name] = template_file
     mapping["spatial_meta.json"] = spatial_bytes
 
-    for name in ("dssat_worker.py", "cloud_io.py"):
+    for name in ("dssat_worker.py", "cloud_io.py", "artifact_contract.py"):
         mapping[name] = cloud_dir / name
-    for name in ("worker_startup.sh", "worker_shutdown.sh", "job_controller.py", "cloud_runner.py", "payload_builder.py"):
+    for name in ("worker_startup.sh", "worker_shutdown.sh", "job_controller.py", "cloud_runner.py", "payload_builder.py", "artifact_contract.py", "resource_admission.py", "input_acceptance.py"):
         if (cloud_dir / name).is_file():
             mapping[f"orchestration/{name}"] = cloud_dir / name
 
@@ -373,6 +396,8 @@ def build_payload(
 
     excluded_points = sorted(set(spatial_subset) - set(selected_points))
     meta = {
+        "resource_requirements": resource_requirements,
+        "study_fingerprint": study_fingerprint,
         "weather_source": weather_source,
         "soil_source": soil_source,
         "resolution_km": resolution_km,
@@ -393,7 +418,11 @@ def build_payload(
         "verify_fingerprint": bool(verify_fingerprint),
         "prior_fingerprints": list(prior_fingerprints),
     }
+    for report in quality['files']:
+        if sha256_file(report['path']) != report['sha256']:
+            raise ValueError('Input changed after physical acceptance')
     manifest = {
+        "input_quality": quality,
         "files": {name: _digest_item(item) for name, item in sorted(mapping.items())},
         "sources": {
             "dssat": source_revision(source_dir, allow_unversioned=allow_unversioned),
@@ -421,10 +450,15 @@ def build_tasks_payload(
     cloud_dir = Path(__file__).resolve().parent
     cropmodel_root = cloud_dir.parents[1]
     runtime_pkg = cropmodel_root / "packages" / "cropmodel_runtime" / "python" / "cropmodel_runtime"
+    if not runtime_pkg.is_dir():
+        import importlib.util
+        runtime_pkg = Path(importlib.util.find_spec('cropmodel_runtime').origin).parent
     source_dir = Path(source_dir)
     if not (source_dir / "CMakeLists.txt").is_file():
         raise FileNotFoundError("Explicit DSSAT source with CMakeLists.txt is required")
 
+    if not verify_binary_sha256 or not verify_fingerprint or prior_fingerprints:
+        raise ValueError('Cloud task provenance checks cannot be disabled')
     tasks_dict: dict[str, dict[str, Any]] = {}
     if isinstance(tasks, dict):
         for tid, spec in tasks.items():
@@ -441,13 +475,20 @@ def build_tasks_payload(
     mapping: dict[str, Path | bytes] = dict(tree_files(source_dir, "dssat_source"))
     mapping.update(tree_files(runtime_pkg, "shared_runtime"))
     mapping.update(tree_files(runtime_pkg, "cropmodel_runtime"))
-    for name in ("dssat_worker.py", "cloud_io.py"):
+    for name in ("dssat_worker.py", "cloud_io.py", "artifact_contract.py"):
         mapping[name] = cloud_dir / name
 
     if template_dirs:
         for archive_prefix, local_dir in sorted(template_dirs.items()):
             mapping.update(tree_files(Path(local_dir), archive_prefix))
 
+    physical=[path for name,path in mapping.items() if isinstance(path,Path) and path.suffix.upper() in ('.WTH','.SOL')
+              and not name.startswith(('dssat_source/','shared_runtime/','cropmodel_runtime/'))]
+    try:
+        from .input_acceptance import accept_inputs
+    except ImportError:
+        from input_acceptance import accept_inputs
+    quality=accept_inputs(physical) if physical else None
     tasks_bytes = json.dumps(tasks_dict, sort_keys=True, indent=2).encode("utf-8")
     mapping["tasks.json"] = tasks_bytes
     task_ids = sorted(tasks_dict)
@@ -473,6 +514,7 @@ def build_tasks_payload(
         },
         "scenario": meta,
     }
+    if quality is not None: manifest['input_quality']=quality
     fingerprint = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode("utf-8")).hexdigest()
     return mapping, manifest, {**meta, "payload_fingerprint": fingerprint}
 
@@ -539,7 +581,7 @@ def build_sharded_payloads(
     for idx, shard_points in enumerate(shards, 1):
         shard_name = f"shard_{idx:03d}_of_{len(shards):03d}"
         shard_csv = f"{base_output_name}_{shard_name}.csv"
-        sub_kwargs = {**build_kwargs, "point_ids": shard_points, "output_name": shard_csv, "slice_inputs": True}
+        sub_kwargs = {**build_kwargs, "point_ids": shard_points, "output_name": shard_csv, "slice_inputs": True, "study_fingerprint": full_meta["payload_fingerprint"]}
         mapping, manifest, meta = build_payload(**sub_kwargs)
         payload_path = output_dir / f"{shard_name}_payload.tar.gz"
         write_payload(payload_path, mapping, manifest, meta)
@@ -584,24 +626,38 @@ def merge_shard_results(
     header_fields: list[str] | None = None
     header_bytes: bytes | None = None
 
+    common_contract = None
+    shard_fingerprints = []
     for shard_idx, sdir in enumerate(shard_dirs):
         sdir = Path(sdir)
         comp_file = sdir / "completion.json"
         if not comp_file.is_file():
             raise FileNotFoundError(f"Missing shard completion.json in {sdir}")
-        comp = json.loads(comp_file.read_text(encoding="utf-8"))
+        comp = validate_completion(sdir)
+        contract = (comp.get('study_fingerprint'),comp.get('run_mode'),tuple(comp.get('treatments',[])),
+                    comp.get('expected_rows_per_treatment'),comp.get('sequence_start',1),comp.get('sequence_end',1))
+        if not contract[0]: raise ValueError('Missing shared study fingerprint; regenerate shard plan')
+        if common_contract is not None and contract != common_contract:
+            raise ValueError('Incompatible shard scientific contracts')
+        common_contract = contract
+        shard_fingerprints.append(comp['fingerprint'])
         if int(comp.get("cloud_schema", 0)) != CLOUD_SCHEMA:
             raise ValueError(f"Invalid shard schema in {sdir}")
         shard_csv = sdir / comp["output_name"]
         if not shard_csv.is_file() or sha256_file(shard_csv) != comp.get("output_sha256"):
             raise ValueError(f"Shard output checksum mismatch in {sdir}")
-        expected_union.update(comp.get("expected_point_ids", []))
+        shard_points = set(comp.get('expected_point_ids',[]))
+        if expected_point_ids is not None and not shard_points <= set(expected_point_ids):
+            raise ValueError('Shard contains points outside the declared study')
+        if successful_points & shard_points: raise ValueError('Duplicate row key across shards: overlapping point domains')
+        expected_union.update(shard_points)
         failures.extend(comp.get("failures", []))
         treatments = comp.get("treatments", treatments)
         expected_rows = comp.get("expected_rows_per_treatment", expected_rows)
         run_mode = comp.get("run_mode", run_mode)
 
         shard_seen_keys: set[tuple[str, int, int]] = set()
+        current_point = None
         with shard_csv.open("rb") as stream:
             raw_hdr = stream.readline()
             if not raw_hdr:
@@ -640,6 +696,9 @@ def merge_shard_results(
                 pid = vals[idx_pid]
                 trt = int(float(vals[idx_trt])) if idx_trt is not None and vals[idx_trt] else 1
                 run_no = int(float(vals[idx_run])) if idx_run is not None and vals[idx_run] else 1
+                if pid != current_point:
+                    shard_seen_keys.clear()
+                    current_point = pid
                 key = (pid, trt, run_no)
                 if key in shard_seen_keys:
                     raise ValueError(f"Duplicate row key across shards: {key}")
@@ -725,6 +784,11 @@ def merge_shard_results(
         "output_sha256": sha256_file(output_csv),
         "output_name": output_csv.name,
         "num_shards": len(shard_dirs),
+        "fingerprint": common_contract[0] if common_contract else None,
+        "study_fingerprint": common_contract[0] if common_contract else None,
+        "shard_fingerprints": shard_fingerprints,
+        "sequence_start": common_contract[4] if common_contract else 1,
+        "sequence_end": common_contract[5] if common_contract else 1,
         "failures": failures,
     }
     atomic_json(completion_path, merged_report)
@@ -760,7 +824,10 @@ def submit_sharded_job(
 ) -> dict[str, Any]:
     """Build sharded payloads, run them across bounded Spot VMs, and merge outputs."""
     if orchestrate_in_cloud:
-        from orchestrator import submit_orchestrated_sharded_job
+        try:
+            from .orchestrator import submit_orchestrated_sharded_job
+        except ImportError:
+            from orchestrator import submit_orchestrated_sharded_job
         return submit_orchestrated_sharded_job(
             output_dir=output_dir,
             num_shards=num_shards,
@@ -786,7 +853,10 @@ def submit_sharded_job(
             wait_for_instances_pattern=wait_for_instances_pattern,
             **build_kwargs,
         )
-    from job_controller import submit_job, validate_resources
+    try:
+        from .job_controller import submit_job, validate_resources
+    except ImportError:
+        from job_controller import submit_job, validate_resources
 
     validate_resources(machine_type, max_concurrent_vms)
     output_dir = Path(output_dir)
@@ -806,10 +876,12 @@ def submit_sharded_job(
                 comp = json.loads(comp_file.read_text(encoding="utf-8"))
                 if (
                     comp.get("status") == "SUCCESS"
+                    and comp.get("fingerprint") == record["payload_fingerprint"]
                     and int(comp.get("cloud_schema", 0)) == CLOUD_SCHEMA
                     and sha256_file(shard_csv) == comp.get("output_sha256")
                     and sorted(comp.get("successful_point_ids", [])) == sorted(record["point_ids"])
                 ):
+                    validate_completion(s_artifacts, record["payload_fingerprint"], record["point_ids"])
                     return s_artifacts
             except Exception:
                 pass

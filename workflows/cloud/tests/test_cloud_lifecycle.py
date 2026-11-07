@@ -160,13 +160,14 @@ def test_error_markers_never_succeed(fake_cloud, monkeypatch, tmp_path, marker):
     assert any(c[1:4] == ['compute', 'instances', 'delete'] for c in calls)
 
 
-def test_download_failure_fails_and_deletes(fake_cloud, monkeypatch, tmp_path):
+def test_download_failure_preserves_guest_collection_window(fake_cloud, monkeypatch, tmp_path):
     payload, calls, _ = fake_cloud
     monkeypatch.setattr(controller.RemoteJob, 'status', lambda self: {'status': 'DONE', 'exit_code': 0})
     monkeypatch.setattr(controller.RemoteJob, 'snapshot', Mock(side_effect=ValueError('Checksum mismatch')))
     with pytest.raises(ValueError, match='Checksum'):
         controller.submit_job(payload, 'worker', project_id='p', output_dir=tmp_path / 'out')
-    assert any(c[1:4] == ['compute', 'instances', 'delete'] for c in calls)
+    assert not any(c[1:4] == ['compute', 'instances', 'delete'] for c in calls)
+    assert not any('COLLECTED' in str(c) for c in calls)
 
 
 def test_timeout_fails_and_deletes(fake_cloud, monkeypatch, tmp_path):

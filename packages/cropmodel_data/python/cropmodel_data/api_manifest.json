@@ -209,5 +209,9 @@
   ],
   "cropmodel_data.soil_slc": [
     "process_soils_slc"
+  ],
+  "cropmodel_data.input_quality": [
+    "audit_input_quality",
+    "repair_input_quality"
   ]
 }

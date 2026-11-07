@@ -1,3 +1,4 @@
 -e ./packages/cropmodel_data[dev]
 -e ./packages/cropmodel_runtime[dev]
 -e ./packages/cropmodel_calibration[full,dev,acquire]
+-e ./workflows/cloud

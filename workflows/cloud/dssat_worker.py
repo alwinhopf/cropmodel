@@ -22,7 +22,10 @@ from datetime import datetime
 from pathlib import Path
 from functools import lru_cache
 
-from cloud_io import atomic_json, sha256_file
+try:
+    from .cloud_io import atomic_json, sha256_file
+except ImportError:
+    from cloud_io import atomic_json, sha256_file
 
 CLOUD_SCHEMA = 3
 
@@ -32,6 +35,12 @@ def runtime_engine():
     """Load the explicitly bundled shared source, without a competing installed version."""
     import importlib.util
     path = Path(__file__).parent / "shared_runtime" / "engine.py"
+    if not path.is_file():
+        try:
+            import cropmodel_runtime.engine as engine
+            return engine
+        except ImportError:
+            pass
     spec = importlib.util.spec_from_file_location("cloud_shared_engine", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -244,12 +253,7 @@ def checkpoint_valid(path, meta, point):
         rows = record["rows"]
         run_mode = str(meta.get("run_mode", "sequence")).lower()
         allowed_fps = {meta["payload_fingerprint"]}
-        if meta.get("prior_fingerprints"):
-            if isinstance(meta["prior_fingerprints"], (list, tuple, set)):
-                allowed_fps.update(meta["prior_fingerprints"])
-            else:
-                allowed_fps.add(str(meta["prior_fingerprints"]))
-        verify_fp = meta.get("verify_fingerprint", True)
+        verify_fp = True
         fp_valid = (record.get("fingerprint") in allowed_fps) if verify_fp else True
         if run_mode == "tasks":
             valid = (fp_valid
@@ -266,7 +270,7 @@ def checkpoint_valid(path, meta, point):
                      and all(r.get("status") == "SUCCESS" and r.get("point_id") == point
                              and r.get("cloud_schema") == CLOUD_SCHEMA for r in rows)
                      and len({(r["treatment"], r["run_number"]) for r in rows}) == len(rows))
-        if meta.get("verify_binary_sha256", True) and meta.get("binary_sha256"):
+        if meta.get("binary_sha256"):
             valid = valid and record.get("binary_sha256") == meta["binary_sha256"]
         if valid and meta.get("save_raw_summaries"):
             raw = Path(path).parent.parent / "raw_summaries" / f"{point}.tar.gz"
@@ -369,15 +373,29 @@ def simulate_task(work: Path, task_id: str, meta: dict, binary: str):
         os.replace(str(checkpoint) + ".tmp", checkpoint)
         return task_id, True, "completed"
     except Exception as exc:
-        errors = work / "results" / "failures"
-        errors.mkdir(exist_ok=True)
-        with tarfile.open(str(errors / f"{task_id}.tar.gz") + ".tmp", "w:gz") as archive:
-            archive.add(task_dir, arcname=task_id)
-        os.replace(str(errors / f"{task_id}.tar.gz") + ".tmp", errors / f"{task_id}.tar.gz")
-        atomic_json(errors / f"{task_id}.json", {"point_id": task_id, "error": str(exc)})
+        retain_failure(work, task_dir, task_id, exc, meta)
         return task_id, False, str(exc)
     finally:
         shutil.rmtree(task_dir, ignore_errors=True)
+
+
+def retain_failure(work, run_dir, run_id, error, meta):
+    """Keep failure metadata always; full diagnostics independently of success cleanup."""
+    errors = Path(work) / "results" / "failures"
+    errors.mkdir(parents=True, exist_ok=True)
+    enabled = meta.get("keep_failed_outputs", True)
+    archive_path = errors / f"{run_id}.tar.gz"
+    record = {"point_id": run_id, "error": str(error), "keep_failed_outputs": enabled}
+    if enabled:
+        try:
+            # Include actual linked inputs so retrieval is self-contained.
+            with tarfile.open(str(archive_path) + ".tmp", "w:gz", dereference=True) as archive:
+                archive.add(run_dir, arcname=run_id)
+            os.replace(str(archive_path) + ".tmp", archive_path)
+            record.update(archive=archive_path.name, archive_sha256=sha256_file(archive_path))
+        except Exception as archive_error:
+            record["archive_error"] = str(archive_error)
+    atomic_json(errors / f"{run_id}.json", record)
 
 
 def simulate_point(task):
@@ -390,8 +408,12 @@ def simulate_point(task):
     previous = checkpoint_valid(checkpoint, meta, point)
     if previous:
         return point, True, "reused"
-    point_dir = work / f"pt_{point}"
-    point_dir.mkdir(exist_ok=True)
+    # A terminated process may leave a half-written treatment directory. Only
+    # verified checkpoints are reusable; give each attempt fresh scratch space.
+    # Keep abandoned attempts available for diagnostics instead of consuming
+    # their partial outputs or deleting a concurrently running attempt.
+    import tempfile
+    point_dir = Path(tempfile.mkdtemp(prefix=f"pt_{point}_", dir=work))
     started = time.monotonic()
     try:
         engine = runtime_engine()
@@ -492,13 +514,7 @@ def simulate_point(task):
         os.replace(str(checkpoint) + ".tmp", checkpoint)
         return point, True, "completed"
     except Exception as exc:
-        errors = work / "results" / "failures"
-        errors.mkdir(exist_ok=True)
-        # Retain model diagnostics for failed points, including partial summaries.
-        with tarfile.open(str(errors / f"{point}.tar.gz") + ".tmp", "w:gz") as archive:
-            archive.add(point_dir, arcname=point)
-        os.replace(str(errors / f"{point}.tar.gz") + ".tmp", errors / f"{point}.tar.gz")
-        atomic_json(errors / f"{point}.json", {"point_id": point, "error": str(exc)})
+        retain_failure(work, point_dir, point, exc, meta)
         return point, False, str(exc)
     finally:
         shutil.rmtree(point_dir, ignore_errors=True)
@@ -536,6 +552,8 @@ def consolidate(work, meta, points, outcomes):
               "fingerprint": meta["payload_fingerprint"], "treatments": meta.get("treatments", []),
               "expected_rows_per_treatment": meta.get("expected_rows_per_treatment"),
               "run_mode": meta.get("run_mode", "sequence"),
+              "study_fingerprint": meta.get("study_fingerprint"),
+              "sequence_start": meta.get("sequence_start",1), "sequence_end": meta.get("sequence_end",6 if meta.get("run_mode","sequence")=="sequence" else 1),
               "total_points": len(points), "successful_points": len(successful),
               "expected_point_ids": points, "successful_point_ids": successful,
               "missing_point_ids": sorted(set(points) - set(successful)),

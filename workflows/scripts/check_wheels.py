@@ -27,6 +27,16 @@ def main():
                     if p.is_file():
                         shutil.copy2(p, target / p.name)
             sources.append(str(target))
+        # Consumer applications import this namespace from an installed wheel.
+        # Building outside the checkout prevents source-path fallbacks from
+        # concealing missing modules or worker scripts.
+        cloud_source = args.workspace / 'workflows' / 'cloud'
+        cloud_target = root / 'sources' / 'cloud'
+        cloud_target.mkdir(parents=True)
+        for pattern in ('*.py', 'pyproject.toml', '*.sh', 'acceptance_cases.example.json'):
+            for path in cloud_source.glob(pattern):
+                shutil.copy2(path, cloud_target / path.name)
+        sources.append(str(cloud_target))
         wheels = root / 'wheels'
         subprocess.run([sys.executable, '-m', 'pip', 'wheel', '--no-deps', '--no-build-isolation',
                         '--wheel-dir', str(wheels), *sources], check=True)
@@ -47,13 +57,18 @@ sys.meta_path.insert(0, RejectLegacy())
 assert all(pathlib.Path(importlib.import_module(n).__file__).is_relative_to(root) for n in {PACKAGES!r})
 assert (root / "cropmodel_runtime" / "templates" / "UFGA8201.MZX").is_file()
 assert (root / "cropmodel_data" / "soil_euptf_runner.R").is_file()
+for module in ('study_workflow', 'cloud_io', 'job_controller', 'payload_builder', 'artifact_contract'):
+    loaded = importlib.import_module('cropmodel_cloud.' + module)
+    assert pathlib.Path(loaded.__file__).is_relative_to(root)
+for name in ('worker_startup.sh', 'worker_shutdown.sh', 'orchestrator_startup.sh', 'orchestrator_shutdown.sh'):
+    assert (root / 'cropmodel_cloud' / name).is_file(), name
 exec(open({checker!r}).read())
 assert not any(n.split('.')[0] in blocked for n in sys.modules)
 """
         subprocess.run([sys.executable, '-c', code], cwd=root, env=env, check=True)
         subprocess.run([sys.executable, str(Path(__file__).with_name('check_public_api.py'))],
                        cwd=root, env=env, check=True)
-        print('PASS: three independent clean wheels own their namespaces and expose the canonical public modules.')
+        print('PASS: four clean wheels expose the scientific and cloud namespaces and required resources.')
 
 
 if __name__ == '__main__':

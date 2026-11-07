@@ -71,6 +71,18 @@ def test_shared_parser_units_nulls_and_schema(sequence):
     assert any(r['final_grain_kg_ha'] == 0 and r['status'] == 'SUCCESS' for r in rows)
 
 
+def test_retry_ignores_interrupted_treatment_folders(sequence):
+    work, summary, meta, spatial = sequence
+    stale=work/'pt_00000001'/'treatment_2'
+    stale.mkdir(parents=True)
+    (stale/'summary.csv').write_text('partial output must never be accepted')
+    outcome=worker.simulate_point((str(work),'00000001',meta,spatial,'fake-dssat'))
+    assert outcome == ('00000001',True,'completed')
+    checkpoint=worker.checkpoint_valid(work/'results/checkpoints/00000001.json.gz',meta,'00000001')
+    assert checkpoint is not None and len(checkpoint['rows'])==12
+    assert (stale/'summary.csv').read_text()=='partial output must never be accepted'
+
+
 def test_missing_optional_fields_are_null(sequence):
     work, summary, meta, spatial = sequence
     summary.drop(columns=['TMAXA', 'N2OEM', 'NICM']).to_csv(work / 'summary.csv', index=False)
@@ -207,3 +219,31 @@ def test_signed_soc_delta_of_minus_99_is_preserved_not_masked_as_sentinel(sequen
     rows_sentinel = worker.parse_summary(work, '00000001', meta, spatial)
     assert all(r['soil_organic_carbon_end_kg_C_ha'] is None for r in rows_sentinel)
     assert all(r['soil_organic_carbon_delta_kg_C_ha'] is None for r in rows_sentinel)
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_failure_retention_independent_of_summary_retention(tmp_path, keep):
+    work=tmp_path; run=work/'point'; run.mkdir(); (run/'execution.log').write_text('diagnostic')
+    worker.retain_failure(work,run,'00000001',RuntimeError('failed'),
+                          {'keep_failed_outputs':keep,'save_raw_summaries':False})
+    record=json.loads((work/'results/failures/00000001.json').read_text())
+    assert record['keep_failed_outputs']==keep
+    archive=work/'results/failures/00000001.tar.gz'
+    assert archive.exists()==keep
+    if keep:
+        import tarfile
+        with tarfile.open(archive) as t:
+            assert t.extractfile('00000001/execution.log').read()==b'diagnostic'
+        assert record['archive_sha256']==worker.sha256_file(archive)
+
+
+def test_failure_archive_survives_result_export_and_retrieval(tmp_path):
+    from cloud_io import export_results, import_results
+    work=tmp_path/'worker';run=work/'point';run.mkdir(parents=True)
+    (run/'WARNING.OUT').write_bytes(b'warning evidence')
+    worker.retain_failure(work,run,'00000001',RuntimeError('bad'),{'keep_failed_outputs':True})
+    export_results(work/'results',tmp_path/'transfer.tar.gz')
+    import_results(tmp_path/'transfer.tar.gz',tmp_path/'retrieved')
+    import tarfile
+    with tarfile.open(tmp_path/'retrieved/failures/00000001.tar.gz') as t:
+        assert t.extractfile('00000001/WARNING.OUT').read()==b'warning evidence'

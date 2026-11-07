@@ -443,3 +443,21 @@ PRISM ACIS failure outcomes distinguish full all-missing histories (`no_data`,
 no repeated same-location download) from transport or incomplete responses
 (`retryable`, bounded retries at the original coordinate). Neither is published
 as weather or cached as valid forcing. Python and native R follow this contract.
+
+## Local physical QA and explicit repairs
+`audit_input_quality(path, kind="weather"|"soil")` is read-only and returns a
+policy version, source hash, validity and individual findings. Radiation must be
+strictly positive. Soil texture refers to sand+silt+clay (not carbon or stones):
+SOL stores clay and silt, so sand is the nonnegative remainder to 100 percent.
+Missing clay/silt is flagged, never assumed to be zero.
+`repair_input_quality(path, kind, output_path, max_gap_days=3, repair_rain=False)`
+writes a NEW candidate and `.quality.json` before/after report. Weather donors
+must be valid and calendar-adjacent; rainfall is opt-in. Calendar gaps must be
+resolved separately. Only soil texture rounding excess <=0.2 percentage points
+is automatically corrected; impossible compositions and unknown soil properties
+require source recovery. Unresolved findings remain errors: a candidate is not
+necessarily accepted. Never replace raw inputs with candidates without review.
+R/Python parity note: these two new APIs use the existing explicit Python bridge
+from R, ensuring one policy implementation; set CROPMODEL_PYTHON. Legacy native
+repair APIs remain available. Cloud packaging validates locally prepared inputs
+without repairing them. Existing submitted jobs are not altered.

@@ -102,3 +102,6 @@ export(read_sampling_record)
 export(write_sampling_record)
 export(predict_soil_hydraulics)
 export(fill_soil_hydraulics)
+
+export(audit_input_quality)
+export(repair_input_quality)

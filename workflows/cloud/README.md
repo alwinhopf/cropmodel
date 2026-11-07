@@ -1,5 +1,29 @@
 # CropModel cloud execution
 
+The November 7 live follow-up is recorded in
+[CLOUD_LIVE_VALIDATION_20261107.md](CLOUD_LIVE_VALIDATION_20261107.md), including
+real Ubuntu cloud simulations, MILP/LCA execution, interrupted-worker recovery,
+and the outstanding strict Windows/Linux rotation-parity differences.
+
+Each point attempt now uses fresh scratch space. Verified checkpoints are reused;
+partial treatment folders left by terminated processes are not. Abandoned scratch
+folders remain available for diagnosis and disappear with the ephemeral worker.
+Long-lived local workers can remove those folders after confirming no attempt is
+running and preserving any needed diagnostics.
+
+If final collection fails verification, the controller does not acknowledge
+collection or immediately delete the VM. It reports the instance and local
+destination for recovery during the remaining guest collection/server-lifetime
+window. Those deadlines still apply: this is not durable retention. Explicit
+cloud-result storage is needed for results to survive the worker lifetime.
+
+Generic and smoke-test payloads do not require scenario metadata; malformed
+metadata, when present, still fails startup. Numerical acceptance requires
+explicit metrics and finite, nonnegative tolerances, and rejects missing or
+infinite values in the selected metrics. Select metrics appropriate to the
+workload: for example, fallow has no planting date and a seasonal run without
+soil-organic output cannot establish SOC agreement.
+
 The Python controller runs explicit DSSAT workloads on bounded Google Cloud Spot
 VMs. Windows, macOS and Linux use the same Python CLI. The Bash and PowerShell
 wrappers invoke that CLI.
@@ -224,3 +248,129 @@ full archive SHA-256 must come from a trusted local source.
 The Colab launcher is a shared Python operational tool callable from R through
 its CLI; it does not change the native R/Python scientific API or output schema.
 Live Colab and cross-platform scientific parity have not yet been validated.
+
+## Failed-run diagnostics retention
+Scenario metadata `keep_failed_outputs` defaults to true independently of
+`save_raw_summaries` and successful-run cleanup. Failure JSON is always retained.
+When enabled, failures/<point-or-task>.tar.gz includes the remaining failed run
+folder, execution logs, partial outputs and dereferenced inputs; its SHA256 is
+recorded in the failure JSON. Successful treatment folders still follow existing
+cleanup behavior. The controller retrieves the results tree, including failures,
+before VM deletion. Inspect archive_error if diagnostic packaging itself fails.
+Bioenergy's multi-cohort submitter exposes --keep-failed-outputs and
+--no-keep-failed-outputs. Changing the setting changes payload identity; existing
+running jobs keep their original settings. Abrupt VM loss before a result snapshot
+cannot guarantee preservation of in-memory diagnostics.
+
+## Shared workflow contract and review fixes (7 November 2026)
+
+`cropmodel-cloud` is an optional installable operational package built from this
+folder. The source CLIs and installed entry points use the same implementation:
+
+```sh
+python -m pip install ./workflows/cloud
+cropmodel-cloud workflow --spec study.json --output-dir /work/new-study
+# Explicit execution provisions paid workers:
+cropmodel-cloud workflow --spec study.json --output-dir /work/new-study --execute
+```
+
+A schema-1 workflow declares `study` (`gridded`, `subfield`, `bioenergy`) and
+ordered `stages`. Every stage declares an ID, dependencies, explicit code/input
+files and resources (`machine_type`, `memory_mb`, `result_bytes`, `boot_disk_gb`).
+Simulation stages use the existing `build_payload` arguments under `build`.
+Validation/analysis stages declare an argument-vector `command`, output paths
+relative to the results directory, and a container `image` pinned by SHA256.
+The image must already contain all required native R/Python packages, solvers,
+LCA code dependencies and system libraries. No package installation occurs
+inside an analysis container: network access is disabled during execution.
+Container images are pulled before work starts, and CPUs, RAM and duration are
+bounded. Keep the image's lockfiles and build recipe with the study artifacts.
+The orchestration worker does not invent an image or infer an environment.
+
+`study_workflow.make_study_workflow` is the common study adapter interface.
+Bioenergy's `cloud_workflow.py` can expand multiple weather/soil/resolution
+simulations, then require joint source/season validation before LCA comparison.
+Subfield's adapter requires a four-phase rotation, invokes the existing validated
+rotation aggregation, then runs the existing MILP. Nonzero validation exits stop
+analysis. Nonzero solver/analysis exits stop the workflow. The R study launchers
+use this same Python CLI; no separate native R provisioning layer is claimed.
+Callers explicitly package application scripts, configuration, management/cost
+workbooks and LCA sources under their declared `files` mapping; only these files
+and verified dependency artifacts are transferred into the analysis payload.
+
+Stages have content identities derived from declared configuration, code/input
+hashes and upstream artifacts. Simulation identity is rebuilt from current source
+and input contents, including read-only physical QA, before reuse. Stage records
+and output checksums are revalidated. Versioned output directories preserve
+previous inputs/results when configuration or code changes. The complete workflow
+is marked complete only after all stages pass; worker completion alone is not
+scientific-analysis completion.
+
+All new gridded/sequence payloads use `input_acceptance.accept_inputs`, backed by
+`cropmodel_data.audit_input_quality`. It never repairs or mutates input files.
+The worker admission preflight rejects legacy payloads without acceptance
+receipts. Rebuild historical payloads with the canonical builder; do not patch
+fingerprints or disable verification. Checkpoint fingerprints and executable
+hash checks are mandatory, including Subfield campaign launchers. Shard merges
+require a common study identity, identical treatment/phase contracts, disjoint
+point partitions and complete row/phase coverage; checksums alone are insufficient.
+
+Detached orchestration requires explicit `store_results_in_cloud=True` for every
+job. This is checked before staging/submission. Connected execution continues to
+save results locally by default. There is no silent promotion from local-only
+to retained cloud results. A completed detached plan publishes an inventory of
+all job outputs, checkpoints and provenance before reporting DONE. Collection
+must transfer successfully and verify the complete publication inventory before
+`cleanup_cloud` can delete cloud objects. Missing, stale or corrupt artifacts
+leave cloud results intact. Abrupt VM loss can still lose work since the most
+recent durable snapshot; this is not a guarantee against infrastructure loss.
+
+Project-wide admissions are serialized by a generation-checked GCS lease in
+`gs://dssat-bioenergy-PROJECT/admission/PROJECT.json`, independently of result
+storage. The lease is temporary coordination metadata, not scientific results.
+Every cooperating controller inspects active project VMs while holding the lease
+through worker creation. Default bounds are 28 total vCPUs (including
+coordinators) and seven worker VMs. `CROPMODEL_MAX_CPUS` and
+`CROPMODEL_MAX_WORKERS` can lower those bounds. If overriding
+`CROPMODEL_ADMISSION_BUCKET`, all controllers for the project must use the same
+bucket. Unknown machine profiles or failed inspections deny admission. Expired
+leases can be replaced using generation preconditions; no controller deletes
+another controller's live lease. Controllers or manual tools that bypass this
+protocol cannot be governed by it; provider quota remains an independent gate.
+
+Before worker creation, actual machine RAM is queried and archive expansion plus
+result-storage headroom are checked. Simulations default to a conservative
+6 KiB per output row allowance across CSV/checkpoint representations; workloads
+with larger outputs must explicitly raise `resource_requirements.result_bytes`.
+Disk preflight reserves 5 GiB for build/system overhead and additional free-space
+headroom. These checks prevent obvious capacity mismatches; measured peak model
+RAM and output volume still determine production sizing.
+
+## Release and Linux acceptance boundary
+
+Consumer installations require `cropmodel-cloud` from `workflows/cloud` together
+with data/runtime packages from the same published immutable revision. Update
+consumer requirements, CI and native install instructions together. CI installs
+the cloud package and checks its wheel outside the source tree, including the
+modules imported by consumers and all four worker/orchestrator scripts. Preserve
+wheel SHA256 values, source manifests and the pinned analysis-image digest for
+deployments. Never replace an immutable dependency pin with `main`.
+
+`acceptance_cases.py` prepares fresh, checksummed small payloads for seasonal,
+four-phase and six-phase cases without contacting GCP. Copy
+`acceptance_cases.example.json` and provide explicit source/data/template paths
+and 1–3 point IDs, then run:
+
+```sh
+python workflows/cloud/acceptance_cases.py --cases cases.json --output-dir /work/new-acceptance
+```
+
+Each case includes baseline and sharded payloads and a checklist. In a separately
+authorized Linux/GCE run: execute a baseline, interrupt a sharded worker after a
+completed checkpoint is collected, resume without changing scientific identity,
+verify the merged completion and publication inventory, and call
+`acceptance_cases.compare` with the local CSV, cloud result directory, explicit
+metrics and study-approved numerical tolerances. Include yields, biomass,
+leaching, SOC, N2O and planting/harvest identities as appropriate. No live cloud,
+Docker-image execution or Linux scientific-parity claim follows from offline
+mock tests. The local validation report records exactly what was run.

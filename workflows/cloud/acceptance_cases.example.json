@@ -1,0 +1,5 @@
+{
+  "seasonal": {"run_mode":"experiment","point_ids":["00000001"],"treatments":[1],"expected_rows_per_treatment":1,"weather_dir":"/inputs/weather","soil_path":"/inputs/SOIL.SOL","template_path":"/inputs/MAIZE001.MZX","source_dir":"/inputs/dssat-source","spatial_meta":"/inputs/spatial.json"},
+  "subfield_four_phase": {"run_mode":"sequence","sequence_start":1,"sequence_end":4,"point_ids":["00000001"],"treatments":[7,21],"expected_rows_per_treatment":80,"weather_dir":"/inputs/weather","soil_path":"/inputs/SOIL.SOL","template_path":"/inputs/CC000000.SQX","source_dir":"/inputs/dssat-source","spatial_meta":"/inputs/spatial.json"},
+  "bioenergy_six_phase": {"run_mode":"sequence","sequence_start":1,"sequence_end":6,"point_ids":["00000001"],"treatments":[2,4],"expected_rows_per_treatment":78,"weather_dir":"/inputs/weather","soil_path":"/inputs/SOIL.SOL","template_path":"/inputs/CARINATA.SQX","source_dir":"/inputs/dssat-source","spatial_meta":"/inputs/spatial.json"}
+}

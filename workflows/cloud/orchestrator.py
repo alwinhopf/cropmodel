@@ -20,9 +20,22 @@ import time
 from typing import Any, Sequence
 import uuid
 
-import cloud_runner as cli
-from cloud_io import atomic_json, export_results, import_results, sha256_file
-import job_controller as controller
+try:
+    from . import cloud_runner as cli
+except ImportError:
+    import cloud_runner as cli
+try:
+    from .cloud_io import atomic_json, export_results, import_results, sha256_file
+except ImportError:
+    from cloud_io import atomic_json, export_results, import_results, sha256_file
+try:
+    from .artifact_contract import validate_completion, inventory, verify_publication
+except ImportError:
+    from artifact_contract import validate_completion, inventory, verify_publication
+try:
+    from . import job_controller as controller
+except ImportError:
+    import job_controller as controller
 
 STATE_DIR = Path("/var/lib/cropmodel_orchestrator")
 ORCHESTRATOR_SMALL_MACHINES: dict[str, int] = {
@@ -41,6 +54,8 @@ ORCHESTRATOR_SMALL_MACHINES: dict[str, int] = {
 
 BUNDLE_FILES: tuple[str, ...] = (
     "cloud_io.py",
+    "artifact_contract.py",
+    "resource_admission.py",
     "cloud_runner.py",
     "dns_bootstrap.py",
     "dssat_worker.py",
@@ -138,6 +153,8 @@ def launch_orchestrator_vm(
     poll_interval_seconds: int = 15,
 ) -> dict[str, Any]:
     """Stage the orchestrator bundle to GCS and launch the GCE Orchestrator VM."""
+    if not plan.get('jobs') or any(not j.get('store_results_in_cloud',False) for j in plan['jobs']):
+        raise ValueError('Detached orchestration requires explicit store_results_in_cloud=True for every job')
     validate_orchestrator_machine(orchestrator_machine_type)
     target_zone = orchestrator_zone or zone
     if not target_zone.startswith(region + "-"):
@@ -242,7 +259,12 @@ def launch_orchestrator_vm(
             ]
             candidate_job = controller.RemoteJob(gcloud, project, candidate, instance_name)
             try:
-                res = cli.run_command(create_cmd, check=False)
+                try:
+                    from .resource_admission import admit
+                except ImportError:
+                    from resource_admission import admit
+                with admit(gcloud, project, region, validate_orchestrator_machine(orchestrator_machine_type)):
+                    res = cli.run_command(create_cmd, check=False)
             except BaseException:
                 candidate_job.delete()
                 raise
@@ -317,7 +339,7 @@ def submit_orchestrated_job(
     results_on_disk: bool = False,
     boot_disk_gb: int = 30,
     bucket_name: str | None = None,
-    store_results_in_cloud: bool = True,
+    store_results_in_cloud: bool = False,
     orchestrator_machine_type: str = "e2-small",
     orchestrator_zone: str | None = None,
     orchestrator_spot: bool = False,
@@ -326,6 +348,8 @@ def submit_orchestrated_job(
     wait_for_instances_pattern: str | None = None,
 ) -> dict[str, Any]:
     """Stage a single-VM job payload and delegate its execution lifecycle to a Cloud Orchestrator VM."""
+    if not store_results_in_cloud:
+        raise ValueError('Detached orchestration requires explicit store_results_in_cloud=True')
     controller.validate_resources(machine_type)
     validate_orchestrator_machine(orchestrator_machine_type)
     gcloud = cli.find_gcloud_binary()
@@ -423,7 +447,10 @@ def _stage_sharded_job_entry(
     scratch: Path,
     build_kwargs: dict[str, Any],
 ) -> dict[str, Any]:
-    from payload_builder import build_sharded_payloads
+    try:
+        from .payload_builder import build_sharded_payloads
+    except ImportError:
+        from payload_builder import build_sharded_payloads
 
     controller.validate_resources(machine_type, max_concurrent_vms)
     staging_dir = output_dir / "shards_staging"
@@ -496,7 +523,7 @@ def submit_orchestrated_sharded_job(
     weather_on_disk: bool = False,
     results_on_disk: bool = False,
     boot_disk_gb: int = 30,
-    store_results_in_cloud: bool = True,
+    store_results_in_cloud: bool = False,
     bucket_name: str | None = None,
     run_id: str | None = None,
     orchestrator_machine_type: str = "e2-small",
@@ -508,6 +535,7 @@ def submit_orchestrated_sharded_job(
     **build_kwargs: Any,
 ) -> dict[str, Any]:
     """Build sharded payloads locally, upload them to GCS, and coordinate all shards on a Cloud Orchestrator VM."""
+    if not store_results_in_cloud: raise ValueError('Detached orchestration requires explicit store_results_in_cloud=True')
     validate_orchestrator_machine(orchestrator_machine_type)
     gcloud = cli.find_gcloud_binary()
     project = project_id or cli.get_default_project(gcloud)
@@ -589,6 +617,8 @@ def submit_orchestrated_queue(
     wait_for_instances_pattern: str | None = None,
 ) -> dict[str, Any]:
     """Submit a multi-job queue (single and/or sharded jobs) to a single Cloud Orchestrator VM."""
+    if any(not j.get('store_results_in_cloud',False) for j in jobs):
+        raise ValueError('Detached queues require explicit store_results_in_cloud=True for every job')
     if not jobs:
         raise ValueError("At least one job specification is required for submit_orchestrated_queue")
     validate_orchestrator_machine(orchestrator_machine_type)
@@ -623,7 +653,7 @@ def submit_orchestrated_queue(
             j_w_disk = bool(spec.get("weather_on_disk", False))
             j_r_disk = bool(spec.get("results_on_disk", False))
             j_boot_gb = int(spec.get("boot_disk_gb", 30))
-            j_store = bool(spec.get("store_results_in_cloud", True))
+            j_store = bool(spec.get("store_results_in_cloud", False))
 
             if mode == "single":
                 controller.validate_resources(j_machine)
@@ -817,7 +847,8 @@ def collect_orchestrator_results(
     st = orchestrator_status(orchestrator_id, project_id=project, bucket_name=resolved_bucket)
     atomic_json(out_path / "orchestrator_status.json", st)
 
-    cli.run_command([gcloud, "storage", "rsync", f"{base_uri}/results", str(out_path), "--recursive"], check=False)
+    transfer = cli.run_command([gcloud, "storage", "rsync", f"{base_uri}/results", str(out_path), "--recursive"])
+    if transfer.returncode: raise RuntimeError('Result download failed; cloud results retained')
     logs_dir = out_path / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     cli.run_command([gcloud, "storage", "cp", f"{base_uri}/logs/orchestrator.log", str(logs_dir / "orchestrator.log")], check=False)
@@ -836,8 +867,17 @@ def collect_orchestrator_results(
                 raise ValueError(f"Output SHA-256 mismatch for {csv_path}: expected {expected_sha}, got {actual_sha}")
             verified_completions.append(str(comp_path.relative_to(out_path)))
 
+    if st.get('status') == 'DONE':
+        jobs = st.get('jobs', {})
+        verify_publication(out_path, jobs)
+        for jid, job in jobs.items():
+            if job.get('status') != 'DONE': raise ValueError('Incomplete job in completed orchestrator')
+            # A single flattened job writes completion.json at the root.
+            directory = out_path if len(jobs)==1 and (out_path/'completion.json').exists() else out_path/jid
+            validate_completion(directory)
+        if not verified_completions: raise ValueError('No verified completion records; cloud results retained')
     if cleanup_cloud and st.get("status") == "DONE":
-        cli.run_command([gcloud, "storage", "rm", "--recursive", base_uri], check=False)
+        cli.run_command([gcloud, "storage", "rm", "--recursive", base_uri])
 
     return {
         "orchestrator_id": orchestrator_id,
@@ -886,7 +926,10 @@ def teardown_orchestrator(
 
 def execute_orchestrator_plan(plan_path: Path | str) -> int:
     """Internal entrypoint run on the Cloud Orchestrator VM to execute the staged plan."""
-    from payload_builder import CLOUD_SCHEMA, merge_shard_results
+    try:
+        from .payload_builder import CLOUD_SCHEMA, merge_shard_results
+    except ImportError:
+        from payload_builder import CLOUD_SCHEMA, merge_shard_results
 
     plan_file = Path(plan_path).resolve()
     work_dir = plan_file.parent
@@ -895,6 +938,8 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
     state_dir = STATE_DIR if STATE_DIR.is_dir() else work_dir
 
     plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    if any(not j.get('store_results_in_cloud',False) for j in plan.get('jobs',[])):
+        raise ValueError('Detached plans require explicit cloud result storage')
     orch_id = plan["orchestrator_id"]
     orch_short = plan["orchestrator_short_id"]
     instance_name = plan["instance_name"]
@@ -922,6 +967,7 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
         },
     }
     status_lock = threading.Lock()
+    publication = {"schema":1,"jobs":{}}
     stop_heartbeat = threading.Event()
 
     def _publish_status() -> None:
@@ -1039,6 +1085,8 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
                     boot_disk_gb=int(job.get("boot_disk_gb", 30)),
                     bucket_name=plan["bucket_name"],
                 )
+                comp = validate_completion(job_out)
+                final_csv = job_out / comp['output_name']
                 local_payload.unlink(missing_ok=True)
                 cli.run_command([gcloud, "storage", "rm", job["payload_gcs"]], check=False)
                 if code != 0:
@@ -1069,10 +1117,12 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
                             comp = json.loads(comp_file.read_text(encoding="utf-8"))
                             if (
                                 comp.get("status") == "SUCCESS"
+                                and comp.get("fingerprint") == srec["payload_fingerprint"]
                                 and int(comp.get("cloud_schema", 0)) == CLOUD_SCHEMA
                                 and sha256_file(shard_csv) == comp.get("output_sha256")
                                 and sorted(comp.get("successful_point_ids", [])) == sorted(srec["point_ids"])
                             ):
+                                validate_completion(s_artifacts, srec["payload_fingerprint"], srec["point_ids"])
                                 return s_artifacts
                         except Exception:
                             pass
@@ -1105,13 +1155,14 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
                         bucket_name=plan["bucket_name"],
                     )
                     s_payload.unlink(missing_ok=True)
-                    cli.run_command([gcloud, "storage", "rm", srec["payload_gcs"]], check=False)
+                    # Keep staged payload in GCS intact for reproducibility
                     if code != 0:
                         raise RuntimeError(f"Shard {sname} failed with exit code {code}")
+                    shard_out = job_out / "shards" / sname
                     cli.run_command(
                         [
-                            gcloud, "storage", "rsync", str(outputs_root),
-                            f"{bucket}/orchestrator/{orch_id}/results",
+                            gcloud, "storage", "rsync", str(shard_out),
+                            f"{bucket}/orchestrator/{orch_id}/results/{jid}/shards/{sname}",
                             "--recursive", "--exclude=.*[.]tmp$",
                         ],
                         check=False,
@@ -1141,20 +1192,35 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
                 if merged.get("status") != "SUCCESS":
                     raise RuntimeError(f"Merged shard output incomplete for {jid}: {merged}")
 
+            validate_completion(job_out)
+            published = cli.run_command([gcloud, 'storage', 'rsync', str(job_out),
+                f'{bucket}/orchestrator/{orch_id}/results/{jid}', '--recursive', '--exclude=.*[.]tmp$'])
+            if published.returncode: raise RuntimeError('Result publication failed')
             cli.run_command(
                 [
-                    gcloud, "storage", "rsync", str(outputs_root),
-                    f"{bucket}/orchestrator/{orch_id}/results",
-                    "--recursive", "--exclude=.*[.]tmp$",
+                    gcloud, "storage", "cp", str(final_csv),
+                    f"{bucket}/orchestrator/{orch_id}/results/{jid}/{job.get('output_name', 'cloud_results.csv')}",
                 ],
-                check=False,
             )
+            cli.run_command(
+                [
+                    gcloud, "storage", "cp", str(job_out / "completion.json"),
+                    f"{bucket}/orchestrator/{orch_id}/results/{jid}/completion.json",
+                ],
+            )
+            accepted = validate_completion(job_out)
+            publication['jobs'][jid] = dict(directory=job_out.relative_to(outputs_root).as_posix(),
+                fingerprint=accepted['fingerprint'], files=inventory(job_out))
             with status_lock:
                 status_doc["jobs"][jid]["status"] = "DONE"
                 status_doc["jobs"][jid]["finished_at"] = _utc_now()
                 status_doc["completed_jobs"] = int(status_doc["completed_jobs"]) + 1
             _publish_status()
 
+        atomic_json(outputs_root/'publication.json', publication)
+        sync = cli.run_command([gcloud,'storage','rsync',str(outputs_root),
+            f'{bucket}/orchestrator/{orch_id}/results','--recursive','--exclude=.*[.]tmp$'])
+        if sync.returncode: raise RuntimeError('Final artifact publication failed')
         with status_lock:
             status_doc["status"] = "DONE"
             status_doc["exit_code"] = 0

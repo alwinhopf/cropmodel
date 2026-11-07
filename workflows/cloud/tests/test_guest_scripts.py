@@ -8,6 +8,21 @@ import pytest
 CLOUD = Path(__file__).resolve().parents[1]
 
 
+def test_guest_mode_accepts_generic_payload_but_rejects_invalid_metadata(tmp_path):
+    from cloud_io import workload_mode
+    assert workload_mode(tmp_path) == 'model'
+    meta = tmp_path / 'scenario_meta.json'
+    for mode in ('sequence', 'experiment', 'tasks', 'analysis'):
+        meta.write_text('{"run_mode":"' + mode + '"}')
+        assert workload_mode(tmp_path) == mode
+    meta.write_text('{"run_mode":"invalid"}')
+    with pytest.raises(ValueError):
+        workload_mode(tmp_path)
+    meta.write_text('{')
+    with pytest.raises(ValueError):
+        workload_mode(tmp_path)
+
+
 def bash_binary():
     candidates = [Path('C:/msys64/usr/bin/bash.exe'), Path('C:/rtools45/usr/bin/bash.exe')]
     if os.name == 'nt':

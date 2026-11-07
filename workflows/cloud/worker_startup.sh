@@ -102,7 +102,6 @@ tar -xzf /tmp/cropmodel-payload.tar.gz -C "$WORK_DIR" --no-same-owner
 chown -R root:root "$WORK_DIR"
 rm /tmp/cropmodel-payload.tar.gz
 gcloud storage rm "$GCS_BUCKET/staging/$INPUT_TARBALL"
-[ -f "$WORK_DIR/dssat_source/CMakeLists.txt" ]
 if [ -f "$WORK_DIR/payload_manifest.json" ]; then
     /usr/bin/python3 - <<'VERIFY'
 import json
@@ -114,6 +113,13 @@ for name, digest in manifest['files'].items():
         raise SystemExit('Payload fingerprint mismatch: ' + name)
 VERIFY
 fi
+MODE=$(/usr/bin/python3 -c 'from cloud_io import workload_mode; print(workload_mode("."))')
+if [ "$MODE" = analysis ]; then
+    apt-get install -y -qq docker.io
+    IMAGE=$(/usr/bin/python3 -c 'import json;print(json.load(open("analysis.json"))["image"])')
+    docker pull "$IMAGE"
+else
+    [ -f "$WORK_DIR/dssat_source/CMakeLists.txt" ]
 mv "$WORK_DIR/dssat_source" /tmp/dssat_source
 cmake -S /tmp/dssat_source -B /tmp/cropmodel-build \
     -DCMAKE_INSTALL_PREFIX=/opt/dssat -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
@@ -133,6 +139,7 @@ fi
 dpkg-query -W > "$WORK_DIR/results/system_packages.txt"
 gfortran --version > "$WORK_DIR/results/compiler.txt"
 sha256sum "$DSSAT_CSM" > "$WORK_DIR/results/binary.sha256"
+fi
 if [ "$WAIT_CONTROLLER" = true ]; then
     write_status READY 0
     # Restoring a large checkpoint archive can exceed the old ten-minute wait.
