@@ -501,7 +501,8 @@ ERA5-Land requests use the CDS date-range syntax. Both native readers accept
 plain CSV and the current ZIP of parameter-group CSVs, including `valid_time`
 and ECMWF short variable names. Groups are joined by timestamp and checked for
 duplicate hours, unequal coverage and inconsistent coordinates before daily
-aggregation. Entirely masked coastal cells remain unusable; these are not
+aggregation. The R reader extracts each CSV to a temporary file for compatibility
+with R 4.3. Entirely masked coastal cells remain unusable; these are not
 three-year gaps that can be interpolated.
 
 E-OBS CDS requests use the current grid/version codes and research licence

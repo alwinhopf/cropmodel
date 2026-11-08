@@ -167,9 +167,12 @@
     if (!length(members)) stop("ERA5-Land archive contains no CSV tables")
     location <- NULL
     tables <- lapply(members, function(member) {
-      con <- unz(csv_file, member, open = "r")
-      on.exit(close(con))
-      table <- read_table(I(paste(readLines(con, warn = FALSE), collapse = "\n")))
+      # R 4.3 readLines tries to seek on text-mode ZIP connections.
+      scratch <- tempfile("era5-land-")
+      dir.create(scratch)
+      on.exit(unlink(scratch, recursive = TRUE))
+      extracted <- utils::unzip(csv_file, files = member, exdir = scratch, junkpaths = TRUE)
+      table <- read_table(extracted)
       for (coord in c("latitude", "longitude")) {
         if (!coord %in% names(table) || length(unique(table[[coord]])) != 1)
           stop("ERA5-Land point archive has missing or multiple coordinates")
