@@ -29,7 +29,21 @@ _DATA_SERVICE = "https://www.ncei.noaa.gov/access/services/data/v1"
 _HEADERS = {"User-Agent": "cropmodel_data/0.4 (DSSAT weather pipeline; research use)"}
 
 
-def _load_stations(cache_dir: str) -> pd.DataFrame:
+def _inventory_eligible(lines, start_year, end_year):
+    """NOAA inventory identifies elements/years, not daily completeness."""
+    elements = {}
+    for line in lines:
+        try:
+            sid, element = line[:11].strip(), line[31:35]
+            first, last = int(line[36:40]), int(line[41:45])
+        except (ValueError, IndexError):
+            continue
+        if element in {'TMAX', 'TMIN', 'PRCP'} and first <= start_year and last >= end_year:
+            elements.setdefault(sid, set()).add(element)
+    return {sid for sid, values in elements.items() if values == {'TMAX', 'TMIN', 'PRCP'}}
+
+
+def _load_stations(cache_dir: str, start_year=None, end_year=None) -> pd.DataFrame:
     os.makedirs(cache_dir, exist_ok=True)
     path = os.path.join(cache_dir, "ghcnd-stations.txt")
     if not os.path.exists(path):
@@ -43,12 +57,25 @@ def _load_stations(cache_dir: str) -> pd.DataFrame:
             if len(line) < 31:
                 continue
             try:
-                ids.append(line[0:11].strip())
-                lats.append(float(line[12:20]))
-                lons.append(float(line[21:30]))
+                lat, lon = float(line[12:20]), float(line[21:30])
             except ValueError:
                 continue
-    return pd.DataFrame({"sid": ids, "lat": lats, "lon": lons})
+            ids.append(line[0:11].strip()); lats.append(lat); lons.append(lon)
+    stations = pd.DataFrame({"sid": ids, "lat": lats, "lon": lons})
+    if start_year is not None and end_year is not None:
+        inventory = os.path.join(cache_dir, 'ghcnd-inventory.txt')
+        if not os.path.exists(inventory):
+            r = requests.get(_STATIONS_URL.replace('stations', 'inventory'), headers=_HEADERS, timeout=120)
+            r.raise_for_status()
+            # Do not cache an HTML error response as an empty inventory.
+            if not _inventory_eligible(r.text.splitlines(), 2000, 2000):
+                raise ValueError('Invalid GHCN element/year inventory response')
+            with open(inventory + '.part', 'w') as fh: fh.write(r.text)
+            os.replace(inventory + '.part', inventory)
+        with open(inventory) as fh:
+            eligible = _inventory_eligible(fh, int(start_year), int(end_year))
+        stations = stations[stations.sid.isin(eligible)].reset_index(drop=True)
+    return stations
 
 
 def _haversine(lat0, lon0, lats, lons):
@@ -108,7 +135,7 @@ def process_weather_ghcn(
     from .provider_cache import prepare_provider_output
     prepare_provider_output(output_dir, "process_weather_ghcn")
     os.makedirs(output_dir, exist_ok=True)
-    stations = _load_stations(ghcn_cache_dir)
+    stations = _load_stations(ghcn_cache_dir, start_year, end_year)
     pts = shapefile.copy()
     if hasattr(pts, "geometry"):
         pts = pts.to_crs("EPSG:4326")

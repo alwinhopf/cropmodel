@@ -23,7 +23,7 @@ test_that('connection retries stop with a distinguishable failure', {
 })
 
 test_that('empty WCS response is retryable, not no coverage', {
-  local_mocked_bindings(mukey.wcs=function(...) NULL, .package='soilDB')
+  local_mocked_bindings(.gnatsgo_wcs_raster=function(...) NULL, .package='cropmodeldata')
   result <- cropmodeldata:::gnatsgo_mukey_at_point(30.55,-84.6,max_retries=1)
   expect_false(result$ok)
   expect_match(result$error,'WCS extraction failed')

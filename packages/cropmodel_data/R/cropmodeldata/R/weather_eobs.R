@@ -12,7 +12,7 @@
 # ACCESS — two modes:
 #   (A) LOCAL (default, no key): point eobs_nc_dir at pre-downloaded E-OBS NetCDF
 #       files (www.ecad.eu/download/ensembles/download.php).
-#   (B) CDS (optional, eobs_use_cds=TRUE): area/time subset via the Copernicus
+#   (B) CDS (optional, eobs_use_cds=TRUE): complete variable download via the Copernicus
 #       CDS dataset "insitu-gridded-observations-europe" (needs ~/.cdsapirc, like
 #       AgERA5). Uses ecmwfr and the shared setup_cds_credentials() helper.
 #
@@ -41,13 +41,17 @@ EOBS_VARS <- c(TMAX = "tx", TMIN = "tn", TMEAN = "tg", RAIN = "rr",
   dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
   area <- round(as.numeric(area), 6)
   if (length(area) != 4 || area[1] < area[3] || area[2] > area[4]) stop("E-OBS area must be N,W,S,E")
-  identity <- paste(sprintf("%.6f", area), collapse = "_")
-  dest <- file.path(cache_dir, sprintf("eobs_v2_%s_%d_%d_%s_%s.nc", token, year_start, year_end, version, identity))
+  version <- gsub("_", ".", version, fixed=TRUE)
+  dest <- file.path(cache_dir, sprintf("eobs_v3_full_%s_%s_0.1deg.nc", token, version))
   valid <- function(path) tryCatch({
     if (!file.exists(path)) return(FALSE)
     ras <- terra::rast(path)
     terra::nlyr(ras) > 0 && any(!is.na(terra::time(ras)))
   }, error = function(e) FALSE)
+  if (valid(dest)) return(dest)
+  guard <- filelock::lock(paste0(dest,".lock"),timeout=240000)
+  if (is.null(guard)) stop("E-OBS cache lock timed out")
+  on.exit(filelock::unlock(guard),add=TRUE)
   if (valid(dest)) return(dest)
 
   .cropmodeldata_ensure_cds_credentials(user = cds_user, require_ecmwfr = TRUE)
@@ -64,15 +68,15 @@ EOBS_VARS <- c(TMAX = "tx", TMIN = "tn", TMEAN = "tg", RAIN = "rr",
     dataset_short_name = "insitu-gridded-observations-europe",
     product_type = "ensemble_mean",
     variable = unname(if (token %in% names(name_map)) name_map[[token]] else token),
-    grid_resolution = "0.1deg",
-    period = "full_period",
-    version = version,
-    format = "netcdf",
-    area = as.numeric(area),
+    grid_resolution = "0_1deg",
+    licence_type = "restricted_research_licence",
+    version = gsub(".", "_", version, fixed = TRUE),
     target = basename(dest)
   )
 
-  stage <- paste0(dest, ".part")
+  stage <- tempfile(".eobs-",tmpdir=cache_dir)
+  extract_dir <- tempfile(".eobs-unzip-",tmpdir=cache_dir)
+  on.exit({unlink(stage);unlink(extract_dir,recursive=TRUE)},add=TRUE)
   req$target <- basename(stage)
   err <- NULL
   tryCatch(
@@ -80,8 +84,17 @@ EOBS_VARS <- c(TMAX = "tx", TMIN = "tn", TMEAN = "tg", RAIN = "rr",
                        path = cache_dir, verbose = FALSE),
     error = function(e) err <<- conditionMessage(e)
   )
-  if (valid(stage)) {
-    if (!file.rename(stage, dest)) stop("Cannot publish E-OBS cache")
+  candidate <- stage
+  if (file.exists(stage) && identical(readBin(stage,"raw",n=4),as.raw(c(80,75,3,4)))) {
+    members <- utils::unzip(stage,list=TRUE)$Name
+    members <- members[grepl("\\.nc$",members,ignore.case=TRUE)]
+    if (length(members) != 1L) stop("E-OBS variable archive must contain exactly one NetCDF")
+    dir.create(extract_dir)
+    utils::unzip(stage,files=members,exdir=extract_dir,junkpaths=TRUE)
+    candidate <- file.path(extract_dir,basename(members))
+  }
+  if (valid(candidate)) {
+    if (!file.rename(candidate, dest)) stop("Cannot publish E-OBS cache")
     return(dest)
   }
   message(sprintf("  E-OBS CDS download failed (%s): %s",

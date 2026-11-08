@@ -189,3 +189,21 @@ test_that("all repairs retain adjacent full-width wind and every day", {
   expect_equal(dat$TMIN[1], 0.01)
   expect_error(.weather_repair_parse_daily_rows("1984001 broken"), "Malformed")
 })
+test_that("zero radiation uses the preceding and following day", {
+  p <- tempfile(fileext = '.WTH')
+  writeLines(c('$WEATHER DATA: TEST', '@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND',
+    '2024001   4.8  20.0  10.0   0.0   8.0  60.0   2.0',
+    '2024002   0.0  22.0  12.0   0.0   9.0  60.0   2.0',
+    '2024003  13.0  24.0  14.0   0.0  10.0  60.0   2.0'), p)
+  before <- readLines(p)
+  repair_weather_file_missing_values(p, variables = 'TMIN')
+  expect_identical(readLines(p), before)
+  repair_weather_file_missing_values(p, variables = 'SRAD', dry_run = TRUE)
+  expect_identical(readLines(p), before)
+  result <- repair_weather_file_missing_values(p, variables = 'SRAD')
+  expect_equal(sum(result$repaired_count), 1)
+  fields <- strsplit(trimws(readLines(p)[4]), '\\s+')[[1]]
+  expect_equal(as.numeric(fields[2]), 8.9)
+  expect_equal(as.numeric(fields[3:4]), c(22,12))
+})
+

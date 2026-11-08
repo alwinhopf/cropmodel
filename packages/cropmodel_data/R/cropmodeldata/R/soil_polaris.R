@@ -142,7 +142,7 @@ polaris_tile_source <- function(var, stat, depth_label, tile, cache_dir = NULL) 
     dir.create(dirname(local), recursive = TRUE, showWarnings = FALSE)
     old_timeout <- getOption("timeout")
     on.exit(options(timeout = old_timeout), add = TRUE)
-    options(timeout = max(old_timeout, polaris_timeout_sec()))
+    options(timeout = polaris_timeout_sec())
     tmp <- tempfile(".polaris-", tmpdir = dirname(local), fileext = ".tif")
     on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
     .provider_retry(function() utils::download.file(url, tmp, mode = "wb", quiet = TRUE))
@@ -157,6 +157,14 @@ polaris_tile_source <- function(var, stat, depth_label, tile, cache_dir = NULL) 
 # explicit and consistent across terra versions/platforms. The matrix extract
 # method has a different formal signature and should not receive ID directly.
 polaris_extract_values <- function(src, pts, n_expected, retries = polaris_retries()) {
+  settings <- c(GDAL_HTTP_CONNECTTIMEOUT="10", GDAL_HTTP_TIMEOUT=as.character(polaris_timeout_sec()),
+                GDAL_HTTP_MAX_RETRY="0", GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR")
+  previous <- Sys.getenv(names(settings), unset=NA_character_)
+  on.exit({
+    Sys.unsetenv(names(previous)[is.na(previous)])
+    if (any(!is.na(previous))) do.call(Sys.setenv, as.list(previous[!is.na(previous)]))
+  }, add=TRUE)
+  do.call(Sys.setenv, as.list(settings))
   if (!startsWith(src,"/vsicurl/")) {
     guard <- filelock::lock(paste0(src,".lock"),timeout=240000)
     if(is.null(guard)) stop("Provider cache lock timed out")

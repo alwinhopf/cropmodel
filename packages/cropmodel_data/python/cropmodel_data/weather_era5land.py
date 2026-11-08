@@ -11,6 +11,7 @@ from .weather_format import format_wth_value, wind_run
 import os
 import re
 import gc
+import zipfile
 import datetime
 from datetime import date, timedelta
 import numpy as np
@@ -69,7 +70,7 @@ def _parse_hourly_datetime(df):
     cols = df.columns
     date_col = _find_first_matching_column(cols, [r"^date$", r"date", r"valid_date"])
     time_col = _find_first_matching_column(cols, [r"^time$", r"hour", r"valid_time"])
-    dt_col = _find_first_matching_column(cols, [r"datetime", r"date_time", r"valid_datetime", r"^timestamp$", r"^time$"])
+    dt_col = _find_first_matching_column(cols, [r"^valid_time$", r"datetime", r"date_time", r"valid_datetime", r"^timestamp$", r"^time$"])
 
     if dt_col is not None:
         try:
@@ -123,10 +124,7 @@ def _download_era5_land_point_csv(latitude, longitude, start_date_str, end_date_
             'latitude': float(latitude),
             'longitude': float(longitude)
         },
-        'date': {
-            'start': start_date_str,
-            'end': end_date_str
-        },
+        'date': [start_date_str + '/' + end_date_str],
         'data_format': 'csv'
     }
 
@@ -135,7 +133,43 @@ def _download_era5_land_point_csv(latitude, longitude, start_date_str, end_date_
 
 
 def _read_era5_land_hourly_csv(csv_file):
-    df = pd.read_csv(csv_file)
+    # CDS returns a ZIP of parameter groups even when data_format is CSV.
+    # Read members in memory; never extract provider-controlled paths.
+    if zipfile.is_zipfile(csv_file):
+        with zipfile.ZipFile(csv_file) as archive:
+            tables = [pd.read_csv(archive.open(name)) for name in archive.namelist()
+                      if name.lower().endswith('.csv')]
+        if not tables:
+            raise ValueError('ERA5-Land archive contains no CSV tables')
+        groups = []
+        location = None
+        for table in tables:
+            for coord in ('latitude', 'longitude'):
+                if coord not in table or table[coord].nunique(dropna=False) != 1:
+                    raise ValueError('ERA5-Land point archive has missing or multiple coordinates')
+            point = tuple(table[c].iloc[0] for c in ('latitude', 'longitude'))
+            if location is not None and point != location:
+                raise ValueError('ERA5-Land parameter groups have different coordinates')
+            location = point
+            table = table.copy()
+            table['DATETIME'] = _parse_hourly_datetime(table)
+            if table['DATETIME'].isna().any() or table['DATETIME'].duplicated().any():
+                raise ValueError('Invalid or duplicate ERA5-Land hourly timestamps')
+            table = table.drop(columns=['valid_time', 'latitude', 'longitude'], errors='ignore')
+            groups.append(table)
+        df = groups[0]
+        for group in groups[1:]:
+            if (set(df.columns) & set(group.columns)) - {'DATETIME'}:
+                raise ValueError('Duplicate variables in ERA5-Land parameter groups')
+            if set(df.DATETIME) != set(group.DATETIME):
+                raise ValueError('ERA5-Land parameter groups have different hourly coverage')
+            df = df.merge(group, on='DATETIME', validate='one_to_one')
+        df = df.sort_values('DATETIME').reset_index(drop=True)
+    else:
+        df = pd.read_csv(csv_file)
+    df = df.rename(columns={'t2m': '2m_temperature', 'd2m': '2m_dewpoint_temperature',
+        'tp': 'total_precipitation', 'ssrd': 'surface_solar_radiation_downwards',
+        'u10': '10m_u_component_of_wind', 'v10': '10m_v_component_of_wind'})
     if df.empty:
         raise ValueError(f"Downloaded ERA5-Land file is empty: {csv_file}")
 

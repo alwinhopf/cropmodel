@@ -2,7 +2,8 @@
 # the budget raises a connectivity condition so callers can resume missing points
 # without classifying them as missing geographic coverage.
 .provider_transient <- function(error) {
-  grepl("resolve host|resolv.*host|name resolution|nodename nor servname|connection|connect to|timed? ?out|timeout|429|50[234]|temporarily unavailable",
+  if (grepl("certificate|peer verification|unknown ca", conditionMessage(error), ignore.case = TRUE)) return(FALSE)
+  grepl("resolve host|resolv.*host|name resolution|nodename nor servname|connection|connect to|ssl connect error|ssl handshake|tls handshake|unexpected eof|timed? ?out|timeout|429|50[234]|temporarily unavailable",
         conditionMessage(error), ignore.case = TRUE)
 }
 .provider_retry <- function(operation, attempts = 5L, delay_seconds = 5, sleep = Sys.sleep,

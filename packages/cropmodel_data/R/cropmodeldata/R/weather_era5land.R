@@ -63,7 +63,7 @@
 
   date_col <- .find_first_matching_column(nm, c("^date$", "date", "valid_date"))
   time_col <- .find_first_matching_column(nm, c("^time$", "hour", "valid_time"))
-  dt_col <- .find_first_matching_column(nm, c("datetime", "date_time", "valid_datetime", "^timestamp$", "^time$"))
+  dt_col <- .find_first_matching_column(nm, c("^valid_time$", "datetime", "date_time", "valid_datetime", "^timestamp$", "^time$"))
 
   if (!is.na(dt_col)) {
     raw <- df[[dt_col]]
@@ -127,10 +127,7 @@
       latitude = as.numeric(latitude),
       longitude = as.numeric(longitude)
     ),
-    date = list(
-      start = as.character(start_date),
-      end = as.character(end_date)
-    ),
+    date = paste0(as.character(start_date), "/", as.character(end_date)),
     data_format = data_format,
     target = basename(target_file)
   )
@@ -162,7 +159,41 @@
 }
 
 .read_era5_land_hourly_csv <- function(csv_file) {
-  df <- readr::read_csv(csv_file, show_col_types = FALSE, progress = FALSE, name_repair = "minimal")
+  read_table <- function(path) readr::read_csv(path, show_col_types = FALSE, progress = FALSE, name_repair = "minimal")
+  magic <- readBin(csv_file, "raw", n = 4)
+  if (identical(magic, as.raw(c(80, 75, 3, 4)))) {
+    members <- utils::unzip(csv_file, list = TRUE)$Name
+    members <- members[grepl("\\.csv$", members, ignore.case = TRUE)]
+    if (!length(members)) stop("ERA5-Land archive contains no CSV tables")
+    location <- NULL
+    tables <- lapply(members, function(member) {
+      con <- unz(csv_file, member, open = "r")
+      on.exit(close(con))
+      table <- read_table(I(paste(readLines(con, warn = FALSE), collapse = "\n")))
+      for (coord in c("latitude", "longitude")) {
+        if (!coord %in% names(table) || length(unique(table[[coord]])) != 1)
+          stop("ERA5-Land point archive has missing or multiple coordinates")
+      }
+      point <- c(table$latitude[1], table$longitude[1])
+      if (!is.null(location) && !identical(point, location))
+        stop("ERA5-Land parameter groups have different coordinates")
+      location <<- point
+      table$DATETIME <- .parse_hourly_datetime(table)
+      if (anyNA(table$DATETIME) || anyDuplicated(table$DATETIME))
+        stop("Invalid or duplicate ERA5-Land hourly timestamps")
+      table[, setdiff(names(table), c("valid_time", "latitude", "longitude")), drop = FALSE]
+    })
+    df <- Reduce(function(a, b) {
+      if (length(setdiff(intersect(names(a), names(b)), "DATETIME")))
+        stop("Duplicate variables in ERA5-Land parameter groups")
+      if (!setequal(a$DATETIME, b$DATETIME))
+        stop("ERA5-Land parameter groups have different hourly coverage")
+      merge(a, b, by = "DATETIME", sort = TRUE)
+    }, tables)
+  } else df <- read_table(csv_file)
+  aliases <- c(t2m="2m_temperature", d2m="2m_dewpoint_temperature", tp="total_precipitation",
+    ssrd="surface_solar_radiation_downwards", u10="10m_u_component_of_wind", v10="10m_v_component_of_wind")
+  for (key in intersect(names(aliases), names(df))) names(df)[names(df) == key] <- aliases[[key]]
   if (nrow(df) == 0) stop(sprintf("Downloaded ERA5-Land file is empty: %s", csv_file))
 
   nm <- names(df)

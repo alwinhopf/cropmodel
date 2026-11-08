@@ -277,6 +277,7 @@ def usda_layer(aggregate, sand, clay, om):
     return resolve_layer(dict(sand=sand, clay=clay, soc_pct=om/1.724,
         bdod=number(aggregate.get("bulk_density")),
         SLLL=number(aggregate.get("wfifteenbar_r"))/100, SDUL=dul/100,
+        SSAT=number(aggregate.get("wsatiated_r"))/100, SSAT_method="NRCS_wsatiated_r",
         dul_kpa=10 if use_tenth else 33))
 
 

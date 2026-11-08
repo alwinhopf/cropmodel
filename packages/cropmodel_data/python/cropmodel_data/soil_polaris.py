@@ -31,6 +31,14 @@ import requests
 # --------------------------------------------------------------------------- #
 POLARIS_BASE = "http://hydrology.cee.duke.edu/POLARIS/PROPERTIES/v1.0"
 
+
+def _polaris_positive_option(name, default):
+    try:
+        value = int(os.environ.get(name, default))
+        return value if value > 0 else default
+    except (TypeError, ValueError):
+        return default
+
 # Properties needed to build a DSSAT profile. POLARIS publishes more (lambda,
 # hb -- Brooks-Corey); we use the van Genuchten set + texture/bd/om/ph/ksat.
 _VARS = ["clay", "sand", "silt", "bd", "om", "ph",
@@ -232,13 +240,18 @@ def _cached_tile_source(url, local):
             os.unlink(local)
     if not os.path.exists(local):
         os.makedirs(os.path.dirname(local), exist_ok=True)
-        with requests.get(url, stream=True, timeout=180) as r:
+        timeout = _polaris_positive_option('POLARIS_TIMEOUT_SEC', 45)
+        with requests.get(url, stream=True, timeout=(10, timeout)) as r:
             r.raise_for_status()
             import tempfile
             fd, tmp = tempfile.mkstemp(prefix=".polaris-", suffix=".tif", dir=os.path.dirname(local))
             try:
                 with os.fdopen(fd, "wb") as fh:
+                    import time
+                    started = time.monotonic()
                     for chunk in r.iter_content(chunk_size=1 << 20):
+                        if time.monotonic() - started > timeout:
+                            raise TimeoutError('POLARIS tile download exceeded time limit')
                         fh.write(chunk)
                 import rasterio
                 with rasterio.open(tmp) as src:
@@ -284,7 +297,8 @@ def _fetch_polaris(gridfile, id_col: str, stat: str,
             for d, dlabel in enumerate(_DEPTH_LABELS):
                 sampled = None
                 src_path = None
-                for attempt in range(3):
+                retries = _polaris_positive_option('POLARIS_RETRIES', 3)
+                for attempt in range(retries):
                     try:
                         src_path = _tile_source(var, stat, dlabel, tile, cache_dir)
                         from contextlib import nullcontext
@@ -292,7 +306,9 @@ def _fetch_polaris(gridfile, id_col: str, stat: str,
                         guard = nullcontext() if src_path.startswith('/vsicurl/') else cache_file_lock(src_path + '.lock')
                         with guard:
                             try:
-                                with rasterio.open(src_path) as src:
+                                with rasterio.Env(GDAL_HTTP_CONNECTTIMEOUT='10',
+                                        GDAL_HTTP_TIMEOUT=str(_polaris_positive_option('POLARIS_TIMEOUT_SEC', 45)),
+                                        GDAL_HTTP_MAX_RETRY='0', GDAL_DISABLE_READDIR_ON_OPEN='EMPTY_DIR'), rasterio.open(src_path) as src:
                                     sampled = list(src.sample(_polaris_sample_points(src, pts), masked=True))
                             except Exception:
                                 # Remove the failed generation while still holding its lock.
@@ -301,8 +317,8 @@ def _fetch_polaris(gridfile, id_col: str, stat: str,
                                 raise
                         break
                     except Exception as exc:
-                        if attempt == 2:
-                            warnings.warn(f"POLARIS read failed after 3 attempts {var}/{stat}/{dlabel}/{tile}: {exc}")
+                        if attempt == retries - 1:
+                            warnings.warn(f"POLARIS read failed after {retries} attempts {var}/{stat}/{dlabel}/{tile}: {exc}")
                         else:
                             import time
                             time.sleep(min(2**attempt, 4))

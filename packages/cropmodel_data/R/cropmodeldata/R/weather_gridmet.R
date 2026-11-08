@@ -171,7 +171,7 @@ process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir,
         # KEY OPTIMIZATION: Extract only for current CHUNK of cells
         vals <- .gridmet_extract_cells(r, chunk_cell_ids)
         
-        actual_dates <- as.Date(terra::time(r))
+        actual_dates <- .gridmet_calendar(fpath, terra::nlyr(r))
         target_dates_yr <- full_date_seq[format(full_date_seq, "%Y") == yr]
         if (anyDuplicated(actual_dates) || anyNA(match(target_dates_yr, actual_dates))) stop("Incomplete GridMET yearly calendar")
         vals <- vals[, match(target_dates_yr, actual_dates), drop = FALSE]
@@ -263,4 +263,25 @@ process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir,
   values <- matrix(NA_real_, length(cell_ids), ncol(extracted))
   values[valid, ] <- extracted
   values
+}
+
+# Decode the file's coordinate, never infer dates from layer count or filename.
+.gridmet_calendar <- function(path, layers) {
+  nc <- ncdf4::nc_open(path)
+  on.exit(ncdf4::nc_close(nc))
+  name <- intersect(c("time", "day"), names(nc$dim))[1]
+  if (is.na(name)) stop("GridMET file has no time/day coordinate")
+  dim <- nc$dim[[name]]
+  calendar <- ncdf4::ncatt_get(nc, name, "calendar")
+  if (isTRUE(calendar$hasatt) && !calendar$value %in% c("standard", "gregorian", "proleptic_gregorian"))
+    stop("Unsupported GridMET calendar")
+  units <- dim$units
+  if (!grepl("^days since [0-9]{4}-[0-9]{1,2}-[0-9]{1,2}( 00:00:00)?$", units))
+    stop("Unsupported GridMET time units: ", units)
+  values <- dim$vals
+  if (length(values) != layers || any(!is.finite(values)) || any(values != floor(values)))
+    stop("Invalid GridMET time coordinate")
+  dates <- as.Date(values, origin = strsplit(sub("^days since ", "", units), " ")[[1]][1])
+  if (anyNA(dates) || anyDuplicated(dates)) stop("Invalid GridMET time coordinate")
+  dates
 }

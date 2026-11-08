@@ -1,5 +1,14 @@
 # cropmodel_data
 
+Weather missing-value correction also treats zero SRAD as invalid and fills it
+from the valid day preceding and following the gap (one-day window). Other
+variables retain the configured window. Repairs are logged and respect dry-run,
+gap limits and the selected variables. Excluding SRAD disables this correction;
+the tutorial's `repair_weather_missing_values: false` disables the entire stage.
+The matching Python and native R functions implement the same behavior. Zero
+rainfall and valid zero temperatures are preserved. Imputed radiation is an
+estimate, not an observation.
+
 Independent weather and soil providers, validation, fixed-width DSSAT inputs, neutral data conversion and APSIM input staging. This package owns its implementation and regression tests;
 it requires no `dssatcalibrator`, `dssatengine`, `dssatutils`, or
 `cropmodelcalibrator` repository or installed package.
@@ -444,6 +453,30 @@ no repeated same-location download) from transport or incomplete responses
 (`retryable`, bounded retries at the original coordinate). Neither is published
 as weather or cached as valid forcing. Python and native R follow this contract.
 
+## Weather download recovery (November 2026)
+
+GridMET decodes the actual NetCDF time coordinate in both languages and rejects
+missing, duplicate or unsupported calendars; it never invents dates from layer
+counts. R now uses bulk fixed-column weather parsing and date conversion, with
+strict legacy-row validation. This is an R performance optimization; the Python
+parser retains the same accepted formats and malformed-row rejection. Configured
+repairs on existing files remain enabled before validation.
+
+NASA POWER + CHIRPS processes only unfinished points in bounded batches (default
+`chunk_size=128` in both APIs). Yearly CHIRPS downloads are reused across batches.
+It can reuse a sibling NASA_POWER WTH cache only when replacing NASA_POWER_CHIRPS
+in the directory name preserves the complete grid/sampling suffix, the header
+identifies NASA POWER at the requested coordinates and 2 m heights, and the
+requested daily calendar/core forcing validates. Unusable caches fall back to
+POWER requests. Cached DSSAT wind run is preserved without a second conversion;
+CHIRPS replaces only available rainfall days. Cache reuse retains the rounded
+precision of the existing WTH files. Source caches are never rewritten.
+
+SSL connection/handshake dropouts use bounded exponential backoff; certificate
+validation errors fail without retry. Pipeline attempt counts use
+`weather_download_retries` (total attempts, not extra retries). These fixes require
+loading the updated local package; existing published dependency pins are unchanged.
+
 ## Local physical QA and explicit repairs
 `audit_input_quality(path, kind="weather"|"soil")` is read-only and returns a
 policy version, source hash, validity and individual findings. Radiation must be
@@ -461,3 +494,52 @@ R/Python parity note: these two new APIs use the existing explicit Python bridge
 from R, ensuring one policy implementation; set CROPMODEL_PYTHON. Legacy native
 repair APIs remain available. Cloud packaging validates locally prepared inputs
 without repairing them. Existing submitted jobs are not altered.
+
+## Live-provider fixes (6 November 2026)
+
+ERA5-Land requests use the CDS date-range syntax. Both native readers accept
+plain CSV and the current ZIP of parameter-group CSVs, including `valid_time`
+and ECMWF short variable names. Groups are joined by timestamp and checked for
+duplicate hours, unequal coverage and inconsistent coordinates before daily
+aggregation. Entirely masked coastal cells remain unusable; these are not
+three-year gaps that can be interpolated.
+
+E-OBS CDS requests use the current grid/version codes and research licence
+selection. The CDS interface supplies complete European variable datasets;
+year/area selection happens during local extraction. Full-variable caches are
+shared across requested locations/years but remain separated by dataset version.
+Current CDS ZIP responses are unpacked to a validated NetCDF under a cache lock;
+transport files are cleaned up only after validation/publication. These downloads
+can be large. Existing local-mode NetCDF inputs remain supported.
+See the [ECMWF interface change announcement](https://forum.ecmwf.int/t/e-obs-daily-gridded-data-new-dataset-implementation-to-support-open-data/15543).
+This implementation selects the original Europe-wide research product, not the
+new E-OBS_EU product with different geographic coverage.
+
+SSURGO and gNATSGO now retain `wsatiated_r`, the NRCS estimated whole-soil
+volumetric saturation percentage, when every contributing horizon has a usable
+value. This prevents unnecessary mineral-soil PTF estimates of saturation in
+organic profiles. Supplied limits must still satisfy LL < DUL < SAT; no clipping
+or large texture normalization is used. The saturation source is recorded in
+the hydraulic provenance sidecar. Native R gNATSGO now uses the working raw
+SoilWeb WCS request directly, avoiding obsolete mapfiles in some soilDB versions.
+Missing dominant-component texture in the
+Alderman method still requires usable source data; another component is not
+silently substituted. See the [NRCS SSURGO column definitions](https://www.nrcs.usda.gov/sites/default/files/2022-08/SSURGO-Metadata-Table-Column-Descriptions-Report.pdf).
+
+GHCN station candidates are filtered using NOAA's element/year inventory for
+TMAX, TMIN and PRCP before applying `max_candidates` (default 8). Daily completeness
+is checked separately; inventory coverage is not proof of a gap-free record.
+Delete only the inventory cache when intentionally refreshing its availability
+metadata. Radiation remains an explicitly identified Bristow–Campbell estimate.
+See the [NOAA inventory format](https://www.ncei.noaa.gov/pub/data/ghcn/daily/readme.txt).
+
+CHIRPS v3 remote COG reads use a 10-second connect timeout, a 45-second HTTP
+transfer timeout and one GDAL retry, plus one retry of a failed raster read.
+Python concurrency is capped at eight daily COG reads. Successful nodata is not
+retried as a transport failure. Completed futures are consumed promptly
+and caches retain chronological date order. POLARIS streaming uses bounded
+HTTP transfers, and tile downloads have a time budget. Both languages accept
+`POLARIS_TIMEOUT_SEC` (default 45) and `POLARIS_RETRIES` (default 3); completed
+tiles remain reusable. Timeout settings bound individual transfers, not the
+entire multi-point campaign. Whole-tile POLARIS downloads and multi-year daily
+COG reads can legitimately exceed a five-minute campaign limit.

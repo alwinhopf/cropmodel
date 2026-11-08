@@ -8,7 +8,9 @@ class ProviderConnectivityError(RuntimeError):
     """Stop a provider stream without classifying points as no coverage."""
 
 def provider_transient(error):
-    return bool(re.search(r"resolve host|resolv.*host|name resolution|nodename nor servname|connection|connect to|timed? ?out|timeout|429|50[234]|temporarily unavailable", str(error), re.I))
+    if re.search(r"certificate|peer verification|unknown ca", str(error), re.I):
+        return False
+    return bool(re.search(r"resolve host|resolv.*host|name resolution|nodename nor servname|connection|connect to|ssl connect error|ssl handshake|tls handshake|unexpected eof|timed? ?out|timeout|429|50[234]|temporarily unavailable", str(error), re.I))
 
 def provider_retry(operation, attempts=5, delay_seconds=5, sleep=time.sleep,
                    max_delay_seconds=60):

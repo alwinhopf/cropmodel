@@ -11,7 +11,7 @@
 #  physics (Saxton & Rawls) and .SOL layout so the two are byte-comparable there.
 #
 #  ACCESS (two public services, no key):
-#   1. Map-unit key at a point -- SoilWeb Web Coverage Service via soilDB::mukey.wcs
+#   1. Map-unit key at a point -- SoilWeb Web Coverage Service (owned request)
 #      (same 30 m gNATSGO mukey grid the Python module fetches over raw WCS).
 #   2. Tabular soil properties for that mukey -- USDA Soil Data Access (SDA), the
 #      same endpoint soil_ssurgo.R uses (SDA hosts SSURGO + STATSGO2 tabular).
@@ -25,7 +25,26 @@
 
 # --- gNATSGO mukey at a WGS84 point via the SoilWeb WCS -----------------------
 # Returns list(ok, mukey, error). mukey = NA means "no map unit here" (water /
-# outside CONUS). Uses soilDB::mukey.wcs (terra SpatRaster) + a tiny AOI box.
+# outside CONUS). Uses the same raw WCS request as Python; replaces the obsolete
+# mapfile used by some installed soilDB::mukey.wcs versions.
+.gnatsgo_wcs_raster <- function(x, y, buffer_m) {
+  url <- paste0("http://casoilresource.lawr.ucdavis.edu/cgi-bin/mapserv",
+    "?map=/data1/website/wcs/mukey-grids.map&SERVICE=WCS&VERSION=2.0.1&REQUEST=GetCoverage",
+    "&COVERAGEID=gnatsgo&FORMAT=image/tiff&SUBSETTINGCRS=EPSG:5070",
+    "&SUBSET=x(",x-buffer_m,",",x+buffer_m,")",
+    "&SUBSET=y(",y-buffer_m,",",y+buffer_m,")",
+    "&RESOLUTION=x(30)&RESOLUTION=y(30)&GEOTIFF:COMPRESSION=DEFLATE")
+  path <- tempfile(fileext=".tif")
+  on.exit(unlink(path))
+  response <- httr::GET(url,httr::timeout(120),httr::write_disk(path,overwrite=TRUE))
+  httr::stop_for_status(response)
+  magic <- readBin(path,"raw",n=2)
+  if (!identical(magic,charToRaw("II")) && !identical(magic,charToRaw("MM")))
+    stop("gNATSGO WCS returned a non-raster response")
+  r <- terra::rast(path)
+  terra::setValues(r,terra::values(r))  # Retain the tiny raster after temp cleanup.
+}
+
 gnatsgo_mukey_at_point <- function(lat, lon, buffer_m = 45, max_retries = 3,
                                    retry_delay_seconds = 5) {
   if (!requireNamespace("terra", quietly = TRUE))
@@ -37,17 +56,12 @@ gnatsgo_mukey_at_point <- function(lat, lon, buffer_m = 45, max_retries = 3,
   if (inherits(pt5070, "error"))
     return(list(ok = FALSE, mukey = NA_character_, error = sprintf("reprojection failed: %s", conditionMessage(pt5070))))
   xy <- sf::st_coordinates(pt5070)
-  aoi <- sf::st_as_sfc(sf::st_bbox(c(xmin = xy[1] - buffer_m, ymin = xy[2] - buffer_m,
-                                     xmax = xy[1] + buffer_m, ymax = xy[2] + buffer_m),
-                                   crs = sf::st_crs(5070)))
   last_err <- NA_character_
   for (attempt in seq_len(max_retries)) {
-    r <- tryCatch(soilDB::mukey.wcs(aoi = aoi, db = "gnatsgo", res = 30),
+    r <- tryCatch(.gnatsgo_wcs_raster(xy[1], xy[2], buffer_m),
                   error = function(e) e)
     if (!inherits(r, "error")) {
-      # mukey.wcs returns a CATEGORICAL raster: the cell stores a factor whose
-      # LABEL is the mukey string. as.character() yields the label; as.integer()
-      # would wrongly return the factor level code. Extract at the exact point.
+      # The raw WCS raster holds actual map-unit keys. Extract at the point.
       extracted <- tryCatch({
         if (!inherits(r, "SpatRaster") || terra::ncell(r) == 0L)
           stop("WCS returned no raster")
@@ -213,7 +227,7 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
     q_soil <- sprintf("SELECT component.mukey, component.cokey, component.comppct_r,
                        chorizon.hzdept_r, chorizon.hzdepb_r, chorizon.claytotal_r,
                        chorizon.sandtotal_r, chorizon.om_r, chorizon.dbthirdbar_r,
-                       chorizon.wfifteenbar_r, chorizon.wthirdbar_r, chorizon.wtenthbar_r
+                       chorizon.wfifteenbar_r, chorizon.wthirdbar_r, chorizon.wtenthbar_r, chorizon.wsatiated_r
                        FROM component INNER JOIN chorizon ON component.cokey = chorizon.cokey
                        WHERE component.mukey IN %s", format_sql_func(mukey))
     pq <- robust_SDA_query(q_soil)

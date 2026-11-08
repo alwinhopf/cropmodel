@@ -57,19 +57,31 @@
 }
 
 .weather_repair_parse_daily_rows <- function(data_lines) {
+  if (!length(data_lines)) {
+    dat <- data.frame(DATE = character(), stringsAsFactors = FALSE)
+    for (name in .weather_repair_default_vars) dat[[name]] <- numeric()
+    return(dat)
+  }
   missing <- c("NA", "NaN", "Inf", "-Inf")
   valid <- function(fields) {
     length(fields) == 8L && grepl("^[0-9]{5}([0-9]{2})?$", fields[1]) &&
       all(fields[-1] %in% missing | !is.na(suppressWarnings(as.numeric(fields[-1]))))
   }
-  rows <- lapply(data_lines, function(line) {
-    fields <- trimws(c(substr(line, 1L, 7L),
-                      substring(line, seq.int(8L, 44L, 6L), seq.int(13L, 49L, 6L))))
-    if (nchar(sub("[[:space:]]+$", "", line)) != 49L || !valid(fields)) fields <- strsplit(trimws(line), "\\s+")[[1]]
-    if (!valid(fields)) stop(sprintf("Malformed DSSAT daily weather row: %s", line), call. = FALSE)
-    fields
-  })
-  dat <- as.data.frame(do.call(rbind, rows), stringsAsFactors = FALSE)
+  # Vectorize column slicing; only legacy/malformed rows use the slow fallback.
+  fields <- cbind(trimws(substr(data_lines, 1L, 7L)),
+                  matrix(vapply(seq.int(8L, 44L, 6L), function(i)
+                    trimws(substr(data_lines, i, i + 5L)), character(length(data_lines))),
+                    nrow = length(data_lines), ncol = 7L))
+  numeric_fields <- matrix(suppressWarnings(as.numeric(fields[, -1L])), nrow = length(data_lines))
+  good <- nchar(sub("[[:space:]]+$", "", data_lines)) == 49L &
+    grepl("^[0-9]{5}([0-9]{2})?$", fields[, 1L]) &
+    rowSums(is.na(numeric_fields) & !matrix(fields[, -1L] %in% missing, nrow = length(data_lines))) == 0L
+  for (i in which(!good)) {
+    legacy <- strsplit(trimws(data_lines[i]), "\\s+")[[1]]
+    if (!valid(legacy)) stop(sprintf("Malformed DSSAT daily weather row: %s", data_lines[i]), call. = FALSE)
+    fields[i, ] <- legacy
+  }
+  dat <- as.data.frame(fields, stringsAsFactors = FALSE)
   names(dat) <- c("DATE", .weather_repair_default_vars)
   dat[.weather_repair_default_vars] <- lapply(dat[.weather_repair_default_vars], function(x) {
     x <- suppressWarnings(as.numeric(x))
@@ -102,9 +114,13 @@
                 dat = data.frame(), status = "skipped_no_rows"))
   }
   dat <- .weather_repair_parse_daily_rows(data_lines)
-  dat$..DATE_OBJ <- as.Date(vapply(dat$DATE, function(x) {
-    as.character(.weather_repair_date_from_code(x))
-  }, character(1)))
+  txt <- dat$DATE
+  year <- as.integer(substr(txt, 1L, nchar(txt) - 3L))
+  year[year < 100L] <- ifelse(year[year < 100L] >= 80L, 1900L, 2000L) + year[year < 100L]
+  doy <- as.integer(substr(txt, nchar(txt) - 2L, nchar(txt)))
+  dates <- as.Date(sprintf("%04d-01-01", year)) + doy - 1L
+  dates[as.integer(format(dates, "%Y")) != year] <- as.Date(NA)
+  dat$..DATE_OBJ <- dates
   list(lines = lines, header_idx = header_idx, id = id, dat = dat, status = "ok")
 }
 
@@ -184,8 +200,11 @@ repair_weather_file_missing_values <- function(wth_file,
   summary_rows <- list()
   original <- dat
 
+  configured_window_days <- window_days
   for (var in variables) {
     before <- original[[var]]
+    window_days <- if (var == "SRAD") 1L else configured_window_days
+    if (var == "SRAD") before[!is.na(before) & before == 0] <- NA_real_
     missing_before <- is.na(before) | !is.finite(before)
     runs <- .weather_repair_runs(missing_before)
     repaired_count <- 0L

@@ -265,11 +265,19 @@ def _fetch_single_cog_val(url: str, lon: float, lat: float) -> float:
     """Read one COG cell, allowing callers to distinguish fetch errors from nodata."""
     import rasterio
 
-    with rasterio.open(url) as src:
-        val = next(src.sample([(lon, lat)]))[0]
-        if val <= _CHIRPS_V3_NODATA:
-            return np.nan
-        return float(val)
+    # Retry a failed open/read once as well as GDAL's bounded HTTP retry.
+    # A successful nodata response is not a transport error.
+    for attempt in range(2):
+        try:
+            with rasterio.Env(GDAL_HTTP_CONNECTTIMEOUT='10', GDAL_HTTP_TIMEOUT='45',
+                    GDAL_HTTP_MAX_RETRY='1', GDAL_DISABLE_READDIR_ON_OPEN='EMPTY_DIR'), rasterio.open(url) as src:
+                val = next(src.sample([(lon, lat)]))[0]
+                return np.nan if val <= _CHIRPS_V3_NODATA else float(val)
+        except Exception:
+            if attempt:
+                raise
+            import time
+            time.sleep(1)
 
 
 def _extract_point_cog(pid: str, lat: float, lon: float, dates: list[date], product: str, stream: str) -> pd.Series:
@@ -280,9 +288,9 @@ def _extract_point_cog(pid: str, lat: float, lon: float, dates: list[date], prod
         url = f"{_CHIRPS_V3_BASE_URL}/{stream}/{product}/cogs/{d.year}/chirps-v3.0.{product}.{d.year}.{d.month:02d}.{d.day:02d}.cog"
         urls.append((d, url))
 
-    with ThreadPoolExecutor(max_workers=20) as executor:
+    with ThreadPoolExecutor(max_workers=8) as executor:
         future_to_date = {executor.submit(_fetch_single_cog_val, url, lon, lat): d for d, url in urls}
-        for future in future_to_date:
+        for future in as_completed(future_to_date):
             d = future_to_date[future]
             date_code = f"{d.year}{d.timetuple().tm_yday:03d}"
             try:
@@ -357,6 +365,7 @@ def _extract_chirps_v3_rain_remote_cog(
                     print(f"  Warning: Failed to read cache for point {pid} year {yr}: {e}. Re-fetching.")
 
             s_yr = _extract_point_cog(pid, lat, lon, dates_yr, product, stream)
+            s_yr = s_yr.reindex(expected_codes)
             all_series.append(s_yr.dropna())
 
             if s_yr.attrs.get("fetch_failures", 0) == 0:

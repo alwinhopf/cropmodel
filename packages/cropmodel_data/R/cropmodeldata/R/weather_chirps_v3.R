@@ -238,11 +238,24 @@
                       base_url, stream, product, yr, product, yr, lubridate::month(dates_seq), lubridate::day(dates_seq))
 
       fetched <- foreach::foreach(url = urls, .combine = rbind) %dopar% {
-        tryCatch({
-          r <- suppressWarnings(terra::rast(url))
-          c(value = as.numeric(suppressWarnings(terra::extract(r, matrix(c(lon, lat), ncol = 2))[1, 1])),
-            ok = 1)
-        }, error = function(e) c(value = NA_real_, ok = 0))
+        (function() {
+          settings <- c(GDAL_HTTP_CONNECTTIMEOUT="10", GDAL_HTTP_TIMEOUT="45",
+                        GDAL_HTTP_MAX_RETRY="1", GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR")
+          previous <- Sys.getenv(names(settings), unset=NA_character_)
+          on.exit({
+            Sys.unsetenv(names(previous)[is.na(previous)])
+            if (any(!is.na(previous))) do.call(Sys.setenv, as.list(previous[!is.na(previous)]))
+          })
+          do.call(Sys.setenv, as.list(settings))
+          for (attempt in 1:2) {
+            answer <- tryCatch({
+              r <- suppressWarnings(terra::rast(url))
+              c(value = as.numeric(suppressWarnings(terra::extract(r, matrix(c(lon, lat), ncol = 2))[1, 1])), ok = 1)
+            }, error = function(e) c(value = NA_real_, ok = 0))
+            if (answer[["ok"]] == 1 || attempt == 2) return(answer)
+            Sys.sleep(1)
+          }
+        })()
       }
 
       vals <- fetched[, "value"]

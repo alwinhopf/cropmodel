@@ -1,0 +1,43 @@
+{
+  "launched_at": "2026-11-04 13:06:47 UTC",
+  "irrigated_orch_id": "subfield_queue_irrigated_70_33c887958430",
+  "irrigated_status": "DONE",
+  "rainfed_orch_id": "subfield_queue_rainfed_accel_91916931957d",
+  "rainfed_instance": "cropmodel-orch-91916931957d",
+  "rainfed_jobs": [
+    "texas_rainfed_50",
+    "texas_rainfed_70"
+  ],
+  "rainfed_workers": 7,
+  "total_cores": 57,
+  "total_ips": 8,
+  "texas_00_orch_id": "subfield_queue_texas_00_d12cadb7679b",
+  "texas_00_instance": "cropmodel-orch-d12cadb7679b",
+  "texas_00_jobs": [
+    "texas_irrigated_00",
+    "texas_rainfed_00"
+  ],
+  "texas_00_status": "RUNNING",
+  "texas_00_shards": 12,
+  "texas_00_started_at": "2026-11-05 14:10:02 UTC",
+  "iowa_orch_id": "subfield_queue_iowa_f7a990f44854",
+  "iowa_instance": "cropmodel-orch-f7a990f44854",
+  "iowa_jobs": [
+    "iowa_rainfed_30",
+    "iowa_rainfed_50",
+    "iowa_rainfed_70"
+  ],
+  "iowa_shards": 2,
+  "iowa_status": "RUNNING",
+  "iowa_started_at": "2026-11-06 08:30:15 UTC",
+  "iowa_70trt_orch_id": "subfield_queue_iowa_70trt_05ae061ad708",
+  "iowa_70trt_instance": "cropmodel-orch-05ae061ad708",
+  "iowa_70trt_jobs": [
+    "iowa_rainfed_70trt_30",
+    "iowa_rainfed_70trt_50",
+    "iowa_rainfed_70trt_70"
+  ],
+  "iowa_70trt_shards": 4,
+  "iowa_70trt_status": "RUNNING",
+  "iowa_70trt_started_at": "2026-11-06 15:44:31 UTC"
+}

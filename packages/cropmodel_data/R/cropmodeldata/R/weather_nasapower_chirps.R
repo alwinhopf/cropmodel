@@ -59,10 +59,10 @@
   file.rename(tmp, dest)
 }
 
-process_weather_nasapower_chirps <- function(shapefile, start_year, end_year,
+.process_weather_nasapower_chirps_batch <- function(shapefile, start_year, end_year,
                                              output_dir, id_col, lat_col, lon_col,
                                              n_cores, log_file, chirps_cache_dir,
-                                             timeout = NULL) {
+                                             timeout = NULL, checked = new.env(parent = emptyenv())) {
   provider_prepare_output(output_dir, "process_weather_nasapower_chirps")
 
   res <- if (exists("CHIRPS_RESOLUTION")) CHIRPS_RESOLUTION else "p25"
@@ -105,12 +105,15 @@ process_weather_nasapower_chirps <- function(shapefile, start_year, end_year,
     for (yr in start_year:end_year) {
       fname <- sprintf("chirps-v2.0.%d.days_%s.nc", yr, res)
       dest  <- file.path(chirps_cache_dir, fname)
-      if (!file.exists(dest) || !.chirps_valid_netcdf(dest)) {
-        url <- sprintf("%s/%s/%s", base_url, res, fname)
-        message(sprintf("  Downloading CHIRPS %d (%s)... (large; cached after first run)", yr, res))
-        .download_valid_chirps(url, dest, timeout = timeout)
+      if (!exists(dest, envir = checked, inherits = FALSE)) {
+        if (!file.exists(dest) || !.chirps_valid_netcdf(dest)) {
+          url <- sprintf("%s/%s/%s", base_url, res, fname)
+          message(sprintf("  Downloading CHIRPS %d (%s)... (large; cached after first run)", yr, res))
+          .download_valid_chirps(url, dest, timeout = timeout)
+        }
+        assign(dest, file.exists(dest) && .chirps_valid_netcdf(dest), envir = checked)
       }
-      if (!file.exists(dest) || !.chirps_valid_netcdf(dest)) next
+      if (!get(dest, envir = checked)) next
       tryCatch({
         r <- suppressWarnings(terra::rast(dest))                      # one layer per day
         tvals <- terra::time(r)
@@ -152,18 +155,22 @@ process_weather_nasapower_chirps <- function(shapefile, start_year, end_year,
     if (file.exists(output_file)) next
 
     tryCatch({
-      power_data <- nasapower::get_power(
-        community = "AG", lonlat = c(longitude, latitude),
-        pars = nasa_params, dates = c(start_date_str, end_date_str),
-        temporal_api = "DAILY")
-      if (nrow(power_data) == 0) stop("No data returned from NASA-POWER.")
+      weather_data <- .hybrid_cached_power(output_dir, point_id, latitude, longitude, start_date_str, end_date_str)
+      cached_wind <- !is.null(weather_data)
+      if (!cached_wind) {
+        power_data <- nasapower::get_power(
+          community = "AG", lonlat = c(longitude, latitude),
+          pars = nasa_params, dates = c(start_date_str, end_date_str),
+          temporal_api = "DAILY")
+        if (nrow(power_data) == 0) stop("No data returned from NASA-POWER.")
 
-      weather_data <- power_data %>%
-        dplyr::rename(SRAD = ALLSKY_SFC_SW_DWN, TMAX = T2M_MAX, TMIN = T2M_MIN,
-                      RAIN = PRECTOTCORR, TDEW = T2MDEW, RH2M = RH2M, WIND = WS2M) %>%
-        dplyr::mutate(DATE = sprintf("%d%03d", YEAR, DOY)) %>%
-        dplyr::mutate(dplyr::across(dplyr::where(is.numeric), ~ ifelse(. == -999, -99, .)))
+        weather_data <- power_data %>%
+          dplyr::rename(SRAD = ALLSKY_SFC_SW_DWN, TMAX = T2M_MAX, TMIN = T2M_MIN,
+                        RAIN = PRECTOTCORR, TDEW = T2MDEW, RH2M = RH2M, WIND = WS2M) %>%
+          dplyr::mutate(DATE = sprintf("%d%03d", YEAR, DOY)) %>%
+          dplyr::mutate(dplyr::across(dplyr::where(is.numeric), ~ ifelse(. == -999, -99, .)))
 
+      }
       # Merge CHIRPS rainfall over NASA-POWER rain (within coverage band).
       n_chirps <- 0
       cr <- chirps_rain[[point_id]]
@@ -207,7 +214,7 @@ process_weather_nasapower_chirps <- function(shapefile, start_year, end_year,
       weather_lines <- with(weather_data, sprintf(
         "%7s%s%s%s%s%s%s%s",
         DATE, .format_wth_value(SRAD), .format_wth_value(TMAX), .format_wth_value(TMIN),
-        .format_wth_value(RAIN), .format_wth_value(TDEW), .format_wth_value(RH2M), .format_wth_value(.weather_wind_run(WIND))))
+        .format_wth_value(RAIN), .format_wth_value(TDEW), .format_wth_value(RH2M), .format_wth_value(if (cached_wind) WIND else .weather_wind_run(WIND))))
       weather_lines <- gsub("-99.0", "  -99", weather_lines, fixed = TRUE)
       weather_atomic_write(c(wth_header, weather_lines), output_file)
 
@@ -220,4 +227,50 @@ process_weather_nasapower_chirps <- function(shapefile, start_year, end_year,
   }
 
   message(sprintf("\nNASA-POWER + CHIRPS processing complete. Check '%s'.\n", output_dir))
+}
+
+# Bound live rainfall histories and skip completed points before extraction.
+process_weather_nasapower_chirps <- function(shapefile, start_year, end_year,
+    output_dir, id_col, lat_col, lon_col, n_cores, log_file, chirps_cache_dir,
+    timeout = NULL, chunk_size = 128L) {
+  if (length(chunk_size) != 1L || !is.finite(chunk_size) || chunk_size < 1L || chunk_size != floor(chunk_size))
+    stop("chunk_size must be a positive integer")
+  pending <- which(!file.exists(file.path(output_dir, paste0(shapefile[[id_col]], ".WTH"))))
+  checked <- new.env(parent = emptyenv())
+  for (batch in split(pending, ceiling(seq_along(pending) / chunk_size))) {
+    .process_weather_nasapower_chirps_batch(shapefile[batch, , drop = FALSE], start_year, end_year,
+      output_dir, id_col, lat_col, lon_col, n_cores, log_file, chirps_cache_dir, timeout, checked)
+  }
+  invisible(NULL)
+}
+
+.hybrid_cached_power <- function(output_dir, id, lat, lon, start, end) {
+  # Preserve the entire grid/sampling suffix. Never search unrelated caches.
+  name <- basename(output_dir)
+  if (!grepl("NASA_POWER_CHIRPS", name, fixed = TRUE)) return(NULL)
+  base <- sub("NASA_POWER_CHIRPS", "NASA_POWER", name, fixed = TRUE)
+  path <- file.path(dirname(output_dir), base, paste0(id, ".WTH"))
+  if (!file.exists(path)) return(NULL)
+  tryCatch({
+    parsed <- .weather_repair_parse_wth(path)
+    if (parsed$status != "ok" || !grepl("NASA-POWER", parsed$lines[1], fixed = TRUE) ||
+        grepl("CHIRPS", parsed$lines[1], fixed = TRUE)) return(NULL)
+    header <- grep("^@\\s+INSI", parsed$lines)[1]
+    if (is.na(header)) return(NULL)
+    meta <- strsplit(trimws(parsed$lines[header + 1L]), "\\s+")[[1]]
+    if (length(meta) != 8L) return(NULL)
+    values <- suppressWarnings(as.numeric(meta[c(2,3,7,8)]))
+    if (any(!is.finite(values)) || abs(values[1] - lat) > 0.000051 ||
+        abs(values[2] - lon) > 0.000051 || any(values[3:4] != 2)) return(NULL)
+    dat <- parsed$dat
+    expected <- format(seq(as.Date(start), as.Date(end), by = "day"), "%Y%j")
+    if (anyDuplicated(dat$DATE) || !all(expected %in% dat$DATE)) return(NULL)
+    dat <- dat[match(expected, dat$DATE), , drop = FALSE]
+    if (any(!is.finite(as.matrix(dat[, .weather_repair_default_vars]))) ||
+        any(dat$WIND < 0) || any(dat$RH2M < 0 | dat$RH2M > 100)) return(NULL)
+    weather_validate_daily_forcing(dat, start, end)
+    dates <- dat$..DATE_OBJ
+    dat$YEAR <- as.integer(format(dates, "%Y")); dat$MM <- as.integer(format(dates, "%m"))
+    dat
+  }, error = function(e) NULL)
 }

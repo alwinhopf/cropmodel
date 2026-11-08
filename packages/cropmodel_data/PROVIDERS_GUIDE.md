@@ -531,3 +531,8 @@ SoilGrids can use a resumable local raster cache for regional/worldwide mean
 layers. See [shared cache instructions](SOILGRIDS_CACHE.md). Local mode is enabled
 by `SOILGRIDS_CACHE_DIR` or the processor `cache_dir` argument and never falls
 back to remote reads.
+
+
+## November 2026 provider recovery
+
+See [live-provider fixes](README.md#live-provider-fixes-6-november-2026) for the current ERA5-Land ZIP schema, E-OBS full-variable CDS requests, NRCS supplied saturation, GHCN inventory filtering, and bounded POLARIS/CHIRPS transfers. These changes do not certify sources whose required external datasets are absent. Keep raw downloads, accepted inputs, and QA/repair candidates separate.

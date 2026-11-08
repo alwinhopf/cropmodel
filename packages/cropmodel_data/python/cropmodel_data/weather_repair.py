@@ -177,7 +177,10 @@ def repair_weather_file_missing_values(
 ) -> pd.DataFrame:
     """Repair short missing-value gaps in one DSSAT weather file.
 
-    Missing values encoded as ``-99``/``-99.0`` are repaired only when the
+    Zero SRAD is also treated as missing, using one valid day before and after
+    the gap. Exclude SRAD from variables to disable its correction. Other
+    variables retain the configured window. Missing values encoded as
+    ``-99``/``-99.0`` are repaired only when the
     contiguous gap is no longer than ``max_gap_days`` and the full two-day window
     before and after the gap is present. Each corrected value is filled with the
     mean of those surrounding days for the same weather variable.
@@ -228,8 +231,12 @@ def repair_weather_file_missing_values(
     log_lines: list[str] = []
     summary: list[dict] = []
 
+    configured_window_days = window_days
     for var in wanted:
-        before = original[var].to_numpy(dtype=float)
+        before = original[var].to_numpy(dtype=float).copy()
+        window_days = 1 if var == "SRAD" else configured_window_days
+        if var == "SRAD":
+            before[before == 0] = np.nan
         missing = ~np.isfinite(before)
         repaired_count = 0
         unrepaired_count = 0

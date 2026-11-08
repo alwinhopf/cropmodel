@@ -145,3 +145,9 @@ records the stale scheduled branch and the Windows Rscript regression fix.
 R dependency inputs are evaluated as R expressions, so logical values must use
 quoted uppercase `'TRUE'`. Multiline R regression code runs from a temporary
 script file to avoid Windows command-line parsing failures.
+
+Cloud review follow-up: the optional `cropmodel-cloud` wheel provides the shared
+workflow CLI for gridded runs and dependent study validation/MILP/LCA stages.
+See [cloud workflow and release boundaries](workflows/cloud/README.md#shared-workflow-contract-and-review-fixes-7-november-2026).
+Native scientific R/Python APIs are unchanged; operational cloud workflows and R
+launchers intentionally share the Python controller.

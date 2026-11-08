@@ -31,6 +31,9 @@ from .weather_format import format_wth_value, wind_run
 import glob
 import math
 import os
+import shutil
+import tempfile
+import zipfile
 from datetime import date
 
 import numpy as np
@@ -90,13 +93,14 @@ def _find_var_file(eobs_nc_dir: str, token: str):
 
 def _download_eobs_cds(token: str, year_start: int, year_end: int, area,
                        cache_dir: str, version="30.0e"):
-    """Optional: fetch an E-OBS variable subset via the Copernicus CDS."""
+    """Fetch a complete E-OBS variable; CDS offers no spatial/temporal subset."""
     import cdsapi
     area = [round(float(v), 6) for v in area]
     if len(area) != 4 or area[0] < area[2] or area[1] > area[3]:
         raise ValueError("E-OBS area must be N,W,S,E")
-    identity = "_".join(f"{v:.6f}" for v in area)
-    dest = os.path.join(cache_dir, f"eobs_v2_{token}_{year_start}_{year_end}_{version}_{identity}.nc")
+    os.makedirs(cache_dir, exist_ok=True)
+    version = version.replace("_", ".")
+    dest = os.path.join(cache_dir, f"eobs_v3_full_{token}_{version}_0.1deg.nc")
     def valid(path):
         try:
             import xarray as xr
@@ -113,19 +117,37 @@ def _download_eobs_cds(token: str, year_start: int, year_end: int, area,
     req = {
         "product_type": "ensemble_mean",
         "variable": name_map.get(token, token),
-        "grid_resolution": "0.1deg",
-        "period": "full_period",
-        "version": version,
-        "format": "netcdf",
-        "area": list(area),  # N, W, S, E
+        "grid_resolution": "0_1deg",
+        "licence_type": "restricted_research_licence",
+        "version": version.replace(".", "_"),
     }
     try:
-        stage = dest + ".part"
-        make_cds_client(cdsapi).retrieve(_CDS_DATASET, req, stage)
-        if not valid(stage):
-            raise ValueError("E-OBS response is not a valid time-series NetCDF")
-        os.replace(stage, dest)
-        return dest
+        from .provider_cache import cache_file_lock
+        with cache_file_lock(dest + '.lock'):
+            if valid(dest):
+                return dest
+            fd, stage = tempfile.mkstemp(prefix='.eobs-', dir=cache_dir)
+            os.close(fd)
+            unpacked = stage + '.nc'
+            try:
+                make_cds_client(cdsapi).retrieve(_CDS_DATASET, req, stage)
+                candidate = stage
+                if zipfile.is_zipfile(stage):
+                    with zipfile.ZipFile(stage) as archive:
+                        members = [i for i in archive.infolist() if i.filename.lower().endswith('.nc')]
+                        if len(members) != 1:
+                            raise ValueError('E-OBS variable archive must contain exactly one NetCDF')
+                        # Ignore member paths; stream to our own unique destination.
+                        with archive.open(members[0]) as source, open(unpacked, 'wb') as target:
+                            shutil.copyfileobj(source, target, length=1024*1024)
+                    candidate = unpacked
+                if not valid(candidate):
+                    raise ValueError("E-OBS response is not a valid time-series NetCDF")
+                os.replace(candidate, dest)
+                return dest
+            finally:
+                for path in (stage, unpacked):
+                    if os.path.exists(path): os.unlink(path)
     except Exception as exc:  # noqa: BLE001
         print(f"  E-OBS CDS download failed ({token}): {exc}")
         return None

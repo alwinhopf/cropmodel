@@ -188,7 +188,10 @@ def _process_single_point(args: dict) -> None:
         return
 
     try:
-        df = _fetch_nasa_power(lat, lon, start_date, end_date)
+        df = _hybrid_cached_power(output_dir, pid, lat, lon, start_date, end_date)
+        cached_wind = df is not None
+        if df is None:
+            df = _fetch_nasa_power(lat, lon, start_date, end_date)
         if df.empty:
             raise ValueError("No data returned from NASA POWER.")
 
@@ -230,7 +233,7 @@ def _process_single_point(args: dict) -> None:
                 f"{row['DATE']:>7s}"
                 f"{format_wth_value(row['SRAD'], 1)}{format_wth_value(row['TMAX'], 1)}{format_wth_value(row['TMIN'], 1)}"
                 f"{format_wth_value(row['RAIN'], 1)}{format_wth_value(row['TDEW'], 1)}{format_wth_value(row['RH2M'], 1)}"
-                f"{format_wth_value(wind_run(row['WIND']), 1)}"
+                f"{format_wth_value(row['WIND'] if cached_wind else wind_run(row['WIND']), 1)}"
             )
             line = line.replace(" -99.0", "   -99")
             lines.append(line)
@@ -261,6 +264,8 @@ def process_weather_nasapower_chirps(
     n_cores: int,
     log_file: str,
     chirps_cache_dir: str,
+    timeout=None,
+    chunk_size: int = 128,
 ) -> None:
     """Download NASA POWER + CHIRPS and write hybrid DSSAT .WTH files.
 
@@ -299,49 +304,70 @@ def process_weather_nasapower_chirps(
         lats = np.array([float(r[lat_col]) for _, r in shapefile.iterrows()])
         lons = np.array([float(r[lon_col]) for _, r in shapefile.iterrows()])
 
-    # --- 1. CHIRPS: download yearly netCDFs and extract per-point rain ---
-    chirps_by_point: dict = {pid: {} for pid in ids}
-    in_band = np.abs(lats) <= _CHIRPS_LAT_LIMIT
-    if in_band.any():
-        try:
-            nc_paths = []
-            for yr in range(start_year, end_year + 1):
-                p = _download_chirps_year(yr, res, chirps_cache_dir)
-                if p:
-                    nc_paths.append(p)
-            if nc_paths:
-                print(f"  Extracting CHIRPS rainfall for {len(ids)} point(s) "
-                      f"from {len(nc_paths)} year file(s)...")
-                extracted = _extract_chirps_rain(nc_paths, ids, lats, lons)
-                chirps_by_point = {pid: s.to_dict() for pid, s in extracted.items()}
-            else:
-                print("  No CHIRPS files available; falling back to NASA-POWER rain.")
-        except Exception as exc:  # noqa: BLE001
-            print(f"  CHIRPS extraction failed ({exc}); using NASA-POWER rain only.")
-    else:
-        print("  All points are outside CHIRPS coverage (|lat| > 50°); "
-              "using NASA-POWER rain.")
-
-    # --- 2. NASA POWER per point (parallel) + merge CHIRPS rain ---
-    print(f"Registered {n_cores} cores for parallel NASA-POWER download.")
-    tasks = []
-    for _, row in shapefile.iterrows():
-        pid = str(row[id_col])
-        tasks.append(dict(
-            latitude=float(row[lat_col]), longitude=float(row[lon_col]),
-            point_id=pid, output_dir=output_dir,
-            start_date=start_date, end_date=end_date, log_file=log_file,
-            chirps_rain=chirps_by_point.get(pid, {}),
-            chirps_resolution=res,
-        ))
-
-    with ProcessPoolExecutor(max_workers=n_cores) as pool:
-        futures = {pool.submit(_process_single_point, t): t["point_id"] for t in tasks}
-        for fut in as_completed(futures):
-            pid = futures[fut]
+    if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size < 1:
+        raise ValueError("chunk_size must be a positive integer")
+    pending = [i for i, pid in enumerate(ids) if not os.path.exists(os.path.join(output_dir, f"{pid}.WTH"))]
+    nc_paths = []
+    if any(abs(lats[i]) <= _CHIRPS_LAT_LIMIT for i in pending):
+        for yr in range(start_year, end_year + 1):
+            p = _download_chirps_year(yr, res, chirps_cache_dir, **({"timeout": timeout} if timeout is not None else {}))
+            if p:
+                nc_paths.append(p)
+    for offset in range(0, len(pending), chunk_size):
+        batch = pending[offset:offset + chunk_size]
+        in_band = [i for i in batch if abs(lats[i]) <= _CHIRPS_LAT_LIMIT]
+        chirps_by_point = {}
+        if nc_paths and in_band:
             try:
-                fut.result()
-            except Exception as exc:  # noqa: BLE001
-                print(f"ERROR (point {pid}): {exc}")
+                extracted = _extract_chirps_rain(nc_paths, [ids[i] for i in in_band], lats[in_band], lons[in_band])
+                chirps_by_point = {pid: series.to_dict() for pid, series in extracted.items()}
+            except Exception as exc:
+                print(f"CHIRPS extraction failed ({exc}); using NASA-POWER rain only.")
+        tasks = [dict(latitude=float(lats[i]), longitude=float(lons[i]), point_id=ids[i],
+                      output_dir=output_dir, start_date=start_date, end_date=end_date,
+                      log_file=log_file, chirps_rain=chirps_by_point.get(ids[i], {}),
+                      chirps_resolution=res) for i in batch]
+        from .provider_retry import bounded_map
+        for _ in bounded_map(_process_single_point, tasks, n_cores):
+            pass
 
     print(f"\nNASA-POWER + CHIRPS processing complete. Check '{output_dir}'.\n")
+
+
+def _hybrid_cached_power(output_dir, pid, lat, lon, start, end):
+    """Read only a matching grid/sampling cache; keep DSSAT wind in km/day."""
+    from pathlib import Path
+    from .weather_repair import _parse_wth
+    from .weather_gridded_common import validate_daily_forcing
+    folder = Path(output_dir)
+    if "NASA_POWER_CHIRPS" not in folder.name:
+        return None
+    path = folder.parent / folder.name.replace("NASA_POWER_CHIRPS", "NASA_POWER", 1) / f"{pid}.WTH"
+    if not path.is_file():
+        return None
+    try:
+        lines, _, _, df, status = _parse_wth(path)
+        if status != "ok" or "NASA-POWER" not in lines[0] or "CHIRPS" in lines[0]:
+            return None
+        header = next(i for i, line in enumerate(lines) if line.split()[:2] == ["@", "INSI"])
+        meta = lines[header + 1].split()
+        if len(meta) != 8:
+            return None
+        values = np.array([float(meta[i]) for i in (1, 2, 6, 7)])
+        if (not np.isfinite(values).all() or abs(values[0] - lat) > .000051
+                or abs(values[1] - lon) > .000051 or any(values[2:] != 2)):
+            return None
+        expected = pd.date_range(pd.to_datetime(start), pd.to_datetime(end)).strftime("%Y%j")
+        if df.DATE.duplicated().any() or not expected.isin(df.DATE).all():
+            return None
+        df = df.set_index("DATE").loc[expected].reset_index(names="DATE")
+        columns = ["SRAD", "TMAX", "TMIN", "RAIN", "TDEW", "RH2M", "WIND"]
+        if (not np.isfinite(df[columns].to_numpy()).all() or (df.WIND < 0).any()
+                or ((df.RH2M < 0) | (df.RH2M > 100)).any()):
+            return None
+        validate_daily_forcing(df, pd.to_datetime(start), pd.to_datetime(end))
+        dates = pd.to_datetime(df.DATE, format="%Y%j")
+        df["YEAR"], df["MM"] = dates.dt.year, dates.dt.month
+        return df
+    except (ValueError, OSError, StopIteration, IndexError, KeyError):
+        return None

@@ -41,7 +41,7 @@ soil_attribute_mean <- function(values, weights) {
 }
 
 calculate_soil_properties <- function(soil_properties, top_depth, bottom_depth) {
-  for (field in c("wfifteenbar_r", "wthirdbar_r", "wtenthbar_r")) {
+  for (field in c("wfifteenbar_r", "wthirdbar_r", "wtenthbar_r", "wsatiated_r")) {
     if (!field %in% names(soil_properties)) soil_properties[[field]] <- NA_real_
     soil_properties[[field]] <- suppressWarnings(as.numeric(soil_properties[[field]]))
   }
@@ -61,6 +61,7 @@ calculate_soil_properties <- function(soil_properties, top_depth, bottom_depth) 
       wfifteenbar_r = soil_retention_mean(wfifteenbar_r, weight),
       wthirdbar_r = soil_retention_mean(wthirdbar_r, weight),
       wtenthbar_r = soil_retention_mean(wtenthbar_r, weight),
+      wsatiated_r = soil_retention_mean(wsatiated_r, weight),
       bulk_density = {
         bd <- soil_attribute_mean(dbthirdbar_r, weight)
         bd
@@ -256,7 +257,7 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
     q_soil <- sprintf("SELECT component.mukey, component.cokey, component.comppct_r,
                        chorizon.hzdept_r, chorizon.hzdepb_r, chorizon.claytotal_r,
                        chorizon.sandtotal_r, chorizon.om_r, chorizon.dbthirdbar_r,
-                       chorizon.wfifteenbar_r, chorizon.wthirdbar_r, chorizon.wtenthbar_r
+                       chorizon.wfifteenbar_r, chorizon.wthirdbar_r, chorizon.wtenthbar_r, chorizon.wsatiated_r
                        FROM component INNER JOIN chorizon ON component.cokey = chorizon.cokey
                        WHERE component.mukey IN %s", format_sql_func(soil_data_query$mukey))
 

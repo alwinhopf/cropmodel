@@ -31,3 +31,6 @@ workflows/gridded/provider_cache/
 workflows/gridded/*.zip
 
 r-test-results.xml
+
+# Local cloud wheel/installed-artifact verification
+.cloud-review-*/

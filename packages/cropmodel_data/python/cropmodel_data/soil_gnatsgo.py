@@ -214,7 +214,7 @@ def _process_point(args: dict):
         "SELECT component.mukey, component.cokey, component.comppct_r, "
         "chorizon.hzdept_r, chorizon.hzdepb_r, chorizon.claytotal_r, "
         "chorizon.sandtotal_r, chorizon.om_r, chorizon.dbthirdbar_r, "
-        "chorizon.wfifteenbar_r, chorizon.wthirdbar_r, chorizon.wtenthbar_r "
+        "chorizon.wfifteenbar_r, chorizon.wthirdbar_r, chorizon.wtenthbar_r, chorizon.wsatiated_r "
         "FROM component INNER JOIN chorizon ON component.cokey = chorizon.cokey "
         f"WHERE component.mukey IN {_format_in(mukeys)}"
     )
@@ -356,7 +356,7 @@ def process_soils_gnatsgo(
                     elif res is not None:
                         results.append(res)
                 except Exception as exc:  # noqa: BLE001
-                    failures.append(_failure(str(pid), math.nan, math.nan, f"network: worker failed ({exc})"))
+                    failures.append(_failure(str(pid), math.nan, math.nan, f"{'invalid_data' if isinstance(exc, ValueError) else 'worker_error'}: worker failed ({exc})"))
 
         if results:
             chunk_df = pd.concat(results, ignore_index=True)

@@ -341,7 +341,7 @@ def process_weather_gridmet(
                     # Identify the actual variable name in the dataset
                     var_key = abbrev if abbrev in ds else list(ds.data_vars)[0]
                     coord = "time" if "time" in ds.coords else "day"
-                    actual_dates = pd.DatetimeIndex(pd.to_datetime(ds[coord].values)).normalize()
+                    actual_dates = _gridmet_calendar(ds, coord)
                     target_dates = full_date_seq[full_date_seq.year == int(yr)]
                     if actual_dates.has_duplicates or not target_dates.isin(actual_dates).all():
                         raise ValueError(f"Incomplete GridMET {var_name} calendar for {yr}")
@@ -405,3 +405,14 @@ def process_weather_gridmet(
         gc.collect()
 
     print(f"GridMET processing complete. Output: {output_dir}")
+
+
+def _gridmet_calendar(ds, coord):
+    """Validate decoded metadata, never synthesize a calendar from layer count."""
+    values = ds[coord].values
+    if np.issubdtype(values.dtype, np.number):
+        raise ValueError("GridMET time coordinate must be decoded from NetCDF units")
+    dates = pd.DatetimeIndex(pd.to_datetime(values))
+    if dates.hasnans or dates.has_duplicates or not (dates == dates.normalize()).all():
+        raise ValueError("Invalid GridMET time coordinate")
+    return dates

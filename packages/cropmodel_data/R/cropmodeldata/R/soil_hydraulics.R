@@ -204,6 +204,7 @@ soil_usda_hydraulics <- function(df) {
     use_tenth <- coarse && is.finite(tenth)
     result <- soil_resolve_layer(list(sand=row$sand_pct, clay=row$clay_pct, soc_pct=row$om_pct/1.724, bdod=row$bulk_density,
       SLLL=soil_hydraulic_number(row$wfifteenbar_r)/100,
+      SSAT=soil_hydraulic_number(row$wsatiated_r)/100, SSAT_method="NRCS_wsatiated_r",
       SDUL=if (use_tenth) tenth/100 else third/100, dul_kpa=if (use_tenth) 10 else 33))
     for (field in names(result)) row[[field]] <- result[[field]]
     row$silt_pct <- 100-row$sand_pct-row$clay_pct

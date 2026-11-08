@@ -3,6 +3,21 @@ from pathlib import Path
 
 import pandas as pd
 
+def test_zero_radiation_uses_adjacent_days_and_can_be_excluded(tmp_path):
+    from cropmodel_data.weather_repair import repair_weather_file_missing_values
+    p = tmp_path / 'zero.WTH'
+    _write_wth(p)
+    p.write_text(p.read_text().replace('2024003  15.0', '2024003   0.0').replace('2024002  15.0', '2024002   4.8').replace('2024004  15.0', '2024004  13.0'))
+    before = p.read_bytes()
+    repair_weather_file_missing_values(p, variables=['TMIN'])
+    assert p.read_bytes() == before
+    result = repair_weather_file_missing_values(p, variables=['SRAD'], dry_run=True)
+    assert result.repaired_count.sum() == 1 and p.read_bytes() == before
+    repair_weather_file_missing_values(p, variables=['SRAD'])
+    row = next(l.split() for l in p.read_text().splitlines() if l.startswith('2024003'))
+    assert float(row[1]) == 8.9
+    assert float(row[2]) == 5.0 and float(row[3]) == 15.0
+
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))

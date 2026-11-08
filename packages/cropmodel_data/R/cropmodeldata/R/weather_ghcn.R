@@ -9,18 +9,41 @@ GHCN_DATA_SERVICE <- "https://www.ncei.noaa.gov/access/services/data/v1"
 # runs should reuse the cache rather than re-query in tight loops.
 GHCN_USER_AGENT <- "cropmodeldata/0.4 (DSSAT weather pipeline; research use)"
 
-.ghcn_load_stations <- function(cache_dir) {
+.ghcn_inventory_eligible <- function(lines, start_year, end_year) {
+  sid <- trimws(substr(lines,1,11)); element <- substr(lines,32,35)
+  first <- suppressWarnings(as.integer(substr(lines,37,40)))
+  last <- suppressWarnings(as.integer(substr(lines,42,45)))
+  keep <- !is.na(first) & !is.na(last) & first <= start_year & last >= end_year
+  Reduce(intersect, lapply(c("TMAX","TMIN","PRCP"), function(v) unique(sid[keep & element == v])))
+}
+
+.ghcn_load_stations <- function(cache_dir, start_year=NULL, end_year=NULL) {
   dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
   path <- file.path(cache_dir, "ghcnd-stations.txt")
   if (!file.exists(path))
     utils::download.file(GHCN_STATIONS_URL, path, mode = "wb", quiet = TRUE)
   ln <- readLines(path, warn = FALSE)
   ln <- ln[nchar(ln) >= 31]
-  data.frame(
+  stations <- data.frame(
     sid = trimws(substr(ln, 1, 11)),
     lat = suppressWarnings(as.numeric(substr(ln, 13, 20))),
     lon = suppressWarnings(as.numeric(substr(ln, 22, 30))),
     stringsAsFactors = FALSE)
+  stations <- stations[is.finite(stations$lat) & is.finite(stations$lon),]
+  if (!is.null(start_year) && !is.null(end_year)) {
+    inventory <- file.path(cache_dir,"ghcnd-inventory.txt")
+    if (!file.exists(inventory)) {
+      stage <- paste0(inventory,".part")
+      on.exit(if (file.exists(stage)) unlink(stage),add=TRUE)
+      utils::download.file(sub("stations","inventory",GHCN_STATIONS_URL),stage,mode="wb",quiet=TRUE)
+      if (!length(.ghcn_inventory_eligible(readLines(stage,warn=FALSE),2000,2000)))
+        stop("Invalid GHCN element/year inventory response")
+      if (!file.rename(stage,inventory)) stop("Cannot publish GHCN inventory cache")
+    }
+    eligible <- .ghcn_inventory_eligible(readLines(inventory,warn=FALSE),start_year,end_year)
+    stations <- stations[stations$sid %in% eligible,]
+  }
+  stations
 }
 
 .ghcn_haversine <- function(lat0, lon0, lats, lons) {
@@ -59,7 +82,7 @@ process_weather_ghcn <- function(shapefile, start_year, end_year, output_dir,
   options(HTTPUserAgent = GHCN_USER_AGENT)
   on.exit(options(HTTPUserAgent = old_ua), add = TRUE)
   dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
-  stations <- .ghcn_load_stations(ghcn_cache_dir)
+  stations <- .ghcn_load_stations(ghcn_cache_dir, start_year, end_year)
   pts <- sf::st_transform(shapefile, 4326)
   ids <- as.character(sf::st_drop_geometry(pts)[[id_col]])
   xy <- sf::st_coordinates(pts); lats <- xy[, 2]; lons <- xy[, 1]

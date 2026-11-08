@@ -149,21 +149,28 @@ def test_chirps_gee_december_31_and_complete_year(monkeypatch):
     with pytest.raises(ValueError,match="final"):ch._extract_point_gee("P",40,-90,2020,"sat","prelim")
 
 
-def test_eobs_area_and_version_cache_identity(tmp_path,monkeypatch):
+@pytest.mark.parametrize("zipped", [False, True])
+def test_eobs_full_variable_version_cache_identity(tmp_path,monkeypatch,zipped):
     import cropmodel_data.weather_eobs as e
     xr=pytest.importorskip("xarray")
     calls=[]
     class Client:
         def retrieve(self,dataset,request,dest):
             calls.append(request)
-            xr.Dataset({"tx":(("time","latitude","longitude"),np.ones((1,1,1)),{"units":"degC"})},coords={"time":pd.date_range("2020-01-01",periods=1),"latitude":[40.],"longitude":[10.]}).to_netcdf(dest)
+            plain = str(dest) + ".fixture.nc" if zipped else dest
+            xr.Dataset({"tx":(("time","latitude","longitude"),np.ones((1,1,1)),{"units":"degC"})},coords={"time":pd.date_range("2020-01-01",periods=1),"latitude":[40.],"longitude":[10.]}).to_netcdf(plain)
+            if zipped:
+                import zipfile
+                with zipfile.ZipFile(dest,"w") as archive: archive.write(plain,"tx_ens_mean.nc")
+                Path(plain).unlink()
     monkeypatch.setitem(sys.modules,"cdsapi",SimpleNamespace())
     monkeypatch.setattr(e,"make_cds_client",lambda _:Client())
     first=e._download_eobs_cds("tx",2020,2020,[42,8,38,12],str(tmp_path),version="30.0e")
     second=e._download_eobs_cds("tx",2020,2020,[44,6,36,14],str(tmp_path),version="30.0e")
     third=e._download_eobs_cds("tx",2020,2020,[42,8,38,12],str(tmp_path),version="31.0e")
-    assert len({first,second,third})==3 and len(calls)==3
-    assert e._download_eobs_cds("tx",2020,2020,[42,8,38,12],str(tmp_path))==first and len(calls)==3
+    assert first == second and third != first and len(calls)==2
+    assert calls[0] == dict(product_type="ensemble_mean", variable="maximum_temperature", grid_resolution="0_1deg", licence_type="restricted_research_licence", version="30_0e")
+    assert e._download_eobs_cds("tx",2020,2020,[42,8,38,12],str(tmp_path))==first and len(calls)==2
     with pytest.raises(ValueError,match="outside grid"):
         e._extract_points(first,"TMAX",["P"],[50.],[20.],2020,2020)
 
