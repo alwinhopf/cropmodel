@@ -15,7 +15,7 @@
 # cell, it falls back to the NASA POWER rainfall, so the result is still global.
 #
 # CHIRPS data:  https://www.chc.ucsb.edu/data/chirps
-# CHIRPS netCDF: https://data.chc.ucsb.edu/products/CHIRPS-2.0/global_daily/netcdf/
+# CHIRPS netCDF: https://data.chc.ucsb.edu/products/CHIRPS/v2.0/global_daily/netcdf/
 # License: CHIRPS is public domain (U.S. Government work); cite Funk et al. 2015,
 #          Sci. Data 2:150066. NASA POWER is freely available; cite per their docs.
 #
@@ -37,6 +37,7 @@ import pandas as pd
 
 # Reuse NASA POWER fetch + climatology helpers (single source of truth).
 from .weather_nasapower import _fetch_nasa_power, _calc_tav, _calc_amp
+from .provider_retry import provider_retry
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,10 @@ CHIRPS_RESOLUTION: str = "p25"
 _CHIRPS_LAT_LIMIT = 50.0
 _CHIRPS_NODATA = -9999.0
 _CHIRPS_NC_URL = (
+    "https://data.chc.ucsb.edu/products/CHIRPS/v2.0/global_daily/netcdf/"
+    "{res}/chirps-v2.0.{year}.days_{res}.nc"
+)
+_CHIRPS_NC_URL_FALLBACK = (
     "https://data.chc.ucsb.edu/products/CHIRPS-2.0/global_daily/netcdf/"
     "{res}/chirps-v2.0.{year}.days_{res}.nc"
 )
@@ -75,33 +80,53 @@ def _download_chirps_year(year: int, res: str, cache_dir: str,
             os.remove(dest)
         except OSError:
             pass
-    url = _CHIRPS_NC_URL.format(res=res, year=year)
-    tmp = dest + ".part"
-    if os.path.exists(tmp):
+    candidate_urls = [
+        _CHIRPS_NC_URL.format(res=res, year=year),
+        _CHIRPS_NC_URL_FALLBACK.format(res=res, year=year),
+    ]
+    seen = set()
+    candidate_urls = [u for u in candidate_urls if not (u in seen or seen.add(u))]
+
+    print(f"  Downloading CHIRPS {year} ({res})... (large file; cached after first run)")
+    last_exc = None
+    for url in candidate_urls:
+        def _fetch():
+            tmp = dest + ".part"
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            with requests.get(url, stream=True, timeout=timeout) as r:
+                r.raise_for_status()
+                with open(tmp, "wb") as fh:
+                    for chunk in r.iter_content(chunk_size=1 << 20):
+                        if chunk:
+                            fh.write(chunk)
+            if not _validate_chirps_nc(tmp):
+                if os.path.exists(tmp):
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+                raise RuntimeError("downloaded file failed NetCDF validation")
+            os.replace(tmp, dest)
+            return dest
+
         try:
-            os.remove(tmp)
-        except OSError:
-            pass
-    try:
-        print(f"  Downloading CHIRPS {year} ({res})... (large file; cached after first run)")
-        with requests.get(url, stream=True, timeout=timeout) as r:
-            r.raise_for_status()
-            with open(tmp, "wb") as fh:
-                for chunk in r.iter_content(chunk_size=1 << 20):
-                    if chunk:
-                        fh.write(chunk)
-        if not _validate_chirps_nc(tmp):
-            raise RuntimeError("downloaded file failed NetCDF validation")
-        os.replace(tmp, dest)
-        return dest
-    except Exception as exc:  # noqa: BLE001
-        print(f"  CHIRPS {year} download failed: {exc}")
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-        return None
+            return provider_retry(_fetch, attempts=3, delay_seconds=2)
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            tmp = dest + ".part"
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            continue
+
+    print(f"  CHIRPS {year} download failed: {last_exc}")
+    return None
 
 
 def _validate_chirps_nc(path: str) -> bool:

@@ -9,7 +9,7 @@
 # CHIRPS within its 50S-50N coverage, falling back to NASA POWER rain outside
 # that band or over CHIRPS no-data cells, so output stays global.
 #
-# CHIRPS netCDF: https://data.chc.ucsb.edu/products/CHIRPS-2.0/global_daily/netcdf/
+# CHIRPS netCDF: https://data.chc.ucsb.edu/products/CHIRPS/v2.0/global_daily/netcdf/
 # Cite: Funk et al. 2015, Sci. Data 2:150066.
 #
 # Mirrors process_weather_nasapower() but takes an extra `chirps_cache_dir`
@@ -46,7 +46,8 @@
   options(timeout = max(chirps_timeout, old_timeout))
   on.exit(options(timeout = old_timeout), add = TRUE)
   ok <- tryCatch({
-    utils::download.file(url, tmp, mode = "wb", quiet = TRUE)
+    .provider_retry(function() utils::download.file(url, tmp, mode = "wb", quiet = TRUE),
+                    attempts = 3L, delay_seconds = 2)
     TRUE
   }, error = function(e) {
     message("  CHIRPS download failed: ", conditionMessage(e))
@@ -95,7 +96,10 @@
   chirps_rain <- setNames(vector("list", length(ids)), ids)
   in_band <- abs(lats) <= chirps_lat_limit
   if (any(in_band)) {
-    base_url <- "https://data.chc.ucsb.edu/products/CHIRPS-2.0/global_daily/netcdf"
+    base_urls <- c(
+      "https://data.chc.ucsb.edu/products/CHIRPS/v2.0/global_daily/netcdf",
+      "https://data.chc.ucsb.edu/products/CHIRPS-2.0/global_daily/netcdf"
+    )
     # Do not ask GDAL to sample outside the CHIRPS raster extent. Besides
     # producing meaningless no-data rows, remote NetCDF drivers emit
     # arrayStartIdx out-of-range warnings for those coordinates.
@@ -107,9 +111,13 @@
       dest  <- file.path(chirps_cache_dir, fname)
       if (!exists(dest, envir = checked, inherits = FALSE)) {
         if (!file.exists(dest) || !.chirps_valid_netcdf(dest)) {
-          url <- sprintf("%s/%s/%s", base_url, res, fname)
           message(sprintf("  Downloading CHIRPS %d (%s)... (large; cached after first run)", yr, res))
-          .download_valid_chirps(url, dest, timeout = timeout)
+          for (base_url in base_urls) {
+            url <- sprintf("%s/%s/%s", base_url, res, fname)
+            if (.download_valid_chirps(url, dest, timeout = timeout)) {
+              break
+            }
+          }
         }
         assign(dest, file.exists(dest) && .chirps_valid_netcdf(dest), envir = checked)
       }
