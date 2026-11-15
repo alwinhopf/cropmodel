@@ -1,5 +1,11 @@
 # cropmodel_data
 
+GridMET downloads in Python and native R try the direct archive first, then the
+official HTTPS THREDDS `fileServer/MET/<variable>/<variable>_<year>.nc` endpoint
+if the direct download fails or is corrupt. Both paths validate NetCDF content
+before publishing it to the cache. If both fail, missing data remains an error;
+HTTP 404 responses are not reclassified as successful or skipped tests.
+
 Independent weather and soil providers, validation, fixed-width DSSAT inputs, neutral data conversion and APSIM input staging. This package owns its implementation and regression tests;
 it requires no `dssatcalibrator`, `dssatengine`, `dssatutils`, or
 `cropmodelcalibrator` repository or installed package.

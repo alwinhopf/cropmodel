@@ -138,6 +138,18 @@ def _download_nc(url: str, dest: str, abbrev: str, timeout: int = 3600) -> bool:
         return False
 
 
+def _download_gridmet_nc(url: str, dest: str, abbrev: str) -> bool:
+    """Try the direct archive, then the official variable-specific THREDDS file."""
+    if _download_nc(url, dest, abbrev):
+        return True
+    fallback = (
+        "https://thredds.northwestknowledge.net/thredds/fileServer/MET/"
+        f"{abbrev}/{os.path.basename(dest)}"
+    )
+    print(f"  Trying GridMET THREDDS fallback: {fallback}")
+    return _download_nc(fallback, dest, abbrev)
+
+
 def _find_nearest_indices(ds: xr.Dataset, lons: np.ndarray,
                            lats: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """
@@ -261,7 +273,7 @@ def process_weather_gridmet(
                 pass
         if not os.path.exists(dest):
             print(f"  Downloading {os.path.basename(dest)}...")
-            success = _download_nc(url, dest, abbrev)
+            success = _download_gridmet_nc(url, dest, abbrev)
             if not success:
                 print(f"  Failed to download {os.path.basename(dest)}")
         return var_name, yr, dest

@@ -51,6 +51,16 @@
   file.rename(tmp, dest)
 }
 
+.download_gridmet_nc <- function(url, dest, abbrev) {
+  if (.download_valid_netcdf(url, dest)) return(TRUE)
+  fallback <- paste0(
+    "https://thredds.northwestknowledge.net/thredds/fileServer/MET/",
+    abbrev, "/", basename(dest)
+  )
+  message("  Trying GridMET THREDDS fallback: ", fallback)
+  .download_valid_netcdf(fallback, dest)
+}
+
 process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir, 
                                     id_col, lat_col, lon_col, n_cores, log_file, gridmet_cache_dir,
                                     chunk_size = 3000) {
@@ -90,7 +100,7 @@ process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir,
       
       if (!file.exists(dest_file) || !.gridmet_valid_netcdf(dest_file)) {
         message(sprintf("  Downloading/repairing GridMET cache file: %s", file_name))
-        .download_valid_netcdf(url, dest_file)
+        .download_gridmet_nc(url, dest_file, var_abbrev)
       }
       if (file.exists(dest_file) && .gridmet_valid_netcdf(dest_file)) downloaded_files[[var_name]][[year]] <- dest_file
     }
