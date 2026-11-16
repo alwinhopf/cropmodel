@@ -225,7 +225,8 @@ def _months_for_range(
 
 
 def _extract_chirps_v3_rain(nc_paths: list[str], ids: list[str],
-                            lats: np.ndarray, lons: np.ndarray) -> dict[str, pd.Series]:
+                            lats: np.ndarray, lons: np.ndarray,
+                            include_nodata: bool = False) -> dict[str, pd.Series]:
     """Extract daily CHIRPS v3 rainfall from already-downloaded NetCDF files."""
     import xarray as xr
 
@@ -247,13 +248,15 @@ def _extract_chirps_v3_rain(nc_paths: list[str], ids: list[str],
             sel = ds[var].sel({latname: pts_lat, lonname: pts_lon}, method="nearest")
             vals = np.asarray(sel.values)
             times = pd.to_datetime(ds["time"].values)
+            if include_nodata and (times.has_duplicates or times.isna().any()):
+                raise ValueError("Invalid CHIRPS calendar during COG recovery")
             if vals.shape[0] != len(times):
                 vals = vals.T
             date_codes = np.asarray([f"{t.year}{t.dayofyear:03d}" for t in times])
             vals = np.where(vals <= _CHIRPS_V3_NODATA, np.nan, vals)
             for j, pid in enumerate(ids):
                 col = vals[:, j]
-                good = ~np.isnan(col)
+                good = np.ones(len(col), dtype=bool) if include_nodata else ~np.isnan(col)
                 if good.any():
                     out[pid].update(zip(date_codes[good].tolist(),
                                         col[good].astype(float).tolist()))
@@ -282,7 +285,7 @@ def _fetch_single_cog_val(url: str, lon: float, lat: float) -> float:
 
 def _extract_point_cog(pid: str, lat: float, lon: float, dates: list[date], product: str, stream: str) -> pd.Series:
     results: dict[str, float] = {}
-    failures = 0
+    failed_dates = []
     urls = []
     for d in dates:
         url = f"{_CHIRPS_V3_BASE_URL}/{stream}/{product}/cogs/{d.year}/chirps-v3.0.{product}.{d.year}.{d.month:02d}.{d.day:02d}.cog"
@@ -297,17 +300,55 @@ def _extract_point_cog(pid: str, lat: float, lon: float, dates: list[date], prod
                 val = future.result()
                 results[date_code] = val
             except Exception:
-                failures += 1
+                failed_dates.append(date_code)
                 results[date_code] = np.nan
     series = pd.Series(results, dtype=float)
-    series.attrs["fetch_failures"] = failures
+    series.attrs["fetch_failures"] = len(failed_dates)
+    series.attrs["failed_dates"] = sorted(failed_dates)
     return series
+
+
+def _recover_cog_failures(series, pid, lat, lon, year, product, stream, cache_dir):
+    """Recover transport failures from the same CHIRPS monthly product.
+
+    Successful COG nodata is left alone. Monthly nodata is also a successful
+    response; an unavailable month/date is not and must not become POWER rain.
+    """
+    failed = series.attrs.get("failed_dates", [])
+    if not failed:
+        if series.attrs.get("fetch_failures", 0):
+            raise RuntimeError("CHIRPS COG failures have no date diagnostics")
+        return series
+    result = series.copy()
+    failure_dates = pd.to_datetime(failed, format="%Y%j")
+    for month in sorted(set(failure_dates.month)):
+        codes = [code for code, d in zip(failed, failure_dates) if d.month == month]
+        print(f"  Recovering {len(codes)} failed CHIRPS COG reads for {pid} "
+              f"from {stream}/{product} monthly NetCDF {year}-{month:02d}...")
+        path = _download_chirps_v3_file(
+            year, month, cache_dir, product, stream, "monthly_netcdf", "p05"
+        )
+        if path is None:
+            raise RuntimeError(f"CHIRPS COG recovery unavailable for {pid}: {', '.join(codes)}")
+        recovered = _extract_chirps_v3_rain(
+            [path], [pid], np.array([lat]), np.array([lon]), include_nodata=True
+        )[pid]
+        if not recovered.index.is_unique or not set(codes).issubset(recovered.index):
+            raise RuntimeError(f"CHIRPS COG recovery missing dates for {pid}: {', '.join(codes)}")
+        values = recovered.loc[codes]
+        if ((values < 0) | np.isinf(values)).any():
+            raise ValueError(f"Invalid CHIRPS rainfall during COG recovery for {pid}")
+        result.loc[codes] = values
+    result.attrs["fetch_failures"] = 0
+    result.attrs["failed_dates"] = []
+    return result
 
 
 def _cog_dates_for_year(year: int, months: list[int] | None) -> list[date]:
     months_set = None if months is None else {int(month) for month in months}
     current = date(year, 1, 1)
-    end = date(year, 12, 31)
+    # Match the hybrid provider's safe end date; future COGs are not outages.
+    end = min(date(year, 12, 31), date.today() - timedelta(days=2))
     dates = []
     while current <= end:
         if months_set is None or current.month in months_set:
@@ -366,16 +407,13 @@ def _extract_chirps_v3_rain_remote_cog(
 
             s_yr = _extract_point_cog(pid, lat, lon, dates_yr, product, stream)
             s_yr = s_yr.reindex(expected_codes)
+            s_yr = _recover_cog_failures(
+                s_yr, pid, lat, lon, yr, product, stream, chirps_cache_dir
+            )
             all_series.append(s_yr.dropna())
 
-            if s_yr.attrs.get("fetch_failures", 0) == 0:
-                df_cache = pd.DataFrame({'DATE': s_yr.index, 'RAIN': s_yr.values})
-                df_cache.to_csv(cache_path, index=False)
-            else:
-                print(
-                    f"  Warning: {s_yr.attrs['fetch_failures']} CHIRPS COG request(s) "
-                    f"failed for point {pid}, year {yr}; incomplete results were not cached."
-                )
+            df_cache = pd.DataFrame({'DATE': s_yr.index, 'RAIN': s_yr.values})
+            df_cache.to_csv(cache_path, index=False)
 
         if all_series:
             s_combined = pd.concat(all_series)
