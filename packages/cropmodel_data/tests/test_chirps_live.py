@@ -122,7 +122,9 @@ def test_live_remote_cog(tmp_path):
     out_nc = tmp_path / "wth_nc"
     out_cog = tmp_path / "wth_cog"
 
-    # Fetch using monthly_netcdf (only March 2010)
+    # Share the product-specific monthly cache with COG recovery. Daily COG
+    # reads still run independently; only failed dates use the monthly file.
+    # This also reuses the month downloaded by the v2/v3 comparison above.
     process_weather_nasapower_chirps_v3(
         shapefile=point,
         start_year=2010,
@@ -133,7 +135,7 @@ def test_live_remote_cog(tmp_path):
         lon_col="LONG",
         n_cores=1,
         log_file=str(tmp_path / "nc_errors.log"),
-        chirps_cache_dir=str(cache_root / "chirps_v3_cache_nc"),
+        chirps_cache_dir=str(cache_root / "chirps_v3_cache"),
         chirps_product="rnl",
         chirps_stream="final",
         chirps_fetch_mode="monthly_netcdf",
@@ -151,7 +153,7 @@ def test_live_remote_cog(tmp_path):
         lon_col="LONG",
         n_cores=1,
         log_file=str(tmp_path / "cog_errors.log"),
-        chirps_cache_dir=str(cache_root / "chirps_v3_cache_cog"),
+        chirps_cache_dir=str(cache_root / "chirps_v3_cache"),
         chirps_product="rnl",
         chirps_stream="final",
         chirps_fetch_mode="remote_cog",
@@ -160,6 +162,9 @@ def test_live_remote_cog(tmp_path):
 
     text_nc, df_nc = _read_wth(out_nc / "UG_KLA.WTH")
     text_cog, df_cog = _read_wth(out_cog / "UG_KLA.WTH")
+    # A transport outage must recover CHIRPS, not silently compare POWER rain.
+    assert "CHIRPS-v3 final/rnl where available, 31 days" in text_nc
+    assert "CHIRPS-v3 final/rnl where available, 31 days" in text_cog
 
     march = [f"2010{d:03d}" for d in range(60, 91)]
     df_nc_march = df_nc[df_nc["DATE"].isin(march)].reset_index(drop=True)

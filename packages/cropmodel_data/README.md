@@ -537,8 +537,18 @@ See the [NOAA inventory format](https://www.ncei.noaa.gov/pub/data/ghcn/daily/re
 CHIRPS v3 remote COG reads use a 10-second connect timeout, a 45-second HTTP
 transfer timeout and one GDAL retry, plus one retry of a failed raster read.
 Python concurrency is capped at eight daily COG reads. Successful nodata is not
-retried as a transport failure. Completed futures are consumed promptly
-and caches retain chronological date order. POLARIS streaming uses bounded
+retried as a transport failure. Exhausted COG read failures are recovered from
+the matching CHIRPS v3 product/stream's monthly NetCDF, in both Python and native
+R. Only failed dates are replaced; successful COG values and nodata are retained.
+Recovery can download a large monthly file, which is reused from the existing
+product-specific cache. If the month or requested dates cannot be recovered,
+extraction raises before publishing a point cache or hybrid WTH file, rather than
+silently substituting NASA POWER rainfall for transport failures. Genuine CHIRPS
+nodata still permits the documented base-source rainfall fallback.
+COG date requests stop at the hybrid provider's safe end date (today minus two
+days), so future files are not treated as failed downloads.
+Completed futures are consumed promptly and caches retain chronological date
+order. POLARIS streaming uses bounded
 HTTP transfers, and tile downloads have a time budget. Both languages accept
 `POLARIS_TIMEOUT_SEC` (default 45) and `POLARIS_RETRIES` (default 3); completed
 tiles remain reusable. Timeout settings bound individual transfers, not the

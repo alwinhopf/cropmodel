@@ -179,6 +179,46 @@
   do.call(rbind, rows)
 }
 
+.chirps_v3_cog_dates <- function(year, months = NULL) {
+  start <- as.Date(sprintf("%d-01-01", year))
+  end <- min(as.Date(sprintf("%d-12-31", year)), Sys.Date() - 2)
+  if (start > end) return(as.Date(character()))
+  dates <- seq(start, end, by = "1 day")
+  if (!is.null(months)) dates <- dates[lubridate::month(dates) %in% as.integer(months)]
+  dates
+}
+
+.recover_chirps_v3_cog_failures <- function(vals, ok, dates, pid, lat, lon, year,
+                                            product, stream, cache_dir) {
+  failed <- which(ok != 1)
+  if (!length(failed)) return(vals)
+  months <- as.integer(format(dates, "%m"))
+  for (month in sort(unique(months[failed]))) {
+    positions <- failed[months[failed] == month]
+    codes <- format(dates[positions], "%Y%j")
+    message(sprintf("  Recovering %d failed CHIRPS COG reads for %s from %s/%s monthly NetCDF %d-%02d...",
+                    length(positions), pid, stream, product, year, month))
+    path <- .download_chirps_v3_file(year, month, cache_dir, product, stream,
+                                    "monthly_netcdf", "p05")
+    if (is.null(path)) stop(sprintf("CHIRPS COG recovery unavailable for %s: %s",
+                                   pid, paste(codes, collapse = ", ")), call. = FALSE)
+    r <- terra::rast(path)
+    recovered_dates <- format(as.Date(terra::time(r)), "%Y%j")
+    selected <- match(codes, recovered_dates)
+    if (anyDuplicated(recovered_dates) || anyNA(selected)) {
+      stop(sprintf("CHIRPS COG recovery missing dates for %s: %s", pid,
+                   paste(codes, collapse = ", ")), call. = FALSE)
+    }
+    recovered <- as.numeric(terra::extract(r[[selected]], matrix(c(lon, lat), ncol = 2))[1, ])
+    recovered[!is.na(recovered) & recovered <= .chirps_v3_nodata()] <- NA_real_
+    if (any(is.infinite(recovered) | recovered < 0, na.rm = TRUE)) {
+      stop(sprintf("Invalid CHIRPS rainfall during COG recovery for %s", pid), call. = FALSE)
+    }
+    vals[positions] <- recovered
+  }
+  vals
+}
+
 .extract_chirps_v3_rain_remote_cog_native <- function(shapefile, start_year, end_year, id_col, lat_col, lon_col,
                                                       chirps_cache_dir, product, stream, months) {
   coords_list <- .extract_coords(shapefile, id_col, lat_col, lon_col)
@@ -202,12 +242,7 @@
   for (yr in start_year:end_year) {
     for (i in seq_along(ids)) {
       pid <- ids[i]; lat <- lats[i]; lon <- lons[i]
-      d_start <- as.Date(sprintf("%d-01-01", yr))
-      d_end <- as.Date(sprintf("%d-12-31", yr))
-      dates_seq <- seq(d_start, d_end, by = "1 day")
-      if (!is.null(months)) {
-        dates_seq <- dates_seq[lubridate::month(dates_seq) %in% as.integer(months)]
-      }
+      dates_seq <- .chirps_v3_cog_dates(yr, months)
       date_codes <- sprintf("%d%03d", lubridate::year(dates_seq), lubridate::yday(dates_seq))
       month_tag <- if (is.null(months)) "all" else {
         paste0("m", paste(sprintf("%02d", sort(unique(as.integer(months)))), collapse = "-"))
@@ -260,15 +295,10 @@
 
       vals <- fetched[, "value"]
       vals[is.na(vals) | vals <= .chirps_v3_nodata()] <- NA_real_
-
-      if (all(fetched[, "ok"] == 1)) {
-        df_cache <- data.frame(DATE = date_codes, RAIN = vals)
-        utils::write.csv(df_cache, cache_path, row.names = FALSE)
-      } else {
-        message(sprintf(
-          "  Warning: %d CHIRPS COG request(s) failed for point %s, year %d; incomplete results were not cached.",
-          sum(fetched[, "ok"] != 1), pid, yr))
-      }
+      vals <- .recover_chirps_v3_cog_failures(vals, fetched[, "ok"], dates_seq,
+                                            pid, lat, lon, yr, product, stream, chirps_cache_dir)
+      df_cache <- data.frame(DATE = date_codes, RAIN = vals)
+      utils::write.csv(df_cache, cache_path, row.names = FALSE)
 
       keep <- !is.na(vals)
       if (any(keep)) {
