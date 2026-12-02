@@ -325,3 +325,80 @@ def test_execute_orchestrator_plan_wait_for_instances(monkeypatch, tmp_path: Pat
     assert "WAITING_FOR_EXISTING_INSTANCES" in status_history
     assert status_history[-1] == "DONE"
 
+
+def test_execute_orchestrator_plan_propagates_quota_overrides(monkeypatch, tmp_path: Path):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir(parents=True)
+    payload = tmp_path / "job_payload.tar.gz"
+    payload.write_bytes(b"fake payload archive")
+    payload_sha = sha256_file(payload)
+
+    plan = {
+        "schema": 1,
+        "orchestrator_id": "orch_quota",
+        "orchestrator_short_id": "quota",
+        "instance_name": "cropmodel-orch-quota",
+        "project_id": "test-proj",
+        "region": "europe-west1",
+        "orchestrator_zone": "europe-west1-b",
+        "bucket": "gs://test-bucket",
+        "bucket_name": "test-bucket",
+        "flatten_single_job": True,
+        "max_cpus": 98,
+        "max_workers": 12,
+        "jobs": [
+            {
+                "job_id": "test_single_quota",
+                "mode": "single",
+                "payload_gcs": "gs://test-bucket/orchestrator/orch_quota/payloads/test_single_quota/payload.tar.gz",
+                "payload_sha256": payload_sha,
+                "resume_gcs": None,
+                "resume_sha256": None,
+                "run_cmd": "/usr/bin/python3 dssat_worker.py",
+                "region": "europe-west1",
+                "zone": "europe-west1-b",
+                "machine_type": "c2d-highcpu-16",
+                "timeout_seconds": 600,
+                "spot_retries": 1,
+                "checkpoint_interval": 60,
+                "collection_timeout_seconds": 120,
+                "weather_on_disk": False,
+                "results_on_disk": False,
+                "boot_disk_gb": 30,
+                "store_results_in_cloud": True,
+            }
+        ],
+    }
+    plan_path = work_dir / "orchestrator_plan.json"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+
+    seen_kwargs: list[dict] = []
+
+    def fake_run(args, **kwargs):
+        if args[1:3] == ["storage", "cp"] and args[3].startswith("gs://") and "payload.tar.gz" in args[3]:
+            Path(args[4]).write_bytes(payload.read_bytes())
+        return _ok()
+
+    def fake_submit_job(**kwargs):
+        seen_kwargs.append(kwargs)
+        out = Path(kwargs["output_dir"])
+        out.mkdir(parents=True, exist_ok=True)
+        csv_file = out / "cloud_results.csv"
+        csv_file.write_text("point_id,treatment,run_number,cloud_schema,status,final_grain_kg_ha\n00000001,1,1,3,SUCCESS,9500\n", encoding="utf-8")
+        comp = {
+            "status": "SUCCESS", "cloud_schema": 3, "fingerprint": "payload", "run_mode": "experiment",
+            "treatments": [1], "expected_rows_per_treatment": 1, "expected_point_ids": ["00000001"],
+            "successful_point_ids": ["00000001"], "output_name": "cloud_results.csv",
+            "output_sha256": sha256_file(csv_file),
+        }
+        (out / "completion.json").write_text(json.dumps(comp), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(orchestrator.cli, "find_gcloud_binary", lambda: "gcloud")
+    monkeypatch.setattr(orchestrator.cli, "run_command", fake_run)
+    monkeypatch.setattr(orchestrator.controller, "submit_job", fake_submit_job)
+
+    assert orchestrator.execute_orchestrator_plan(plan_path) == 0
+    assert seen_kwargs[0]["max_cpus"] == 98
+    assert seen_kwargs[0]["max_workers"] == 12
+

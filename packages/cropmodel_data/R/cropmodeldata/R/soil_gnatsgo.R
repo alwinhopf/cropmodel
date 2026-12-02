@@ -93,7 +93,7 @@ format_dssat_soil_gnatsgo <- function(profile_data, output_dir) {
   soil_validate_usda_profile(profile_data)
   soil_id <- as.character(profile_data$ID[1])
   filename <- file.path(output_dir, paste0(soil_id, ".SOL"))
-  if (file.exists(filename)) return()
+  if (is.null(soil_file_issue(filename))) return()
 
   destination <- filename
   filename <- tempfile(".soil-", tmpdir = output_dir)
@@ -165,6 +165,8 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
 
   if (dir.exists(output_dir_individual)) {
     existing_files <- tools::file_path_sans_ext(list.files(output_dir_individual, pattern = "\\.SOL$"))
+    existing_files <- existing_files[vapply(existing_files, function(uid)
+      is.null(soil_file_issue(file.path(output_dir_individual, paste0(uid, ".SOL")))), logical(1))]
     missing_mask <- !(as.character(grid_df[[id_col]]) %in% existing_files)
     points_to_process <- grid_df[missing_mask, ]
     n_total <- nrow(grid_df); n_process <- nrow(points_to_process)
@@ -278,6 +280,12 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
     cl <- parallel::makeCluster(n_cores)
     on.exit(try(parallel::stopCluster(cl), silent = TRUE), add = TRUE)
     parallel::clusterEvalQ(cl, { library(soilDB); library(sf); library(terra); library(dplyr) })
+    helper_env <- parent.env(environment())
+    if (!isNamespace(helper_env)) {
+      helper_names <- ls(helper_env, all.names = TRUE)
+      helper_names <- helper_names[vapply(helper_names, function(nm) is.function(get(nm, envir=helper_env)), logical(1))]
+      parallel::clusterExport(cl, helper_names, envir=helper_env)
+    }
     parallel::clusterExport(cl, varlist = c("process_point_wrapper", "gnatsgo_mukey_at_point",
                                             ".saxton_rawls_ssks",
                                             "robust_SDA_query", "calculate_soil_properties", "soil_attribute_mean", "soil_validate_usda_profile",
@@ -323,7 +331,7 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
         }
         chunk_df$SDUL_raw <- NULL
       }
-      readr::write_csv(chunk_df, output_dir_csv, append = file.exists(output_dir_csv))
+      .soil_publish_layers(chunk_df, output_dir_csv)
     }
     rm(chunk_list, chunk_results, valid_results); if (exists("chunk_df")) rm(chunk_df); gc()
   }

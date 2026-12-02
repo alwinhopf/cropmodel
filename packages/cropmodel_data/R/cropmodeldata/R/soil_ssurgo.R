@@ -81,7 +81,7 @@ format_dssat_soil_single <- function(profile_data, output_dir) {
   filename <- file.path(output_dir, paste0(soil_id, ".SOL"))
   
   # Redundant check for safety, though main loop handles this now
-  if (file.exists(filename)) { return() }
+  if (is.null(soil_file_issue(filename))) { return() }
   
   destination <- filename
   filename <- tempfile(".soil-", tmpdir = output_dir)
@@ -173,6 +173,8 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
     
     # Identify which points are NOT in existing files
     # Force character conversion to ensure accurate matching
+    existing_files <- existing_files[vapply(existing_files, function(uid)
+      is.null(soil_file_issue(file.path(output_dir_individual, paste0(uid, ".SOL")))), logical(1))]
     missing_mask <- ! (as.character(grid_df[[id_col]]) %in% existing_files)
     
     points_to_process <- grid_df[missing_mask, ]
@@ -313,6 +315,12 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
     # explicit stopCluster() later. try() keeps it harmless on the normal path.
     on.exit(try(parallel::stopCluster(cl), silent = TRUE), add = TRUE)
     parallel::clusterEvalQ(cl, { library(soilDB); library(sf); library(dplyr); library(tidyr) })
+    helper_env <- parent.env(environment())
+    if (!isNamespace(helper_env)) {
+      helper_names <- ls(helper_env, all.names = TRUE)
+      helper_names <- helper_names[vapply(helper_names, function(nm) is.function(get(nm, envir=helper_env)), logical(1))]
+      parallel::clusterExport(cl, helper_names, envir=helper_env)
+    }
     parallel::clusterExport(cl, varlist=c("process_point_wrapper", ".saxton_rawls_ssks", "robust_SDA_query", 
                                 "robust_SDA_spatialQuery", "calculate_soil_properties", "soil_attribute_mean", "soil_validate_usda_profile",
                                 "format_dssat_soil_single", "output_dir_individual", 
@@ -373,7 +381,7 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
       }
 
       # Write to CSV (Append Mode)
-      readr::write_csv(chunk_df, output_dir_csv, append = file.exists(output_dir_csv))
+      .soil_publish_layers(chunk_df, output_dir_csv)
     }
 
     # --- CRITICAL: CLEAR MEMORY ---

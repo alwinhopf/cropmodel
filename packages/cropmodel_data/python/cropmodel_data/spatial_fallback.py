@@ -111,6 +111,19 @@ def nearest_land_candidates(longitude, latitude, land_mask, land_values,
         if not src.crs:
             raise ValueError("Fallback land mask has no CRS")
         bounds = transform_bounds("EPSG:4326", src.crs, min(x), min(y), max(x), max(y), densify_pts=21)
+        if cell_size_m is not None:
+            if not math.isfinite(cell_size_m) or cell_size_m <= 0:
+                raise ValueError("Fallback cell size must be positive and finite")
+            tx_cell = Transformer.from_crs("EPSG:4326", cell_crs, always_xy=True)
+            cx, cy = tx_cell.transform(*(cell_center or (longitude, latitude)))
+            cbounds = transform_bounds(cell_crs, src.crs,
+                                       cx - cell_size_m / 2, cy - cell_size_m / 2,
+                                       cx + cell_size_m / 2, cy + cell_size_m / 2,
+                                       densify_pts=21)
+            bounds = (max(bounds[0], cbounds[0]), max(bounds[1], cbounds[1]),
+                      min(bounds[2], cbounds[2]), min(bounds[3], cbounds[3]))
+            if bounds[0] > bounds[2] or bounds[1] > bounds[3]:
+                return []
         window = from_bounds(*bounds, transform=src.transform).round_offsets()
         # Include boundary centres, then filter by true distance.
         window = Window(window.col_off - 1, window.row_off - 1,
@@ -119,11 +132,23 @@ def nearest_land_candidates(longitude, latitude, land_mask, land_values,
             window = window.intersection(Window(0, 0, src.width, src.height))
         except rasterio.errors.WindowError:
             return []
-        if window.width * window.height > 1_000_000:
-            raise ValueError("Fallback mask window too large; use a coarser mask or smaller radius")
-        data = src.read(1, window=window, masked=True)
+        npix = window.width * window.height
+        if npix > 1_000_000:
+            if cell_size_m is None:
+                raise ValueError("Fallback mask window too large; use a coarser mask or smaller radius")
+            stride = max(1, math.ceil(math.sqrt(npix / 1_000_000.0)))
+            out_h = max(1, math.ceil(window.height / stride))
+            out_w = max(1, math.ceil(window.width / stride))
+            from rasterio.enums import Resampling
+            data = src.read(1, window=window, out_shape=(out_h, out_w),
+                            resampling=Resampling.nearest, masked=True)
+            win_tf = src.window_transform(window) * rasterio.Affine.scale(
+                window.width / out_w, window.height / out_h)
+        else:
+            data = src.read(1, window=window, masked=True)
+            win_tf = src.window_transform(window)
         row, col = np.where(np.isin(data.data, land_values) & ~np.ma.getmaskarray(data))
-        xs, ys = rasterio.transform.xy(src.window_transform(window), row, col, offset="center")
+        xs, ys = rasterio.transform.xy(win_tf, row, col, offset="center")
         lon, lat = Transformer.from_crs(src.crs, "EPSG:4326", always_xy=True).transform(xs, ys)
     lon, lat = np.asarray(lon), np.asarray(lat)
     if not len(lon):
@@ -216,10 +241,12 @@ def spatial_fallback_provider(processor, options=None):
         extension = ".SOL" if soil else ".WTH"
         from .soil_validation import soil_file_issue
         from .weather_validation import is_wth_valid
+        allow_inv = bool(settings.get("allow_temperature_inversion", False))
         def valid(path):
             return soil_file_issue(path) is None if soil else is_wth_valid(
                 path, start_year=values.get("start_year"), end_year=values.get("end_year"),
-                required_columns=("SRAD", "TMAX", "TMIN", "RAIN"))
+                required_columns=("SRAD", "TMAX", "TMIN", "RAIN"),
+                allow_temperature_inversion=allow_inv)
         result = None
         from .sampling_records import read_sampling_record, write_sampling_record, constrain_candidates
         cached_before = {str(pid):valid(output/(str(pid)+extension)) for pid in grid[id_col]}
@@ -275,8 +302,20 @@ def spatial_fallback_provider(processor, options=None):
             if not math.isfinite(fraction) or not 0 <= fraction <= .5 or not math.isfinite(resolution) or resolution < 0:
                 raise ValueError("Invalid fallback resolution or fraction")
             radius = fraction * resolution if fraction and resolution > 0 else settings.get("max_distance_m",500)
+            within_cell = bool(settings.get("within_cell", True))
+            cell_size = settings.get("cell_size_m")
+            if cell_size is None and within_cell:
+                if resolution > 0:
+                    cell_size = resolution
+                elif "SAMP_M" in row and row["SAMP_M"] is not None:
+                    try:
+                        samp_m = float(row["SAMP_M"])
+                        if math.isfinite(samp_m) and samp_m > 0:
+                            cell_size = samp_m
+                    except (TypeError, ValueError):
+                        pass
             common = dict(max_distance_m=radius,
-                          cell_size_m=settings.get("cell_size_m"),
+                          cell_size_m=cell_size,
                           cell_crs=settings.get("cell_crs","EPSG:5070"),cell_center=centre,
                           max_candidates=settings.get("max_candidates",10000))
             if mode == "nearest_valid_land":
@@ -359,7 +398,11 @@ def spatial_fallback_provider(processor, options=None):
                     break
             if not valid(target):
                 outcome=provider_outcomes(output).get(pid,{})
-                provenance('retryable' if outcome.get('status')=='retryable' else 'unresolved',
+                status_out = 'retryable' if outcome.get('status')=='retryable' else 'unresolved'
+                if status_out == 'unresolved' and outcome.get('status') in ('no_data', 'outside_coverage'):
+                    record_provider_outcome(output, pid, 'outside_coverage',
+                                            outcome.get('reason') or 'No valid input within cell fallback search')
+                provenance(status_out,
                            reason=outcome.get('reason') or 'No tested eligible candidate produced a complete valid input')
         return result
     return wrapped

@@ -15,6 +15,7 @@ def _soil_lines_issue(lines):
     headers = [i for i, s in enumerate(lines) if re.match(r"^@\s+SLB\b", s)]
     if not headers:
         return "SOIL.SOL has no @ SLB layer table"
+    file_is_polaris = any("POLARIS" in line.upper() for line in lines[:headers[0]])
     for h in headers:
         fields = list(re.finditer(r"\S+", lines[h]))[1:]
         ends = [f.end() for f in fields]
@@ -55,7 +56,11 @@ def _soil_lines_issue(lines):
             depths.append(int(depth))
         if not depths:
             return "SOIL.SOL has no parseable SLB layer depths"
-        if any("POLARIS" in line.upper() for line in lines[:h]) and depths != [5, 15, 30, 60, 100, 200]:
+        last_star = h - 1
+        while last_star > 0 and not lines[last_star].startswith("*"):
+            last_star -= 1
+        is_polaris = file_is_polaris or any("POLARIS" in line.upper() for line in lines[last_star:h])
+        if is_polaris and depths != [5, 15, 30, 60, 100, 200]:
             return "Incomplete POLARIS profile: expected unique depth bottoms 5,15,30,60,100,200 cm"
         if len(depths) > 19:
             return f"SOIL.SOL has {len(depths)} layers; DSSAT accepts at most 19"
@@ -159,3 +164,22 @@ def rebuild_soil_files_from_mapping(mapping_csv, output_dir, soil_source):
             raise ValueError(f"{soil_id}: {issue}")
         records.append({"ID": soil_id, "path": str(path)})
     return pd.DataFrame(records, columns=["ID", "path"])
+
+
+def publish_soil_layers(frame, path):
+    """Atomically replace regenerated profiles, preserving every other layer."""
+    import os
+    import tempfile
+    import pandas as pd
+    path = Path(path)
+    if path.exists():
+        old = pd.read_csv(path, dtype={"ID": str})
+        old = old[~old.ID.astype(str).isin(frame.ID.astype(str))]
+        frame = pd.concat([old, frame], ignore_index=True)
+    fd, stage = tempfile.mkstemp(prefix=".soil-map-", dir=path.resolve().parent)
+    os.close(fd)
+    try:
+        frame.to_csv(stage, index=False)
+        os.replace(stage, path)
+    finally:
+        if os.path.exists(stage): os.unlink(stage)

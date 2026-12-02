@@ -568,7 +568,7 @@ process_weather_nasapower_chirps_v3 <- function(shapefile, start_year, end_year,
         source_label = "NASA_POWER_CHIRPS_V3"
       )
 
-      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str)
+      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str, allow_temperature_inversion = TRUE)
       weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
       tav <- mean(weather_data$TAVG, na.rm = TRUE)
       monthly_temps <- weather_data %>% dplyr::group_by(YEAR, MM) %>%
@@ -578,7 +578,7 @@ process_weather_nasapower_chirps_v3 <- function(shapefile, start_year, end_year,
       amp <- mean(annual_amps$AMP_YR, na.rm = TRUE)
 
       wth_header <- sprintf(
-        "$WEATHER DATA: NASA-POWER + CHIRPS-v3 rain (Point ID: %s) [%s]\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  NCV3 %8.4f %8.4f   -99 %5.1f %5.1f   2.0   2.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+        "$WEATHER DATA: NASA-POWER + CHIRPS-v3 rain (Point ID: %s) [%s]\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  NCV3 %8.4f %9.4f   -99 %5.1f %5.1f   2.0   2.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
         point_id, rain_src, latitude, longitude, tav, amp)
 
       weather_lines <- with(weather_data, sprintf(

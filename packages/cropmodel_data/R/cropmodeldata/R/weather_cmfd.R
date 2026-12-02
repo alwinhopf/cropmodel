@@ -83,15 +83,15 @@ CMFD_TOKENS <- c("temp", "prec", "srad", "shum", "pres", "wind")
   out
 }
 
-.cmfd_write_wth <- function(df, pid, lat, lon, output_dir) {
-  df <- weather_validate_daily_forcing(df)
+.cmfd_write_wth <- function(df, pid, lat, lon, output_dir, allow_temperature_inversion = FALSE) {
+  df <- weather_validate_daily_forcing(df, allow_temperature_inversion = allow_temperature_inversion)
   tavg <- (df$TMAX + df$TMIN) / 2
   tav <- mean(tavg, na.rm = TRUE)
   mon <- tapply(tavg, list(df$YEAR, df$MM), mean, na.rm = TRUE)
   amps <- apply(mon, 1, function(r) { r <- r[is.finite(r)]; if (length(r)) max(r) - min(r) else NA })
   amp <- mean(amps, na.rm = TRUE)
   header <- sprintf(
-    "$WEATHER DATA: CMFD (Point ID: %s)\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  CMFD %8.4f %8.4f   -99 %5.1f %5.1f   2.0  10.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+    "$WEATHER DATA: CMFD (Point ID: %s)\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  CMFD %8.4f %9.4f   -99 %5.1f %5.1f   2.0  10.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
     pid, lat, lon, tav, amp)
 
   d <- df; for (c in c("SRAD","TMAX","TMIN","RAIN","TDEW","RH2M","WIND")) d[[c]][is.na(d[[c]])] <- -99
@@ -148,7 +148,7 @@ process_weather_cmfd <- function(shapefile, start_year, end_year, output_dir,
       frame$YEAR <- as.integer(format(frame$date, "%Y")); frame$MM <- as.integer(format(frame$date, "%m"))
       for (c in c("SRAD","RAIN","RH2M","WIND","TDEW")) if (is.null(frame[[c]])) frame[[c]] <- -99
       frame <- frame[!is.na(frame$TMAX) & !is.na(frame$TMIN), ]
-      .cmfd_write_wth(frame, pid, lat, lon, output_dir)
+      .cmfd_write_wth(frame, pid, lat, lon, output_dir, allow_temperature_inversion = TRUE)
       written <- written + 1
     }, error = function(e) {
       msg <- sprintf("\n--- ERROR ---\nCMFD point %s (%.3f,%.3f): %s\n", pid, lat, lon, conditionMessage(e))

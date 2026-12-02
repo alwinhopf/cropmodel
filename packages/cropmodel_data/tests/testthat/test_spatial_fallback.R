@@ -180,3 +180,92 @@ test_that("gNATSGO reports network failures beside inputs and never relocates th
   expect_equal(calls,1L)
   expect_equal(provider_outcomes(file.path(root,"inputs"))[["00000001"]]$status,"retryable")
 })
+
+test_that("spatial_fallback_provider enforces within-cell bounds and promotes no_data to outside_coverage", {
+  lon0 <- -89.0
+  lat0 <- 34.0
+  pt5070 <- sf::st_transform(sf::st_sfc(sf::st_point(c(lon0, lat0)), crs = 4326), 5070)
+  xy <- sf::st_coordinates(pt5070)
+  cx <- xy[1, 1]
+  cy <- xy[1, 2]
+
+  tmp_dir <- tempfile("fb_cell_")
+  dir.create(tmp_dir, recursive = TRUE)
+  on.exit(unlink(tmp_dir, recursive = TRUE), add = TRUE)
+
+  r <- terra::rast(
+    xmin = cx - 15000, xmax = cx + 15000,
+    ymin = cy - 15000, ymax = cy + 15000,
+    resolution = 1000, crs = "EPSG:5070"
+  )
+  coords <- terra::crds(r, na.rm = FALSE)
+  vals <- ifelse(coords[, 1] >= (cx + 7000) & abs(coords[, 2] - cy) <= 1500, 1L, 0L)
+  terra::values(r) <- vals
+  mask_tif <- file.path(tmp_dir, "land_mask.tif")
+  terra::writeRaster(r, mask_tif, overwrite = TRUE)
+
+  c10 <- nearest_land_candidates(lon0, lat0, mask_tif, 1L, max_distance_m = 15000, cell_size_m = 10000)
+  expect_equal(nrow(c10), 0L)
+  c25 <- nearest_land_candidates(lon0, lat0, mask_tif, 1L, max_distance_m = 15000, cell_size_m = 25000)
+  expect_gt(nrow(c25), 0L)
+
+  dates_2023 <- seq.Date(as.Date("2023-01-01"), as.Date("2023-12-31"), by = "day")
+  valid_df <- data.frame(
+    DATE = format(dates_2023, "%Y%j"),
+    YEAR = as.integer(format(dates_2023, "%Y")),
+    MM = as.integer(format(dates_2023, "%m")),
+    SRAD = 15.0, TMAX = 24.0, TMIN = 12.0, RAIN = 0.0,
+    TDEW = 10.0, RH2M = 60.0, WIND = 2.0,
+    stringsAsFactors = FALSE
+  )
+
+  run_case <- function(out_dir, samp_m, opts) {
+    dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+    tested <- list()
+    fake_weather <- function(shapefile, start_year, end_year, output_dir,
+                             id_col = "ID", lat_col = "LAT", lon_col = "LONG",
+                             n_cores = 1L, log_file = NULL) {
+      for (i in seq_len(nrow(shapefile))) {
+        pid <- as.character(shapefile[[id_col]][i])
+        la <- as.numeric(shapefile[[lat_col]][i])
+        lo <- as.numeric(shapefile[[lon_col]][i])
+        p5070 <- sf::st_coordinates(sf::st_transform(sf::st_sfc(sf::st_point(c(lo, la)), crs = 4326), 5070))
+        px <- p5070[1, 1]
+        py <- p5070[1, 2]
+        tested[[length(tested) + 1L]] <<- c(px, py)
+        if (px >= cx + 6000) {
+          cropmodeldata:::weather_write_wth(valid_df, pid, la, lo, output_dir, "TEST", "TEST")
+          record_provider_outcome(output_dir, pid, "success")
+        } else {
+          record_provider_outcome(output_dir, pid, "no_data", "masked cell")
+        }
+      }
+    }
+    df_pts <- data.frame(ID = "00000001", LAT = lat0, LONG = lon0, stringsAsFactors = FALSE)
+    if (!is.null(samp_m)) df_pts$SAMP_M <- samp_m
+    shp <- sf::st_sf(df_pts, geometry = sf::st_sfc(sf::st_point(c(lon0, lat0)), crs = 4326))
+    wrapped <- spatial_fallback_provider(fake_weather, opts)
+    wrapped(shp, 2023L, 2023L, out_dir, id_col = "ID", lat_col = "LAT", lon_col = "LONG",
+            n_cores = 1L, log_file = file.path(out_dir, "fb.log"))
+    tested
+  }
+
+  out_samp <- file.path(tmp_dir, "out_samp_10km")
+  tested_a <- run_case(out_samp, 10000, list(enabled = TRUE, mode = "nearest_valid", max_distance_m = 15000, search_step_m = 2000))
+  expect_gt(length(tested_a), 0L)
+  expect_true(all(vapply(tested_a, function(p) max(abs(p[1] - cx), abs(p[2] - cy)) <= 5000 + 1e-6, logical(1))))
+  expect_false(file.exists(file.path(out_samp, "00000001.WTH")))
+  expect_equal(provider_outcomes(out_samp)[["00000001"]]$status, "outside_coverage")
+
+  out_res <- file.path(tmp_dir, "out_res_10km")
+  tested_b <- run_case(out_res, NULL, list(enabled = TRUE, mode = "nearest_valid", max_distance_m = 15000, search_step_m = 2000, resolution_m = 10000))
+  expect_gt(length(tested_b), 0L)
+  expect_true(all(vapply(tested_b, function(p) max(abs(p[1] - cx), abs(p[2] - cy)) <= 5000 + 1e-6, logical(1))))
+  expect_false(file.exists(file.path(out_res, "00000001.WTH")))
+  expect_equal(provider_outcomes(out_res)[["00000001"]]$status, "outside_coverage")
+
+  out_25k <- file.path(tmp_dir, "out_25km")
+  run_case(out_25k, NULL, list(enabled = TRUE, mode = "nearest_valid", max_distance_m = 15000, search_step_m = 2000, resolution_m = 25000))
+  expect_true(file.exists(file.path(out_25k, "00000001.WTH")))
+  expect_equal(provider_outcomes(out_25k)[["00000001"]]$status, "success")
+})

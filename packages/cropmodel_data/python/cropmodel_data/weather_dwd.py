@@ -208,20 +208,21 @@ def _fetch_station(station_id: str, hist_name, cache_dir: str) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 
 def _write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
-               elev, output_dir: str) -> str:
+               elev, output_dir: str,
+               allow_temperature_inversion: bool = False) -> str:
     """Write one DSSAT .WTH from a daily DataFrame.
 
     *df* must contain DATE (YYYYDOY str), SRAD, TMAX, TMIN, RAIN, TDEW, RH2M, WIND.
     """
     from .weather_gridded_common import validate_daily_forcing
-    df = validate_daily_forcing(df)
+    df = validate_daily_forcing(df, allow_temperature_inversion=allow_temperature_inversion)
     tav = _calc_tav(df)
     amp = _calc_amp(df)
     elev_str = f"{elev:5.0f}" if (elev is not None and np.isfinite(elev)) else "  -99"
     header = (
         f"$WEATHER DATA: DWD (Point ID: {pid})\n"
         f"@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n"
-        f"  DWD  {lat:8.4f} {lon:8.4f} {elev_str} {tav:5.1f} {amp:5.1f}   2.0  10.0\n"
+        f"  DWD  {lat:8.4f} {lon:9.4f} {elev_str} {tav:5.1f} {amp:5.1f}   2.0  10.0\n"
         f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
     )
     lines = []
@@ -353,7 +354,7 @@ def process_weather_dwd(
                 f = _build_point_frame(daily, stations.iloc[k]["lat"], start_year, end_year)
                 from .weather_gridded_common import validate_daily_forcing
                 try:
-                    validate_daily_forcing(f, f"{start_year}-01-01", min(pd.Timestamp(end_year, 12, 31), pd.Timestamp.today().normalize()))
+                    validate_daily_forcing(f, f"{start_year}-01-01", min(pd.Timestamp(end_year, 12, 31), pd.Timestamp.today().normalize()), allow_temperature_inversion=True)
                 except ValueError:
                     continue
                 frame = f; used = stations.iloc[k]; break
@@ -363,7 +364,7 @@ def process_weather_dwd(
             frame[optional] = frame[optional].fillna(-99)
             elev = used["elev"] if "elev" in used else np.nan
             # Write at the STATION coordinates (where the obs actually are).
-            _write_wth(frame, pid, float(used["lat"]), float(used["lon"]), elev, output_dir)
+            _write_wth(frame, pid, float(used["lat"]), float(used["lon"]), elev, output_dir, allow_temperature_inversion=True)
             written += 1
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\nDWD point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"

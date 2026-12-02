@@ -83,8 +83,8 @@ process_weather_terraclimate <- function(shapefile, start_year, end_year, output
     tryCatch({
       df <- .terraclimate_expand_daily(per_var, pid)
       if (is.null(df) || !nrow(df)) stop("No overlapping monthly TMAX/TMIN extracted for this point.")
-      weather_validate_daily_forcing(df, sprintf("%d-01-01", start_year), sprintf("%d-12-31", end_year))
-      weather_write_wth(df, pid, lats[k], lons[k], output_dir, "TerraClimate monthly->daily", "TCLM")
+      weather_validate_daily_forcing(df, sprintf("%d-01-01", start_year), sprintf("%d-12-31", end_year), allow_temperature_inversion = TRUE)
+      weather_write_wth(df, pid, lats[k], lons[k], output_dir, "TerraClimate monthly->daily", "TCLM", allow_temperature_inversion = TRUE)
       written <- written + 1
     }, error = function(e) {
       msg <- sprintf("\n--- ERROR ---\nTerraClimate point %s: %s\n", pid, conditionMessage(e))

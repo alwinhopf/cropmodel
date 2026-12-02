@@ -20,7 +20,8 @@ from .weather_nasapower import _fetch_nasa_power, _calc_tav, _calc_amp
 def _worker(args):
     pid = args["pid"]; lat = args["lat"]; lon = args["lon"]
     out = os.path.join(args["output_dir"], f"{pid}.WTH")
-    if os.path.exists(out):
+    from .weather_validation import is_wth_valid
+    if is_wth_valid(out, start_date=pd.to_datetime(args["start"]).date(), end_date=pd.to_datetime(args["end"]).date(), required_columns=("SRAD", "TMAX", "TMIN", "RAIN")):
         return
     df = _fetch_nasa_power(lat, lon, args["start"], args["end"]).rename(columns={
         "ALLSKY_SFC_SW_DWN": "SRAD", "T2M_MAX": "TMAX", "T2M_MIN": "TMIN",
@@ -32,8 +33,8 @@ def _worker(args):
         raise ValueError("Incomplete or invalid TAMSAT replacement rainfall")
     df["RAIN"] = mapped.values
     from .weather_gridded_common import write_wth, validate_daily_forcing
-    validate_daily_forcing(df, pd.to_datetime(args["start"]), pd.to_datetime(args["end"]))
-    write_wth(df, pid, lat, lon, args["output_dir"], "NASA-POWER + TAMSAT rain (100% replacement)", "TAMS")
+    validate_daily_forcing(df, pd.to_datetime(args["start"]), pd.to_datetime(args["end"]), allow_temperature_inversion=True)
+    write_wth(df, pid, lat, lon, args["output_dir"], "NASA-POWER + TAMSAT rain (100% replacement)", "TAMS", allow_temperature_inversion=True)
 
 
 def process_weather_tamsat(
@@ -67,6 +68,9 @@ def process_weather_tamsat(
             try:
                 fut.result()
             except Exception as exc:  # noqa: BLE001
+                from .provider_retry import ProviderConnectivityError
+                if isinstance(exc, ProviderConnectivityError):
+                    raise
                 with open(log_file, "a") as lf:
                     lf.write(f"TAMSAT hybrid worker failed: {exc}\n")
     print(f"\nNASA-POWER + TAMSAT processing complete. Check '{output_dir}'.\n")

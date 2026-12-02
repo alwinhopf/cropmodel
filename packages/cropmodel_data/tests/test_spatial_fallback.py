@@ -313,3 +313,109 @@ def test_gnatsgo_network_failure_csv_outside_inputs_does_not_relocate(tmp_path,m
     wrapped(grid_points=grid,output_dir_individual=str(output),output_dir_csv=str(tmp_path/'mapping.csv'),n_cores=1,id_col='ID',lat_col='LAT',long_col='LONG')
     assert calls==['00000001']
     assert provider_outcomes(output)['00000001']['status']=='retryable'
+
+
+def test_spatial_fallback_enforces_within_cell_bounds_and_promotes_no_data(tmp_path):
+    import numpy as np
+    import pandas as pd
+    import geopandas as gpd
+    import rasterio
+    from rasterio.transform import from_origin
+    from shapely.geometry import Point
+    from pyproj import Transformer
+    from cropmodel_data.spatial_fallback import (
+        nearest_land_candidates,
+        provider_outcomes,
+        record_provider_outcome,
+        spatial_fallback_provider,
+    )
+    from cropmodel_data.weather_gridded_common import write_wth
+
+    lon0, lat0 = -89.0, 34.0
+    to_5070 = Transformer.from_crs("EPSG:4326", "EPSG:5070", always_xy=True)
+    cx, cy = to_5070.transform(lon0, lat0)
+
+    # Raster centered on (cx, cy) at 1000 m: land (=1) only at x >= cx + 7000 (outside 10km cell, inside 25km cell).
+    res = 1000.0
+    x_min, y_max = cx - 15000.0, cy + 15000.0
+    arr = np.zeros((30, 30), dtype=np.uint8)
+    for row in range(30):
+        py = y_max - (row + 0.5) * res
+        for col in range(30):
+            px = x_min + (col + 0.5) * res
+            if px >= cx + 7000.0 and abs(py - cy) <= 1500.0:
+                arr[row, col] = 1
+
+    mask_tif = tmp_path / "land_mask.tif"
+    with rasterio.open(
+        mask_tif, "w", driver="GTiff", height=30, width=30, count=1,
+        dtype="uint8", crs="EPSG:5070", transform=from_origin(x_min, y_max, res, res)
+    ) as dst:
+        dst.write(arr, 1)
+
+    assert nearest_land_candidates(lon0, lat0, str(mask_tif), [1], max_distance_m=15000, cell_size_m=10000) == []
+    cands_25k = nearest_land_candidates(lon0, lat0, str(mask_tif), [1], max_distance_m=15000, cell_size_m=25000)
+    assert len(cands_25k) > 0
+    for clon, clat, _dist in cands_25k:
+        tx, ty = to_5070.transform(clon, clat)
+        assert abs(tx - cx) <= 12500.0 + 1e-6 and abs(ty - cy) <= 12500.0 + 1e-6
+
+    dates_2023 = pd.date_range("2023-01-01", "2023-12-31", freq="D")
+    valid_df = pd.DataFrame({
+        "DATE": dates_2023.strftime("%Y%j"),
+        "YEAR": dates_2023.year,
+        "MM": dates_2023.month,
+        "SRAD": 15.0,
+        "TMAX": 24.0,
+        "TMIN": 12.0,
+        "RAIN": 0.0,
+        "TDEW": 10.0,
+        "RH2M": 60.0,
+        "WIND": 2.0,
+    })
+
+    def _run_case(out_dir, with_samp_m, options):
+        tested_xy = []
+
+        def fake_weather(shapefile, start_year, end_year, output_dir,
+                         id_col="ID", lat_col="LAT", lon_col="LONG", n_cores=1, log_file=None):
+            for _, r in shapefile.iterrows():
+                pid = str(r[id_col])
+                la, lo = float(r[lat_col]), float(r[lon_col])
+                px, py = to_5070.transform(lo, la)
+                tested_xy.append((px, py))
+                if px >= cx + 6000.0:
+                    write_wth(valid_df, pid, la, lo, output_dir, "TEST", "TEST")
+                    record_provider_outcome(output_dir, pid, "success")
+                else:
+                    record_provider_outcome(output_dir, pid, "no_data", "masked cell")
+
+        data = {"ID": ["00000001"], "LAT": [lat0], "LONG": [lon0]}
+        if with_samp_m is not None:
+            data["SAMP_M"] = [with_samp_m]
+        gdf = gpd.GeoDataFrame(data, geometry=[Point(lon0, lat0)], crs="EPSG:4326")
+        wrapped = spatial_fallback_provider(fake_weather, options)
+        wrapped(gdf, 2023, 2023, str(out_dir), id_col="ID", lat_col="LAT", lon_col="LONG", n_cores=1, log_file=str(out_dir / "fb.log"))
+        return tested_xy
+
+    # (a) Inferred 10km cell from SAMP_M -> stays within +-5000m, leaves point unresolved as outside_coverage
+    out_samp = tmp_path / "out_samp_10km"
+    tested_a = _run_case(out_samp, 10000.0, dict(enabled=True, mode="nearest_valid", max_distance_m=15000, search_step_m=2000))
+    assert tested_a
+    assert all(max(abs(px - cx), abs(py - cy)) <= 5000.0 + 1e-6 for px, py in tested_a)
+    assert not (out_samp / "00000001.WTH").exists()
+    assert provider_outcomes(out_samp)["00000001"]["status"] == "outside_coverage"
+
+    # (b) Explicit resolution_m=10000 without SAMP_M -> same within-cell rejection
+    out_res = tmp_path / "out_res_10km"
+    tested_b = _run_case(out_res, None, dict(enabled=True, mode="nearest_valid", max_distance_m=15000, search_step_m=2000, resolution_m=10000))
+    assert tested_b
+    assert all(max(abs(px - cx), abs(py - cy)) <= 5000.0 + 1e-6 for px, py in tested_b)
+    assert not (out_res / "00000001.WTH").exists()
+    assert provider_outcomes(out_res)["00000001"]["status"] == "outside_coverage"
+
+    # (c) Larger 25km cell (resolution_m=25000 -> +-12500m) includes px >= cx + 6000 and succeeds
+    out_25k = tmp_path / "out_25km"
+    _run_case(out_25k, None, dict(enabled=True, mode="nearest_valid", max_distance_m=15000, search_step_m=2000, resolution_m=25000))
+    assert (out_25k / "00000001.WTH").exists()
+    assert provider_outcomes(out_25k)["00000001"]["status"] == "success"

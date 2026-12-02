@@ -215,7 +215,11 @@ process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir,
         rain_row <- chunk_data[["RAIN"]][i, ]
         srad_row <- chunk_data[["SRAD"]][i, ]
         
-        if (any(is.na(tmin_row))) next
+        if (any(is.na(tmin_row)) || any(is.na(tmax_row))) {
+          record_provider_outcome(output_dir, point_id, "no_data", "GridMET cell is masked")
+          setTxtProgressBar(pb, i)
+          next
+        }
         
         wth_data <- data.frame(
           DATE = chunk_date_seq,
@@ -234,7 +238,7 @@ process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir,
         wth_data$WIND <- chunk_data$WIND[i, ]
         wth_data$YEAR <- as.integer(format(wth_data$DATE, "%Y")); wth_data$MM <- as.integer(format(wth_data$DATE, "%m"))
         wth_data$DATE <- format(wth_data$DATE, "%Y%j")
-        weather_write_wth(wth_data, point_id, lat, lon, output_dir, "GridMET (RH: extrema mean; TDEW: derived)", "GMET", wndht = 10)
+        weather_write_wth(wth_data, point_id, lat, lon, output_dir, "GridMET (RH: extrema mean; TDEW: derived)", "GMET", wndht = 10, allow_temperature_inversion = TRUE)
 
       }, error = function(e) {
         # Log error but continue

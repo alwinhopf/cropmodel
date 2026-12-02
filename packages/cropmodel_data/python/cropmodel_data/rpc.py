@@ -9,7 +9,7 @@ def dispatch(request):
     args = request["args"]
     import cropmodel_data
     import pandas as pd
-    allowed = {'audit_input_quality', 'repair_input_quality', 'fill_soil_hydraulics', 'predict_soil_hydraulics', 'download_soilgrids_cache', 'read_dssat_weather', 'read_dssat_soil', 'weather_to_met',
+    allowed = {'repair_input_dataset', 'audit_input_quality', 'repair_input_quality', 'fill_soil_hydraulics', 'predict_soil_hydraulics', 'download_soilgrids_cache', 'read_dssat_weather', 'read_dssat_soil', 'weather_to_met',
                'nasa_power', 'soilgrids', 'stage_apsim_inputs', 'read_soil_csv',
                'validate_weather', 'validate_soil', 'write_met', 'write_wth',
                'apsim_physical', 'dssat_soil_layers', 'validate_daycent_weather',
@@ -26,9 +26,9 @@ def dispatch(request):
             arguments[name].attrs['provenance'] = provenance
     value = getattr(cropmodel_data, args['name'])(**arguments)
     if isinstance(value, pd.DataFrame):
-        return {'records': value.to_dict('records'), 'provenance': value.attrs.get('provenance', {})}
+        return {'records': value.to_dict('records'), 'columns': list(value.columns), 'dtypes': {k: str(v) for k,v in value.dtypes.items()}, 'provenance': value.attrs.get('provenance', {})}
     return value
 
 if __name__ == "__main__":
-    result = dispatch(json.loads(Path(sys.argv[1]).read_text()))
-    Path(sys.argv[2]).write_text(json.dumps(clean(result), allow_nan=False))
+    result = dispatch(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")))
+    Path(sys.argv[2]).write_text(json.dumps(clean(result), allow_nan=False), encoding="utf-8")

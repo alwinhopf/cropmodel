@@ -135,6 +135,7 @@ def test_r_python_parity_markers():
     rel = "R/soil_polaris.R"
     candidates = [
         os.path.join(_REPO, rel),
+        os.path.join(_REPO, "R", "cropmodeldata", rel),
         os.path.join(_WORKSPACE, "cropmodel_data", rel),
     ]
     target = next((c for c in candidates if os.path.isfile(c)), None)

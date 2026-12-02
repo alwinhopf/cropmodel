@@ -32,6 +32,16 @@ def response(raw):
     return result
 
 
+def test_prism_export_near_freezing(tmp_path):
+    df = pd.DataFrame({"DATE": ["2020001", "2020002", "2020003"], "YEAR": 2020,
+                       "MM": 1, "TMAX": [0.04, 0., 5.], "TMIN": [-0.03, 0., 0.],
+                       "RAIN": 0., "SRAD": 10., "TDEW": -99., "RH2M": -99., "WIND": -99.})
+    with pytest.warns(UserWarning, match="TMAX=0.1 C on 2020002"):
+        path = prism.write_wth(df, "P1", 30., -84., str(tmp_path), "PRISM", "PRSM")
+    assert [row[13:25] for row in Path(path).read_text().splitlines()[-3:]] == [
+        "  0.04 -0.03", "   0.1  0.00", "   5.0   0.0"]
+
+
 def run_point(tmp_path, lat=30.5, lon=-84.5, pid="P1", **kwargs):
     pts = pd.DataFrame({"ID": [pid], "LAT": [lat], "LONG": [lon]})
     prism.process_weather_prism(pts, 2020, 2020, str(tmp_path / "wth"),

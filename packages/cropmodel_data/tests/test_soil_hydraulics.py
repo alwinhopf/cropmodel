@@ -175,3 +175,39 @@ def test_alderman_weighted_fallback_keeps_required_texture_fields():
     assert result['depth_range'] == '0-20cm'
     row['claytotal_r'] = float('nan')
     assert math.isnan(_calculate_soil_properties_fallback(row, 0, 20)['silt_pct'])
+
+
+def test_alderman_extreme_retention_oa_or_and_texture_clamp():
+    from cropmodel_data.soil_ssurgo_alderman import _build_dssat_profile_from_component
+
+    capped = h.alderman_limits(dict(SLLL=.95, SDUL=.99, SSAT=1.00), {}, policy='legacy')
+    assert 0 < capped['SLLL'] <= .94
+    assert capped['SLLL'] + .04 <= capped['SDUL'] <= .98
+    assert capped['SDUL'] + .02 <= capped['SSAT'] <= 1.00
+
+    horizons = pd.DataFrame([
+        dict(hzdept_r=0, hzdepb_r=20, cokey='1', dbovendry_r=float('nan'), dbtenthbar_r=float('nan'),
+             dbthirdbar_r=0.45, dbfifteenbar_r=float('nan'), partdensity=2.65,
+             wsatiated_r=100, wtenthbar_r=float('nan'), wthirdbar_r=99,
+             wfifteenbar_r=95, ksat_r=15, sandtotal_r=5, claytotal_r=80, silttotal_r=40,
+             om_r=30, hzname='Oa or', fragvol_r=None),
+        dict(hzdept_r=20, hzdepb_r=60, cokey='1', dbovendry_r=float('nan'), dbtenthbar_r=float('nan'),
+             dbthirdbar_r=1.40, dbfifteenbar_r=float('nan'), partdensity=2.65,
+             wsatiated_r=45, wtenthbar_r=float('nan'), wthirdbar_r=22,
+             wfifteenbar_r=10, ksat_r=15, sandtotal_r=40, claytotal_r=20, silttotal_r=40,
+             om_r=1.5, hzname='Bt', fragvol_r=0),
+        dict(hzdept_r=60, hzdepb_r=100, cokey='1', dbovendry_r=float('nan'), dbtenthbar_r=float('nan'),
+             dbthirdbar_r=1.80, dbfifteenbar_r=float('nan'), partdensity=2.65,
+             wsatiated_r=10, wtenthbar_r=float('nan'), wthirdbar_r=5,
+             wfifteenbar_r=2, ksat_r=float('nan'), sandtotal_r=90,
+             claytotal_r=5, silttotal_r=5,
+             om_r=0.1, hzname='R', fragvol_r=None),
+    ])
+    component = pd.Series(dict(cokey='1', mukey='1', compname='Peat', comppct_r=100,
+                               albedodry_r=.13, drainage='Very poorly drained', slope_r=1, hydgrp='D'))
+    layers = _build_dssat_profile_from_component(component, horizons, 'TEST', 30, -88)['layers']
+    assert layers.iloc[0]['SLMH'] == 'Oaor'
+    assert layers.iloc[0]['SLCF'] == 0.0
+    assert layers.iloc[0]['SLCL'] + layers.iloc[0]['SLSI'] <= 100.0
+    assert 0 < layers.iloc[0]['SLLL'] < layers.iloc[0]['SDUL'] < layers.iloc[0]['SSAT'] <= 1.0
+    assert layers.iloc[2]['SLCF'] == 99.0

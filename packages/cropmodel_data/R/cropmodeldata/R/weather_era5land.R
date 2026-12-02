@@ -304,7 +304,7 @@
                                       point_id) {
   check <- weather_data
   check$DATE <- sprintf("%d%03d", check$YEAR, check$DOY)
-  weather_validate_daily_forcing(check)
+  weather_validate_daily_forcing(check, allow_temperature_inversion = TRUE)
   weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
   tav <- mean(weather_data$TAVG, na.rm = TRUE)
 
@@ -327,7 +327,7 @@
   lines <- c(
     sprintf("$WEATHER DATA: ERA5-LAND  (Point ID: %s)", point_id),
     "@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT",
-    sprintf("E5LD    %8.4f %8.4f   -99 %5.1f %5.1f   2.0  10.0", latitude, longitude, tav, amp),
+    sprintf("E5LD    %8.4f %9.4f   -99 %5.1f %5.1f   2.0  10.0", latitude, longitude, tav, amp),
     "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
   )
 
@@ -396,7 +396,7 @@ process_weather_era5_land <- function(shapefile,
     output_file <- file.path(output_dir, sprintf("%s.WTH", point_id))
     raw_csv <- file.path(cache_dir, sprintf("%s_era5land_hourly.csv", point_id))
 
-    if (file.exists(output_file)) return(NULL)
+    if (is_wth_valid(output_file, start_date=start_date_str, end_date=end_date_str, required_columns=c("SRAD", "TMAX", "TMIN", "RAIN"))) return(NULL)
 
     tryCatch({
       .download_era5_land_point_csv(

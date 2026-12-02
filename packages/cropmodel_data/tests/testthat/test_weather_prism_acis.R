@@ -1,6 +1,19 @@
 .prism_test_records <- function(sdate = "2020-01-01", edate = "2020-12-31") {
   cbind(format(seq(as.Date(sdate), as.Date(edate), by = "day"), "%Y-%m-%d"), "26", "16", "T")
 }
+
+test_that("PRISM retains near-freezing precision and reports DSSAT adjustments", {
+  d <- data.frame(DATE = sprintf("2020%03d", 1:3), YEAR = 2020, MM = 1,
+                  TMAX = c(.04, 0, 5), TMIN = c(-.03, 0, 0), RAIN = 0,
+                  SRAD = 10, TDEW = -99, RH2M = -99, WIND = -99)
+  tmp <- tempfile()
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  expect_warning(weather_write_wth(d, "P1", 30, -84, tmp, "PRISM", "PRSM"),
+                 "TMAX=0.1 C on 2020002", fixed = TRUE)
+  expect_equal(substr(tail(readLines(file.path(tmp, "P1.WTH")), 3), 14, 25),
+               c("  0.04 -0.03", "   0.1  0.00", "   5.0   0.0"))
+})
 .prism_test_response <- function(mat) {
   txt <- jsonlite::toJSON(list(data = mat), auto_unbox = TRUE, digits = NA)
   structure(list(status_code = 200L, content = charToRaw(txt),

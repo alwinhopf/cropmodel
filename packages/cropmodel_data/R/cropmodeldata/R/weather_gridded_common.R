@@ -65,16 +65,33 @@ weather_convert_units <- function(vals, units, kind, wind_height_m = NULL) {
 }
 
 weather_write_wth <- function(df, pid, lat, lon, output_dir, source_label,
-                              insi, refht = 2.0, wndht = 2.0, allow_missing_srad = FALSE) {
-  df <- weather_validate_daily_forcing(df, allow_missing_srad = allow_missing_srad)
+                              insi, refht = 2.0, wndht = 2.0, allow_missing_srad = FALSE,
+                              allow_temperature_inversion = FALSE) {
+  df <- weather_validate_daily_forcing(df, allow_missing_srad = allow_missing_srad,
+                                       allow_temperature_inversion = allow_temperature_inversion)
   tav <- weather_calc_tav(df); amp <- weather_calc_amp(df)
   header <- sprintf(
-    "$WEATHER DATA: %s (Point ID: %s)\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  %-4s %8.4f %8.4f   -99 %5.1f %5.1f %5.1f %5.1f\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+    "$WEATHER DATA: %s (Point ID: %s)\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  %-4s %8.4f %9.4f   -99 %5.1f %5.1f %5.1f %5.1f\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
     source_label, pid, insi, lat, lon, tav, amp, refht, wndht)
   d <- df
   for (nm in c("SRAD", "TMAX", "TMIN", "RAIN", "TDEW", "RH2M", "WIND")) d[[nm]][is.na(d[[nm]])] <- -99
+  tmax <- .format_wth_value(d$TMAX)
+  tmin <- .format_wth_value(d$TMIN)
+  if (insi == "PRSM") {
+    near <- which(as.numeric(tmax) == 0 & as.numeric(tmin) == 0)
+    inverted <- near[d$TMAX[near] < d$TMIN[near]]
+    if (length(inverted)) stop("Inverted near-zero PRISM temperatures on ", d$DATE[inverted[1]])
+    tmax[near] <- .format_wth_value(d$TMAX[near], 2L)
+    tmin[near] <- .format_wth_value(d$TMIN[near], 2L)
+    adjust <- near[as.numeric(tmax[near]) == 0 & as.numeric(tmin[near]) == 0]
+    if (length(adjust)) {
+      tmax[adjust] <- .format_wth_value(0.1)
+      warning("PRISM ", pid, ": DSSAT zero-pair adjustment, TMAX=0.1 C on ",
+              paste(d$DATE[adjust], collapse = ", "), call. = FALSE)
+    }
+  }
   lines <- sprintf("%7s%s%s%s%s%s%s%s",
-                   d$DATE, .format_wth_value(d$SRAD), .format_wth_value(d$TMAX), .format_wth_value(d$TMIN), .format_wth_value(d$RAIN), .format_wth_value(d$TDEW), .format_wth_value(d$RH2M), .format_wth_value(.weather_wind_run(d$WIND)))
+                   d$DATE, .format_wth_value(d$SRAD), tmax, tmin, .format_wth_value(d$RAIN), .format_wth_value(d$TDEW), .format_wth_value(d$RH2M), .format_wth_value(.weather_wind_run(d$WIND)))
   lines <- gsub("-99.0", "  -99", lines, fixed = TRUE)
   dest <- file.path(output_dir, sprintf("%s.WTH", pid))
   stage <- tempfile(pattern = paste0(".", pid), tmpdir = output_dir)
@@ -217,10 +234,11 @@ process_local_netcdf_weather <- function(shapefile, start_year, end_year, output
                        TMAX = as.numeric(tmax), TMIN = grab("TMIN"),
                        RAIN = grab("RAIN"), SRAD = grab("SRAD"),
                        TDEW = grab("TDEW"), RH2M = grab("RH2M"), WIND = grab("WIND"))
-      if (all(is.na(df$TDEW)) && !is.null(per_var[["TMEAN"]]) && !is.null(per_var[["RH2M"]]))
-        df$TDEW <- weather_tdew_from_rh(grab("TMEAN"), df$RH2M)
+      if (any(is.na(df$TDEW)) && !is.null(per_var[["TMEAN"]]) && !is.null(per_var[["RH2M"]]))
+        df$TDEW[is.na(df$TDEW)] <- weather_tdew_from_rh(grab("TMEAN"), df$RH2M)[is.na(df$TDEW)]
       df <- df[!is.na(df$TMAX) & !is.na(df$TMIN), ]
-      weather_write_wth(df, pid, lat, lon, output_dir, source_label, insi, refht, wndht)
+      weather_write_wth(df, pid, lat, lon, output_dir, source_label, insi, refht, wndht,
+                        allow_temperature_inversion = TRUE)
       written <- written + 1
     }, error = function(e) {
       msg <- sprintf("\n--- ERROR ---\n%s point %s (%.3f,%.3f): %s\n", source_label, pid, lat, lon, conditionMessage(e))
@@ -230,7 +248,8 @@ process_local_netcdf_weather <- function(shapefile, start_year, end_year, output
   written
 }
 
-weather_validate_daily_forcing <- function(df, start = NULL, end = NULL, allow_missing_srad = FALSE) {
+weather_validate_daily_forcing <- function(df, start = NULL, end = NULL, allow_missing_srad = FALSE,
+                                           allow_temperature_inversion = FALSE) {
   if (!nrow(df)) stop("Empty weather history")
   for (column in intersect(c("TMAX", "TMIN", "RAIN", "SRAD", "TDEW", "RH2M", "WIND", "YEAR", "MM"), names(df))) {
     df[[column]] <- suppressWarnings(as.numeric(as.character(df[[column]])))
@@ -247,7 +266,8 @@ weather_validate_daily_forcing <- function(df, start = NULL, end = NULL, allow_m
   core <- c("TMAX", "TMIN", "RAIN", if (!allow_missing_srad) "SRAD")
   values <- as.matrix(df[, core, drop = FALSE])
   if (any(!is.finite(values)) || any(values == -99)) stop("Missing core weather forcing")
-  if (any(df$TMAX < df$TMIN) || any(df$TMIN < -90) || any(df$TMAX > 70) ||
+  if ((!isTRUE(allow_temperature_inversion) && any(df$TMAX < df$TMIN)) ||
+      any(df$TMIN < -90) || any(df$TMAX > 70) ||
       any(df$RAIN < 0) || (!allow_missing_srad && any(df$SRAD < 0))) stop("Invalid core weather forcing")
   invisible(df)
 }

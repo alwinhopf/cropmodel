@@ -136,7 +136,8 @@ def _write_sol(profile: pd.DataFrame, output_dir: str) -> None:
     lat = profile["latitude"].iloc[0]
     lon = profile["longitude"].iloc[0]
     path = os.path.join(output_dir, f"{soil_id}.SOL")
-    if os.path.exists(path):
+    from .soil_validation import soil_file_issue
+    if soil_file_issue(path) is None:
         return
 
     lines = [
@@ -183,7 +184,8 @@ def _process_point(args: dict):
     lon = args["lon"]
     output_dir = args["output_dir"]
 
-    if os.path.exists(os.path.join(output_dir, f"{ID}.SOL")):
+    from .soil_validation import soil_file_issue
+    if soil_file_issue(os.path.join(output_dir, f"{ID}.SOL")) is None:
         return None
 
     # 1. Spatial lookup → gNATSGO mukey (WCS grid).
@@ -309,6 +311,8 @@ def process_soils_gnatsgo(
         gdf[lat_col] = gdf.geometry.y
         gdf[long_col] = gdf.geometry.x
 
+    from .soil_validation import soil_file_issue, publish_soil_layers
+    existing = {uid for uid in existing if soil_file_issue(os.path.join(output_dir_individual, f"{uid}.SOL")) is None}
     all_ids = gdf[id_col].astype(str).tolist()
     missing_mask = [str(pid) not in existing for pid in all_ids]
     to_process = gdf[missing_mask].reset_index(drop=True)
@@ -360,7 +364,7 @@ def process_soils_gnatsgo(
 
         if results:
             chunk_df = pd.concat(results, ignore_index=True)
-            chunk_df.to_csv(output_dir_csv, mode="a", index=False, header=not csv_header_written)
+            publish_soil_layers(chunk_df, output_dir_csv)
             csv_header_written = True
 
     if failures:

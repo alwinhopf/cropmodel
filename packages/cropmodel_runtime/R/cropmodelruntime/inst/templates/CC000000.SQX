@@ -309,7 +309,7 @@
 @L ID_FIELD WSTA....  FLSA  FLOB  FLDT  FLDD  FLDS  FLST SLTX  SLDP  ID_SOIL    FLNAME
  1 00000000 WID00000   -99   -99   -99   -99   -99   -99  -99   -99  SID00000      -99
 @L ...........XCRD ...........YCRD .....ELEV .............AREA .SLEN .FLWR .SLAS FLHST FHDUR
- 1        LATITUDE       LONGITUDE      ELEV                 0     0     0     0 FH201   100
+ 1       LONGITUDE        LATITUDE      ELEV                 0     0     0     0 FH201   100
 
 *INITIAL CONDITIONS
 @C   PCR ICDAT  ICRT  ICND  ICRN  ICRE  ICWD ICRES ICREN ICREP ICRIP ICRID ICNAME

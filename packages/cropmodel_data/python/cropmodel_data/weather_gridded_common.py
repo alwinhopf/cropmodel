@@ -6,6 +6,7 @@ import glob
 import os
 import re
 import tempfile
+import warnings
 from datetime import date
 
 import numpy as np
@@ -37,27 +38,46 @@ def tdew_from_rh(tmean_c, rh_pct):
 
 def write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
               output_dir: str, source_label: str, insi: str,
-              refht: float = 2.0, wndht: float = 2.0, allow_missing_srad=False) -> str:
-    df = validate_daily_forcing(df, allow_missing_srad=allow_missing_srad)
+              refht: float = 2.0, wndht: float = 2.0, allow_missing_srad=False,
+              allow_temperature_inversion: bool = False) -> str:
+    df = validate_daily_forcing(
+        df,
+        allow_missing_srad=allow_missing_srad,
+        allow_temperature_inversion=allow_temperature_inversion,
+    )
     tav = calc_tav(df)
     amp = calc_amp(df)
     header = (
         f"$WEATHER DATA: {source_label} (Point ID: {pid})\n"
         f"@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n"
-        f"  {insi:<4s} {lat:8.4f} {lon:8.4f}   -99 {tav:5.1f} {amp:5.1f}"
+        f"  {insi:<4s} {lat:8.4f} {lon:9.4f}   -99 {tav:5.1f} {amp:5.1f}"
         f" {refht:5.1f} {wndht:5.1f}\n"
         f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
     )
     lines = []
+    adjusted_dates = []
     for _, row in df.iterrows():
+        tmax = format_wth_value(row["TMAX"])
+        tmin = format_wth_value(row["TMIN"])
+        if insi == "PRSM" and float(tmax) == float(tmin) == 0:
+            if row["TMAX"] < row["TMIN"]:
+                raise ValueError(f"Inverted near-zero PRISM temperatures on {row['DATE']}")
+            tmax = format_wth_value(row["TMAX"], 2)
+            tmin = format_wth_value(row["TMIN"], 2)
+            if float(tmax) == float(tmin) == 0:
+                tmax = format_wth_value(0.1)
+                adjusted_dates.append(str(row["DATE"]))
         line = (
             f"{row['DATE']:>7s}"
-            f"{format_wth_value(row['SRAD'], 1)}{format_wth_value(row['TMAX'], 1)}{format_wth_value(row['TMIN'], 1)}"
+            f"{format_wth_value(row['SRAD'], 1)}{tmax}{tmin}"
             f"{format_wth_value(row['RAIN'], 1)}{format_wth_value(row['TDEW'], 1)}{format_wth_value(row['RH2M'], 1)}"
             f"{format_wth_value(wind_run(row['WIND']), 1)}"
         )
         line = line.replace(" -99.0", "   -99")
         lines.append(line)
+    if adjusted_dates:
+        warnings.warn(f"PRISM {pid}: DSSAT zero-pair adjustment, TMAX=0.1 C on "
+                      + ", ".join(adjusted_dates), stacklevel=2)
     os.makedirs(output_dir, exist_ok=True)
     out = os.path.join(output_dir, f"{pid}.WTH")
     handle, stage = tempfile.mkstemp(prefix=f".{pid}-", suffix=".WTH", dir=output_dir)
@@ -118,7 +138,7 @@ def convert_units(values, units: str, kind: str, wind_height_m=None):
     if kind == "temp":
         if u in {"k", "kelvin", "degk", "degreek", "degreeskelvin"}:
             return arr - 273.15
-        if u in {"c", "degc", "celsius", "degreecelsius", "degreescelsius", "°c"}:
+        if u in {"c", "degc", "celsius", "degreecelsius", "degreescelsius", "Ã‚Â°c"}:
             return arr
         unsupported()
     if kind == "rain":
@@ -314,16 +334,18 @@ def process_local_netcdf_weather(shapefile, start_year, end_year, output_dir,
             dts = pd.to_datetime(frame["DATE"], format="%Y%j")
             frame["YEAR"] = dts.dt.year
             frame["MM"] = dts.dt.month
-            if "TDEW" not in frame:
+            if "TDEW" not in frame or frame["TDEW"].isna().any():
                 if "TMEAN" in frame and "RH2M" in frame:
-                    frame["TDEW"] = tdew_from_rh(frame["TMEAN"].values, frame["RH2M"].values)
+                    derived = pd.Series(tdew_from_rh(frame["TMEAN"].values, frame["RH2M"].values), index=frame.index)
+                    frame["TDEW"] = frame["TDEW"].fillna(derived) if "TDEW" in frame else derived
                 else:
-                    frame["TDEW"] = -99.0
+                    frame["TDEW"] = frame["TDEW"].fillna(-99.0) if "TDEW" in frame else -99.0
             for need in ("SRAD", "RAIN", "RH2M", "WIND"):
                 if need not in frame:
                     frame[need] = -99.0
             frame = frame[frame["TMAX"].notna() & frame["TMIN"].notna()].fillna(-99)
-            write_wth(frame, pid, lat, lon, output_dir, source_label, insi, refht, wndht)
+            write_wth(frame, pid, lat, lon, output_dir, source_label, insi, refht, wndht,
+                      allow_temperature_inversion=True)
             written += 1
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\n{source_label} point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"
@@ -333,7 +355,8 @@ def process_local_netcdf_weather(shapefile, start_year, end_year, output_dir,
     return written
 
 
-def validate_daily_forcing(df, start=None, end=None, allow_missing_srad=False):
+def validate_daily_forcing(df, start=None, end=None, allow_missing_srad=False,
+                           allow_temperature_inversion: bool = False):
     """Return a numeric copy with ordered, gap-free, physical core forcing."""
     if df.empty:
         raise ValueError("Empty weather history")
@@ -354,8 +377,8 @@ def validate_daily_forcing(df, start=None, end=None, allow_missing_srad=False):
     values = df[core].apply(pd.to_numeric, errors="coerce")
     if not np.isfinite(values.to_numpy()).all() or (values == -99).any().any():
         raise ValueError("Missing core weather forcing")
-    if ((df["TMAX"] < df["TMIN"]).any() or (df["TMIN"] < -90).any() or
-            (df["TMAX"] > 70).any() or (df["RAIN"] < 0).any() or
+    if (((not allow_temperature_inversion) and (df["TMAX"] < df["TMIN"]).any()) or
+            (df["TMIN"] < -90).any() or (df["TMAX"] > 70).any() or (df["RAIN"] < 0).any() or
             (not allow_missing_srad and (df["SRAD"] < 0).any())):
         raise ValueError("Invalid core weather forcing")
     return df

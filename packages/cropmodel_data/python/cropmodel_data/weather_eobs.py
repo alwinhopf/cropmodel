@@ -170,10 +170,11 @@ def _extract_points(path: str, dssat_var: str, ids, lats, lons,
 # ---------------------------------------------------------------------------
 
 def _write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
-               output_dir: str) -> str:
+               output_dir: str, allow_temperature_inversion: bool = False) -> str:
     """Write one DSSAT .WTH from a daily DataFrame (E-OBS header/INSI)."""
     from .weather_gridded_common import write_wth
-    return write_wth(df, pid, lat, lon, output_dir, "E-OBS", "EOBS", wndht=10)
+    return write_wth(df, pid, lat, lon, output_dir, "E-OBS", "EOBS", wndht=10,
+                     allow_temperature_inversion=allow_temperature_inversion)
 
 
 def _assemble_and_write(per_var, ids, lats, lons, output_dir, log_file, start=None, end=None) -> int:
@@ -195,7 +196,7 @@ def _assemble_and_write(per_var, ids, lats, lons, output_dir, log_file, start=No
             frame["YEAR"] = dts.dt.year
             frame["MM"] = dts.dt.month
             # Derive TDEW from mean temp + RH where both exist, else -99.
-            if "TMEAN" in frame and "RH2M" in frame:
+            if "TMEAN" in frame and "RH2M" in frame and frame["TMEAN"].notna().any() and frame["RH2M"].notna().any():
                 frame["TDEW"] = _tdew_from_rh(frame["TMEAN"].values, frame["RH2M"].values)
             else:
                 frame["TDEW"] = -99.0
@@ -205,8 +206,8 @@ def _assemble_and_write(per_var, ids, lats, lons, output_dir, log_file, start=No
             frame = frame[frame["TMAX"].notna() & frame["TMIN"].notna()].reset_index(drop=True)
             frame = frame.fillna(-99)
             from .weather_gridded_common import validate_daily_forcing
-            validate_daily_forcing(frame, start, end)
-            _write_wth(frame, pid, lat, lon, output_dir)
+            validate_daily_forcing(frame, start, end, allow_temperature_inversion=True)
+            _write_wth(frame, pid, lat, lon, output_dir, allow_temperature_inversion=True)
             written += 1
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\nE-OBS point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"

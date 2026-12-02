@@ -111,8 +111,9 @@ EOBS_VARS <- c(TMAX = "tx", TMIN = "tn", TMEAN = "tg", RAIN = "rr",
 
 
 # --- .WTH writer (shared format with the other weather modules) ---------------
-.eobs_write_wth <- function(df, pid, lat, lon, output_dir) {
-  weather_write_wth(df, pid, lat, lon, output_dir, "E-OBS", "EOBS", wndht = 10)
+.eobs_write_wth <- function(df, pid, lat, lon, output_dir, allow_temperature_inversion = FALSE) {
+  weather_write_wth(df, pid, lat, lon, output_dir, "E-OBS", "EOBS", wndht = 10,
+                    allow_temperature_inversion = allow_temperature_inversion)
 }
 
 
@@ -183,8 +184,8 @@ process_weather_eobs <- function(shapefile, start_year, end_year, output_dir,
       tmean <- grab("TMEAN")
       df$TDEW <- if (all(is.na(tmean)) || all(is.na(df$RH2M))) -99 else .eobs_tdew_from_rh(tmean, df$RH2M)
       df <- df[!is.na(df$TMAX) & !is.na(df$TMIN), ]
-      weather_validate_daily_forcing(df, sprintf("%d-01-01", start_year), min(as.Date(sprintf("%d-12-31", end_year)), Sys.Date()))
-      .eobs_write_wth(df, pid, lat, lon, output_dir)
+      weather_validate_daily_forcing(df, sprintf("%d-01-01", start_year), min(as.Date(sprintf("%d-12-31", end_year)), Sys.Date()), allow_temperature_inversion = TRUE)
+      .eobs_write_wth(df, pid, lat, lon, output_dir, allow_temperature_inversion = TRUE)
       written <- written + 1
     }, error = function(e) {
       msg <- sprintf("\n--- ERROR ---\nE-OBS point %s (%.3f,%.3f): %s\n", pid, lat, lon, conditionMessage(e))

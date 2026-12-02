@@ -130,7 +130,7 @@ process_weather_openmeteo <- function(shapefile, start_year, end_year, output_di
     point_id  <- ids[i]
     output_file <- file.path(output_dir, sprintf("%s.WTH", point_id))
 
-    if (file.exists(output_file)) return(NULL)
+    if (is_wth_valid(output_file, start_date=start_date_str, end_date=end_date_str, required_columns=c("SRAD", "TMAX", "TMIN", "RAIN"))) return(NULL)
 
     tryCatch({
       if (request_delay > 0 && i > 1) Sys.sleep(request_delay)
@@ -187,7 +187,7 @@ process_weather_openmeteo <- function(shapefile, start_year, end_year, output_di
 
       weather_data <- .openmeteo_daily_to_weather(daily)
 
-      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str)
+      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str, allow_temperature_inversion = TRUE)
       weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
       tav <- mean(weather_data$TAVG, na.rm = TRUE)
       monthly <- weather_data %>% dplyr::group_by(YEAR, MM) %>%
@@ -197,7 +197,7 @@ process_weather_openmeteo <- function(shapefile, start_year, end_year, output_di
       amp <- mean(annual$AMP_YR, na.rm = TRUE)
 
       wth_header <- sprintf(
-        "$WEATHER DATA: OPEN-METEO ERA5-SEAMLESS (Point ID: %s)\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  OMET %8.4f %8.4f   -99 %5.1f %5.1f   2.0   2.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+        "$WEATHER DATA: OPEN-METEO ERA5-SEAMLESS (Point ID: %s)\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  OMET %8.4f %9.4f   -99 %5.1f %5.1f   2.0   2.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
         point_id, latitude, longitude, tav, amp)
 
       # Shared formatting preserves the DSSAT separator and checks width.

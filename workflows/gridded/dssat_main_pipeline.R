@@ -289,9 +289,22 @@ CROPLAND_STRICT <- isTRUE(as.logical(cfg_get("cropland_strict", FALSE)))
 REUSE_CROPLAND_GRID <- isTRUE(as.logical(cfg_get("reuse_cropland_grid", TRUE)))
 CROPLAND_CLIP_TO_BOUNDARY <- isTRUE(as.logical(cfg_get("cropland_clip_to_boundary", TRUE)))
 CROPLAND_RELOCATE_ANCHOR <- isTRUE(as.logical(cfg_get("cropland_relocate_anchor", FALSE)))
-CROPLAND_FILTER_BASIS <- tolower(trimws(as.character(cfg_get(
-  "cropland_filter_basis", "cell_fraction"
-))))
+CROPLAND_FILTER_BASIS <- tolower(trimws(as.character(cfg_get("cropland_filter_basis", "cell_fraction"))))
+SAMPLING_STRATEGY <- cfg_get("sampling_strategy", NULL)
+SAMPLING_STRATA <- cfg_get("sampling_strata", 5)
+SAMPLING_CELL_CRS <- cfg_get("sampling_cell_crs", NULL)
+if(is.null(SAMPLING_CELL_CRS)) SAMPLING_CELL_CRS <- MASTER_GRID_CRS
+SAMPLING_MASK_YEAR <- cfg_get("sampling_mask_year", 2024)
+if(!is.null(SAMPLING_STRATEGY)) {
+  SAMPLING_STRATEGY <- cropmodelruntime::sampling_strategy(SAMPLING_STRATEGY)
+  if(!USE_CROPLAND_MASK || CROPLAND_FILTER_BASIS!="cell_fraction")
+    stop("Explicit sampling_strategy requires use_cropland_mask=true and cropland_filter_basis=cell_fraction")
+  if(CROPLAND_RELOCATE_ANCHOR) stop("Choose sampling_strategy instead of cropland_relocate_anchor")
+  if(!is.finite(SAMPLING_STRATA) || SAMPLING_STRATA!=as.integer(SAMPLING_STRATA) || SAMPLING_STRATA<1 || SAMPLING_STRATA>32)
+    stop("sampling_strata must be an integer in 1..32")
+  if(USE_MASTER_GRID && sf::st_crs(SAMPLING_CELL_CRS)!=sf::st_crs(MASTER_GRID_CRS))
+    stop("sampling_cell_crs must match master_grid_crs for a master lattice")
+}
 if (!(CROPLAND_FILTER_BASIS %in% c("cell_fraction", "point"))) {
   stop("cropland_filter_basis must be 'cell_fraction' or 'point'.", call. = FALSE)
 }
@@ -409,6 +422,27 @@ WOSIS_PROFILE_CSV      <- cfg_get("wosis_profile_csv", file.path(INPUT_ROOT_DIR,
 .master_boundary_config$master_grid_coverage_spacing_m <- MASTER_GRID_COVERAGE_SPACING
 .MASTER_BOUNDARY_KEY <- cropmodelruntime::grid_boundary_key(.master_boundary_config,CODE_ROOT_DIR)
 if(nzchar(.BOUNDARY_GRID_KEY)) GRID_BASE_NAME <- paste0(GRID_BASE_NAME,"_",.BOUNDARY_GRID_KEY)
+.SAMPLING_GRID_KEY <- ""
+if(!is.null(SAMPLING_STRATEGY)) {
+  if(USE_EXISTING_POINT_SHAPEFILE) {
+    .sampling_parts <- paste0("sampling_strategy=",SAMPLING_STRATEGY)
+    for(.ext in c(".shp",".dbf",".prj",".cells.gpkg",".sampling.json")) {
+      .path <- paste0(tools::file_path_sans_ext(EXISTING_POINT_SHAPEFILE_PATH),.ext)
+      if(!file.exists(.path)) stop("Existing points must carry matching sampling_strategy and both sampling sidecars; missing ",.path)
+      .sampling_parts <- c(.sampling_parts,paste0(.ext,"=",digest::digest(file=.path,algo="sha256",serialize=FALSE)))
+    }
+    .SAMPLING_GRID_KEY <- digest::digest(paste0(paste(.sampling_parts,collapse="\n"),"\n"),algo="sha256",serialize=FALSE)
+  } else {
+    .sampling_config <- .boundary_config
+    .sampling_config$sampling_strategy <- SAMPLING_STRATEGY
+    .sampling_config$sampling_strata <- SAMPLING_STRATA
+    .sampling_config$sampling_cell_crs <- SAMPLING_CELL_CRS
+    .sampling_config$sampling_mask_year <- SAMPLING_MASK_YEAR
+    .sampling_config$cropland_raster_file <- resolve_config_path(CROPLAND_RASTER_FILE,CODE_ROOT_DIR)
+    .SAMPLING_GRID_KEY <- cropmodelruntime::sampling_grid_identity(.sampling_config,CODE_ROOT_DIR)
+  }
+  GRID_BASE_NAME <- paste0(GRID_BASE_NAME,"_sg",substr(.SAMPLING_GRID_KEY,1,16))
+}
 .CACHE_IDENTITY <- gsub("[^A-Za-z0-9_-]", "_", trimws(as.character(cfg_get("cache_identity", ""))))
 .CACHE_SUFFIX <- if (nzchar(.CACHE_IDENTITY)) paste0("_", substr(.CACHE_IDENTITY, 1L, 48L)) else ""
 .sampling_key <- cropmodeldata::fallback_policy_key(list(input_fallback_resolution_fraction=cfg_get("input_fallback_resolution_fraction",0),input_fallback_resolution_m=cfg_get("input_fallback_resolution_m",GRID_SPACING_METERS),input_fallback_mode=cfg_get("input_fallback_mode","nearest_valid_land"),input_fallback_search_step_m=cfg_get("input_fallback_search_step_m",50),input_fallback_enabled=cfg_get("input_fallback_enabled",FALSE), input_fallback_land_mask=cfg_get("input_fallback_land_mask",""), input_fallback_land_values=cfg_get("input_fallback_land_values",list()), input_fallback_max_distance_m=cfg_get("input_fallback_max_distance_m",500), input_fallback_max_candidates=cfg_get("input_fallback_max_candidates",10000), input_fallback_within_cell=cfg_get("input_fallback_within_cell",TRUE), input_fallback_cell_crs=cfg_get("input_fallback_cell_crs","EPSG:5070")))
@@ -527,6 +561,15 @@ WEATHER_REFERENCE_YEAR <- as.integer(cfg_get("weather_reference_year", 2025))  #
 REPAIR_WEATHER_MISSING_VALUES <- isTRUE(as.logical(cfg_get("repair_weather_missing_values", FALSE)))
 REPAIR_WEATHER_DATE_GAPS <- isTRUE(as.logical(cfg_get("repair_weather_date_gaps", FALSE)))
 REPAIR_WEATHER_TEMPERATURE_INVERSIONS <- isTRUE(as.logical(cfg_get("repair_weather_temperature_inversions", FALSE)))
+REPAIR_SOIL_PROFILES <- isTRUE(as.logical(cfg_get("repair_soil_profiles", FALSE)))
+SOIL_REPAIR_POLICY <- list(
+  truncate_bedrock = isTRUE(as.logical(cfg_get("soil_repair_truncate_bedrock", TRUE))),
+  normalize_texture = isTRUE(as.logical(cfg_get("soil_repair_normalize_texture", TRUE))),
+  saturation_gap = isTRUE(as.logical(cfg_get("soil_repair_saturation_gap", TRUE))),
+  bulk_density_floor = isTRUE(as.logical(cfg_get("soil_repair_bulk_density_floor", TRUE))),
+  site_spacing = isTRUE(as.logical(cfg_get("soil_repair_site_spacing", TRUE))),
+  compact_slmh = isTRUE(as.logical(cfg_get("soil_repair_compact_slmh", TRUE)))
+)
 WEATHER_REPAIR_INVERSION_METHOD <- as.character(cfg_get("weather_repair_inversion_method", "neighbor"))
 WEATHER_REPAIR_MAX_INVERSION_C <- as.numeric(cfg_get("weather_repair_max_inversion_c", 2.0))
 AGERA5_CACHE_ONLY <- isTRUE(as.logical(cfg_get("agera5_cache_only", FALSE)))
@@ -987,11 +1030,14 @@ is_wth_valid <- function(id, dir, end_yr, start_yr = NULL) {
     cache$started <- proc.time()[[3]]
     assign("weather_validation_cache", cache, envir = scope)
   }
+  repair_inversions <- isTRUE(get0("REPAIR_WEATHER_TEMPERATURE_INVERSIONS", ifnotfound = FALSE, inherits = TRUE))
   key <- paste(path, info$size, as.numeric(info$mtime), start_yr, end_yr,
-               WEATHER_VALIDATION_END_DATE, paste(weather_required_columns(), collapse = ","), sep = "|")
+               WEATHER_VALIDATION_END_DATE, paste(weather_required_columns(), collapse = ","),
+               repair_inversions, sep = "|")
   if (exists(key, cache, inherits = FALSE)) return(cache[[key]])
   valid <- cropmodeldata::is_wth_valid(path, end_year = end_yr, start_year = start_yr,
-    end_date = WEATHER_VALIDATION_END_DATE, required_columns = weather_required_columns())
+    end_date = WEATHER_VALIDATION_END_DATE, required_columns = weather_required_columns(),
+    allow_temperature_inversion = !repair_inversions)
   cache[[key]] <- valid
   cache$count <- cache$count + 1L
   if (cache$count %% 100L == 0L) message(sprintf(
@@ -1061,12 +1107,14 @@ weather_input_issue <- function(id) {
   if (!file.exists(f)) return(paste0(basename(f), " is missing"))
   if (file.info(f)$size == 0) return(paste0(basename(f), " is empty"))
   required <- weather_required_columns()
+  repair_inversions <- isTRUE(get0("REPAIR_WEATHER_TEMPERATURE_INVERSIONS", ifnotfound = FALSE, inherits = TRUE))
   if (!cropmodeldata::is_wth_valid(
     f,
     end_year = WEATHER_END_YEAR,
     start_year = WEATHER_START_YEAR,
     end_date = WEATHER_VALIDATION_END_DATE,
-    required_columns = required
+    required_columns = required,
+    allow_temperature_inversion = !repair_inversions
   )) {
     return(sprintf("%s has missing or invalid required forcing (%s)",
                    basename(f), paste(required, collapse = "/")))
@@ -1438,6 +1486,7 @@ if (nzchar(.fallback_mask) && !grepl("^([A-Za-z]:|/|\\\\)", .fallback_mask))
  .fallback_repair_config <- setNames(lapply(c("repair_weather_missing_values","repair_weather_date_gaps","repair_weather_temperature_inversions","weather_repair_max_gap_days","weather_repair_window_days","weather_repair_variables","weather_repair_inversion_method","weather_repair_max_inversion_c"), function(k) cfg_get(k, NULL)), c("repair_weather_missing_values","repair_weather_date_gaps","repair_weather_temperature_inversions","weather_repair_max_gap_days","weather_repair_window_days","weather_repair_variables","weather_repair_inversion_method","weather_repair_max_inversion_c"))
 .fallback_options <- list(
   repair = function(directory, ids) cropmodeldata::repair_fallback_weather(directory, ids, .fallback_repair_config),
+  allow_temperature_inversion = !isTRUE(REPAIR_WEATHER_TEMPERATURE_INVERSIONS),
   enabled = isTRUE(as.logical(cfg_get("input_fallback_enabled", FALSE))),
   mode = as.character(cfg_get("input_fallback_mode", "nearest_valid_land")),
   search_step_m = as.numeric(cfg_get("input_fallback_search_step_m", 50)),
@@ -1463,6 +1512,8 @@ boundary_sf <- NULL
 can_reuse_derived <- !USE_EXISTING_POINT_SHAPEFILE &&
   ((USE_CROPLAND_MASK && REUSE_CROPLAND_GRID) ||
    (USE_MASTER_GRID && REUSE_MASTER_GRID)) && file.exists(POINT_SHAPEFILE_PATH)
+if(!is.null(SAMPLING_STRATEGY)) can_reuse_derived <- can_reuse_derived &&
+  all(file.exists(paste0(tools::file_path_sans_ext(POINT_SHAPEFILE_PATH),c(".cells.gpkg",".sampling.json"))))
 if (can_reuse_derived) {
   candidate_grid <- st_read(POINT_SHAPEFILE_PATH, quiet = TRUE)
   master_fields_ok <- !USE_MASTER_GRID ||
@@ -1481,6 +1532,10 @@ if (is.null(gridfile) && USE_EXISTING_POINT_SHAPEFILE) {
   message(sprintf("Using existing point shapefile: %s", EXISTING_POINT_SHAPEFILE_PATH))
   gridfile <- load_existing_points(EXISTING_POINT_SHAPEFILE_PATH, POINT_SHAPEFILE_PATH,
                                    id_col = POINT_ID_COLUMN, lat_col = LAT_COLUMN, lon_col = LONG_COLUMN)
+  if(!is.null(SAMPLING_STRATEGY) && (!("samp_meth" %in% names(gridfile)) ||
+     !all(gridfile$samp_meth==SAMPLING_STRATEGY) ||
+     !all(file.exists(paste0(tools::file_path_sans_ext(POINT_SHAPEFILE_PATH),c(".cells.gpkg",".sampling.json"))))))
+    stop("Existing points must carry matching sampling_strategy and both sampling sidecars; set use_existing_point_shapefile=false to generate them")
 } else if (is.null(gridfile)) {
   BOUNDARY_SHAPEFILE_PATH <- file.path(SHAPEFILE_DIR, BOUNDARY_SHAPEFILE_NAME)
   
@@ -1525,6 +1580,10 @@ if (is.null(gridfile) && USE_EXISTING_POINT_SHAPEFILE) {
       phase_col = MASTER_GRID_PHASE_COL,
       grid_boundary_selection = GRID_BOUNDARY_SELECTION, boundary_shape = boundary_sf
     )
+  } else if(!is.null(SAMPLING_STRATEGY)) {
+    gridfile <- create_master_grid_points(boundary_sf,GRID_SPACING_METERS,raw_grid_path,
+      grid_crs=SAMPLING_CELL_CRS,origin_x=MASTER_GRID_ORIGIN_X,origin_y=MASTER_GRID_ORIGIN_Y,
+      grid_boundary_selection=GRID_BOUNDARY_SELECTION)
   } else {
     message(sprintf("Generating independent grid points at %sm spacing from boundary: %s",
                     GRID_SPACING_METERS, BOUNDARY_SHAPEFILE_NAME))
@@ -1533,7 +1592,13 @@ if (is.null(gridfile) && USE_EXISTING_POINT_SHAPEFILE) {
   }
 }
 
-if (USE_CROPLAND_MASK && !("crop_pct" %in% names(gridfile))) {
+if(!is.null(SAMPLING_STRATEGY) && !USE_EXISTING_POINT_SHAPEFILE && !("samp_meth" %in% names(gridfile))) {
+  gridfile <- cropmodelruntime::build_sampling_grid(gridfile,
+    resolve_config_path(CROPLAND_RASTER_FILE,CODE_ROOT_DIR),GRID_SPACING_METERS,CROPLAND_CLASSES,
+    strategy=SAMPLING_STRATEGY,strata=SAMPLING_STRATA,min_fraction=CROPLAND_MIN_FRACTION,
+    boundary=boundary_sf,clip_to_boundary=CROPLAND_CLIP_TO_BOUNDARY,cell_crs=SAMPLING_CELL_CRS,
+    output_path=POINT_SHAPEFILE_PATH,mask_year=SAMPLING_MASK_YEAR)$points
+} else if (USE_CROPLAND_MASK && !("crop_pct" %in% names(gridfile))) {
   gridfile <- apply_cropland_mask(
     points_sf = gridfile,
     raster_file = CROPLAND_RASTER_FILE,
@@ -1959,6 +2024,91 @@ if (RUN_STEP_1_SOILS) {
                         id_col = POINT_ID_COLUMN,
                         lat_col = LAT_COLUMN, long_col = LONG_COLUMN)
   } else { stop("Unknown SOIL_SOURCE") }
+
+  apply_soil_repairs <- function(sol_dir, target_ids = NULL, combined_sol = NULL) {
+    if (!isTRUE(REPAIR_SOIL_PROFILES)) return(invisible(NULL))
+    targets <- character(0)
+    if (nzchar(sol_dir) && dir.exists(sol_dir)) {
+      if (is.null(target_ids)) {
+        targets <- sort(list.files(sol_dir, pattern = "\\.SOL$", full.names = TRUE))
+      } else {
+        cand <- file.path(sol_dir, paste0(unique(as.character(target_ids)), ".SOL"))
+        targets <- cand[file.exists(cand)]
+      }
+    }
+    log_dir <- if (nzchar(sol_dir) && dir.exists(sol_dir)) sol_dir else dirname(combined_sol)
+    repair_log <- file.path(log_dir, "soil_repair.log")
+    tmp_dir <- tempfile("soil_repair_")
+    dir.create(tmp_dir, recursive = TRUE, showWarnings = FALSE)
+    on.exit(unlink(tmp_dir, recursive = TRUE, force = TRUE), add = TRUE)
+
+    repaired_files <- 0L
+    total_changes <- 0L
+    failed_files <- 0L
+    log_lines <- character(0)
+
+    repair_one <- function(src_path) {
+      out_path <- file.path(tmp_dir, basename(src_path))
+      res <- tryCatch(
+        cropmodeldata::repair_input_quality(
+          src_path, "soil", output_path = out_path,
+          policy = SOIL_REPAIR_POLICY, in_place = FALSE
+        ),
+        error = function(e) list(.err = conditionMessage(e))
+      )
+      if (!is.null(res$.err)) {
+        failed_files <<- failed_files + 1L
+        log_lines <<- c(log_lines, sprintf("%s: ERROR %s", basename(src_path), res$.err))
+        return(invisible(NULL))
+      }
+      n_changes <- length(res$changes)
+      if (n_changes > 0L && file.exists(out_path)) {
+        file.copy(out_path, src_path, overwrite = TRUE)
+        repaired_files <<- repaired_files + 1L
+        total_changes <<- total_changes + n_changes
+        log_lines <<- c(log_lines, sprintf("%s: %d change(s)", basename(src_path), n_changes))
+      }
+    }
+
+    for (src in targets) repair_one(src)
+
+    if (!is.null(combined_sol) && nzchar(combined_sol)) {
+      if (length(targets) > 0L) {
+        all_sol <- sort(list.files(sol_dir, pattern = "\\.SOL$", full.names = TRUE))
+        out_con <- file(combined_sol, open = "wt", encoding = "UTF-8")
+        tryCatch({
+          cat("*SOILS: Combined\n", file = out_con)
+          for (f in all_sol) {
+            ls <- readLines(f, warn = FALSE, encoding = "UTF-8")
+            starts <- grep("^\\*", ls)
+            if (length(starts) > 0L) {
+              start <- if (length(starts) >= 2L && grepl("^\\*SOILS", ls[starts[1L]], ignore.case = TRUE)) starts[2L] else starts[1L]
+              writeLines(ls[start:length(ls)], out_con)
+            }
+          }
+        }, finally = close(out_con))
+      } else if (file.exists(combined_sol)) {
+        repair_one(combined_sol)
+      }
+    }
+
+    if (length(log_lines) > 0L) {
+      cat(paste0(log_lines, "\n"), file = repair_log, append = TRUE)
+    }
+    message(sprintf(
+      "Soil profile repair complete: %d file(s) modified (%d change(s)), %d failed. Log: %s",
+      repaired_files, total_changes, failed_files, repair_log
+    ))
+  }
+
+  if (isTRUE(REPAIR_SOIL_PROFILES)) {
+    .combined_target <- if ((SOIL_SOURCE %in% PER_POINT_SOIL) || file.exists(soilfile_DSSAT)) soilfile_DSSAT else NULL
+    apply_soil_repairs(
+      sol_dir = individual_sol_output_folder,
+      target_ids = as.character(gridfile[[POINT_ID_COLUMN]]),
+      combined_sol = .combined_target
+    )
+  }
 }
 
 #-----------------------------------------------------------------------
@@ -2188,7 +2338,7 @@ if (RUN_STEP_2_WEATHER) {
       
       .outcomes <- cropmodeldata::provider_outcomes(output_dir)
       .outside <- as.character(points_to_process[[POINT_ID_COLUMN]])
-      .outside <- .outside[vapply(.outside, function(id) identical(.outcomes[[id]]$status, "outside_coverage"), logical(1))]
+      .outside <- .outside[vapply(.outside, function(id) isTRUE(.outcomes[[id]]$status %in% c("outside_coverage", "no_data")), logical(1))]
       if (length(.outside)) {
         save_unresolvable_point_ids(weather_unresolvable_file, .outside, "outside_coverage")
         remove_unresolvable_point_ids(weather_retryable_file, .outside)
@@ -2587,7 +2737,15 @@ create_folders_and_files <- function(i) {
     # header, so a global replace would corrupt it. Anything unexpected (bad
     # coord, width overflow) leaves the placeholder untouched: never fatal.
     content <- tryCatch({
-      # Accept either placeholder order; XCRD must be longitude in templates.
+      field_rows <- FALSE
+      for (j in seq_along(content)) {
+        line <- content[j]
+        if (grepl("^[@*]", line)) {
+          field_rows <- startsWith(line, "@L") && grepl("XCRD", line) && grepl("YCRD", line)
+        } else if (field_rows && grepl("^ *[0-9]+$", substr(line, 1, 2))) {
+          content[j] <- paste0(substr(line, 1, 2), "       LONGITUDE        LATITUDE", substring(line, 35))
+        }
+      }
       fld_idx <- which(grepl("LATITUDE", content, fixed = TRUE) &
                        grepl("LONGITUDE", content, fixed = TRUE))
       if (length(fld_idx) >= 1) {
@@ -2615,6 +2773,7 @@ create_folders_and_files <- function(i) {
         }
         s_lat <- if (is.finite(lat)) fit(lat, 8, 3) else NULL  # "LATITUDE"  = 8
         s_lon <- if (is.finite(lon)) fit(lon, 9, 3) else NULL  # "LONGITUDE" = 9
+        if (is.null(s_lat) || is.null(s_lon)) stop("Missing field coordinates for ", ID)
         s_ele <- fit(elev, 4, 0)                               # "ELEV"      = 4
         for (field_line_idx in fld_idx) {
           line <- content[field_line_idx]
@@ -2625,7 +2784,7 @@ create_folders_and_files <- function(i) {
         }
       }
       content
-    }, error = function(e) content)
+    })
 
     con <- file(file.path(ID, paste0(ID, ".", tools::file_ext(TEMPLATE_FILE_NAME))), open = "w", encoding = "UTF-8")
     writeLines(content, con = con)
@@ -2815,7 +2974,9 @@ if (RUN_DSSAT_EXECUTION) {
     keep_cols <- intersect(c(
       POINT_ID_COLUMN, "MROW", "MCOL", "MSPACE_M", "SAMP_M", "NEST_F",
       "crop_frac", "crop_pct", "crop_pt", "crop_ha", "cell_ha", "full_ha",
-      "orig_lat", "orig_lon", "anchor_mv", "anchor_km"
+      "orig_lat", "orig_lon", "anchor_mv", "anchor_km",
+      "cell_id", "samp_meth", "samp_ver", "stratum", "sample_n",
+      "weight_ha", "cell_crop", "known_frac"
     ), names(point_attrs))
     if (length(keep_cols) > 1) {
       point_attrs <- point_attrs[, keep_cols, drop = FALSE]

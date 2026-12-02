@@ -213,5 +213,34 @@
   "cropmodel_data.input_quality": [
     "audit_input_quality",
     "repair_input_quality"
+  ],
+  "cropmodel_data.sampling_records": [
+    "sampling_provenance",
+    "read_sampling_record",
+    "write_sampling_record"
+  ],
+  "cropmodel_data.soilgrids_cache": [
+    "prepare_soilgrids_cache",
+    "download_soilgrids_cache"
+  ],
+  "cropmodel_data.input_lock": [
+    "acquire_input_lock",
+    "release_input_lock"
+  ],
+  "cropmodel_data.spatial_fallback": [
+    "repair_fallback_weather",
+    "record_provider_outcome",
+    "spatial_fallback_provider",
+    "nearest_land_candidates",
+    "nearest_input_candidates",
+    "provider_outcomes",
+    "fallback_policy_key"
+  ],
+  "cropmodel_data.weather_solar": [
+    "extraterrestrial_radiation",
+    "estimate_srad_bristow_campbell"
+  ],
+  "cropmodel_data.input_dataset_repair": [
+    "repair_input_dataset"
   ]
 }

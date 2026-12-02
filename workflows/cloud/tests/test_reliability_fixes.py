@@ -153,3 +153,92 @@ def test_workflow_rejects_mutable_environment_and_bad_dependencies(tmp_path):
     with pytest.raises(ValueError,match='immutable'): workflow.validate_workflow(spec)
     spec=plan(source);spec['stages'][0]['needs']=['compare']
     with pytest.raises(ValueError,match='Dependencies'): workflow.validate_workflow(spec)
+
+
+def test_admission_retries_transient_404_lease_race(monkeypatch):
+    monkeypatch.setattr(admission.cli, 'ensure_gcs_bucket', lambda *a: 'gs://shared')
+    monkeypatch.setattr(admission.time, 'sleep', lambda *_: None)
+    attempt = {'cp': 0, 'cat': 0}
+
+    def fake(cmd, **kw):
+        if cmd[1:3] == ['storage', 'cp'] and '--if-generation-match=0' in cmd:
+            attempt['cp'] += 1
+            if attempt['cp'] <= 2:
+                return subprocess.CompletedProcess(cmd, 1, '', 'PreconditionFailed')
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+        if cmd[1:4] == ['storage', 'objects', 'describe']:
+            if attempt['cp'] == 1:
+                assert kw.get('check', True) is False
+                return subprocess.CompletedProcess(cmd, 1, '', 'HTTPError 404: No such object')
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(dict(generation='9')), '')
+        if cmd[1:3] == ['storage', 'cat']:
+            attempt['cat'] += 1
+            assert kw.get('check', True) is False
+            return subprocess.CompletedProcess(cmd, 1, '', 'HTTPError 404: No such object')
+        if cmd[1:4] == ['compute', 'instances', 'list']:
+            return subprocess.CompletedProcess(cmd, 0, json.dumps([]), '')
+        return subprocess.CompletedProcess(cmd, 0, '', '')
+
+    monkeypatch.setattr(admission.cli, 'run_command', fake)
+    with admission.admit('fake', 'p', 'region', 16, max_cpus=98, max_workers=12):
+        pass
+    assert attempt['cp'] == 3 and attempt['cat'] == 1
+
+
+def test_admission_serializes_threads_and_honors_explicit_quota(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import time as py_time
+    import job_controller as controller
+
+    monkeypatch.setattr(admission.cli, 'ensure_gcs_bucket', lambda *a: 'gs://shared')
+    active_inside = 0
+    max_overlap = 0
+    guard = threading.Lock()
+    lease_held = False
+
+    def fake(cmd, **kw):
+        nonlocal lease_held
+        if cmd[1:3] == ['storage', 'cp']:
+            if lease_held:
+                return subprocess.CompletedProcess(cmd, 1, '', 'busy')
+            lease_held = True
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+        if cmd[1:4] == ['storage', 'objects', 'describe']:
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(dict(generation='11')), '')
+        if cmd[1:3] == ['storage', 'rm']:
+            lease_held = False
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+        if cmd[1:4] == ['compute', 'instances', 'list']:
+            vms = [dict(name=f'cmw-{i}', status='RUNNING', machineType='c2d-highcpu-16') for i in range(5)]
+            vms.append(dict(name='cropmodel-orch-abc', status='RUNNING', machineType='e2-standard-2'))
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(vms), '')
+        return subprocess.CompletedProcess(cmd, 0, '', '')
+
+    monkeypatch.setattr(admission.cli, 'run_command', fake)
+
+    # Default quota (28) still blocks 6th c2d-highcpu-16 or >16 on validate_resources
+    with pytest.raises(ValueError):
+        controller.validate_resources('c2d-highcpu-16', 6)
+    assert controller.validate_resources('c2d-highcpu-16', 6, max_cpus=98, max_workers=12) == 16
+
+    # CROPMODEL_MAX_CPUS still acts as downward hard cap even with explicit opt-in
+    monkeypatch.setenv('CROPMODEL_MAX_CPUS', '90')
+    with pytest.raises(RuntimeError, match='Project admission denied'):
+        with admission.admit('fake', 'p', 'region', 16, max_cpus=98, max_workers=12):
+            pass
+    monkeypatch.delenv('CROPMODEL_MAX_CPUS', raising=False)
+
+    def worker():
+        nonlocal active_inside, max_overlap
+        with admission.admit('fake', 'p', 'region', 16, max_cpus=98, max_workers=12):
+            with guard:
+                active_inside += 1
+                max_overlap = max(max_overlap, active_inside)
+            py_time.sleep(0.01)
+            with guard:
+                active_inside -= 1
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(lambda _: worker(), range(6)))
+    assert max_overlap == 1

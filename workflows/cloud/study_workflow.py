@@ -37,11 +37,24 @@ def validate_workflow(spec):
         for name in stage.get('outputs',[]):
             if Path(name).is_absolute() or '..' in Path(name).parts: raise ValueError('Unsafe output path')
         resources=stage.get('resources',{})
+        cloud_cfg=stage.get('cloud',{})
+        stage_provider=cloud_cfg.get('provider','gcp')
         try:
             from .job_controller import validate_resources
+            from .oci_provider import OCI_DEFAULT_SHARDED_MACHINE
         except ImportError:
             from job_controller import validate_resources
-        validate_resources(resources.get('machine_type','c2d-highcpu-4'),int(resources.get('max_concurrent_vms',1)))
+            from oci_provider import OCI_DEFAULT_SHARDED_MACHINE
+        default_machine=OCI_DEFAULT_SHARDED_MACHINE if stage_provider=='oci' else 'c2d-highcpu-4'
+        validate_resources(
+            resources.get('machine_type',default_machine),
+            int(resources.get('max_concurrent_vms',1)),
+            max_cpus=cloud_cfg.get('max_cpus'),
+            max_workers=cloud_cfg.get('max_workers'),
+            provider=stage_provider,
+            ocpus=cloud_cfg.get('ocpus'),
+            memory_gb=cloud_cfg.get('memory_gb'),
+        )
         for key in ('memory_mb','result_bytes','boot_disk_gb'):
             if not isinstance(resources.get(key),int) or resources[key]<=0: raise ValueError('Declare positive '+key)
         if stage['kind']!='simulation':
@@ -141,11 +154,14 @@ def execute_stage(stage,files,directory):
         from job_controller import submit_job
     try:
         from .payload_builder import submit_sharded_job
+        from .oci_provider import OCI_DEFAULT_SHARDED_MACHINE
     except ImportError:
         from payload_builder import submit_sharded_job
+        from oci_provider import OCI_DEFAULT_SHARDED_MACHINE
     resources=stage['resources']
     cloud=dict(stage.get('cloud',{}))
-    cloud.update(machine_type=resources.get('machine_type','c2d-highcpu-4'),
+    default_machine=OCI_DEFAULT_SHARDED_MACHINE if cloud.get('provider','gcp')=='oci' else 'c2d-highcpu-4'
+    cloud.update(machine_type=resources.get('machine_type',default_machine),
         boot_disk_gb=resources['boot_disk_gb'],weather_on_disk=True,results_on_disk=True)
     if stage['kind']=='simulation':
         report=submit_sharded_job(output_dir=directory,num_shards=resources.get('shards',1),

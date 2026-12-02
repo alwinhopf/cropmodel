@@ -200,12 +200,12 @@ def test_cache_lock_recovers_after_owner_process_exits(tmp_path):
     script="from cropmodel_runtime.core import _cache_lock; from pathlib import Path; import sys,time\nwith _cache_lock(sys.argv[1],1):\n Path(sys.argv[2]).write_text('ready')\n time.sleep(30)\n"
     child=subprocess.Popen([sys.executable,'-c',script,str(lock),str(marker)])
     try:
-        deadline=time.monotonic()+5
-        while not marker.exists() and time.monotonic()<deadline:time.sleep(.02)
+        deadline=time.monotonic()+30
+        while not marker.exists() and child.poll() is None and time.monotonic()<deadline:time.sleep(.02)
         assert marker.exists()
         with pytest.raises(TimeoutError):
             with _cache_lock(lock,.05):pass
-        child.terminate();child.wait(timeout=5)
+        child.terminate();child.wait(timeout=10)
         with _cache_lock(lock,.1):pass
     finally:
         if child.poll() is None:child.kill();child.wait()

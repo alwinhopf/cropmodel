@@ -137,6 +137,21 @@ def _ssks_cmhr(ksat: float) -> float:
 # --------------------------------------------------------------------------- #
 # 2. DSSAT .SOL formatter (mirrors soil_soilgrids_online._format_dssat_sol_file)
 # --------------------------------------------------------------------------- #
+def _format_conductivity(value):
+    value = float(value)
+    if not np.isfinite(value) or value == -99:
+        return "  -99"
+    if value < 0:
+        raise ValueError("Negative conductivity")
+    for digits in range(4, -1, -1):
+        token = f"{value:.{digits}f}"
+        if token.startswith("0."):
+            token = token[1:]
+        if len(token) <= 5 and (value == 0 or float(token) > 0):
+            return token.rjust(5)
+    raise ValueError("Conductivity cannot be represented in the soil field")
+
+
 def _format_dssat_sol_file(site_data: pd.DataFrame, output_dir: str,
                            source_tag: str = "p50",
                            source_name: str = "POLARIS v1.0") -> None:
@@ -153,6 +168,8 @@ def _format_dssat_sol_file(site_data: pd.DataFrame, output_dir: str,
     if (site_data["bd"] <= 0).any() or ((site_data[["clay", "silt"]] < 0) | (site_data[["clay", "silt"]] > 100)).any().any():
         raise ValueError("Invalid POLARIS bulk density or texture; no profile published")
 
+    if (site_data["clay"] + site_data["silt"] > 100).any():
+        raise ValueError("POLARIS clay + silt exceeds 100 percent")
     hydraulic = site_data[["SLLL", "SDUL", "SSAT"]].to_numpy(dtype=float)
     if (not len(hydraulic) or not np.isfinite(hydraulic).all() or
             ((hydraulic[:, 0] < 0) | (hydraulic[:, 0] >= hydraulic[:, 1]) |
@@ -170,7 +187,7 @@ def _format_dssat_sol_file(site_data: pd.DataFrame, output_dir: str,
         "",
         f"*{soil_id[:10]:<10s}  POLARIS       {lat:9.3f} {lon:9.3f}",
         "@SITE        COUNTRY          LAT     LONG SCS FAMILY",
-        f" {soil_id[:11]:<11s} USA           {lat:9.3f} {lon:9.3f} ",
+        f" {soil_id[:11]:<11s} {'USA':<11s} {lat:8.3f} {lon:8.3f} ",
         "@ SCOM  SALB  SLU1  SLDR  SLRO  SLNF  SLPF  SMHB  SMPX  SMKE",
         "    BN   .13     6    .6    73     1     1 IB001 IB001 IB001",
         "@  SLB  SLMH  SLLL  SDUL  SSAT  SRGF  SSKS  SBDM  SLOC  SLCL  SLSI  SLCF  SLNI  SLHW  SLHB  SCEC  SADC",
@@ -186,7 +203,7 @@ def _format_dssat_sol_file(site_data: pd.DataFrame, output_dir: str,
         lines.append(
             f"{int(layer['depth_bottom']):6d}   -99"
             f" {layer['SLLL']:5.3f} {layer['SDUL']:5.3f} {layer['SSAT']:5.3f}"
-            f" {srgf:5.2f} {layer['SSKS']:5.1f} {layer['bd']:5.2f} {layer['oc_pct']:5.2f}"
+            f" {srgf:5.2f} {_format_conductivity(layer['SSKS'])} {layer['bd']:5.2f} {layer['oc_pct']:5.2f}"
             f" {layer['clay']:5.1f} {layer['silt']:5.1f}   -99"
             f"   -99 {slhw:5.1f}   -99   -99   -99"
         )
@@ -338,6 +355,68 @@ def _fetch_polaris(gridfile, id_col: str, stat: str,
                         "value": val,
                     })
     result = pd.DataFrame(records)
+    # Fallback (+1e-4 deg) for points within 1e-3 deg of an integer tile seam
+    # that returned all-masked values from the primary tile.
+    if not result.empty:
+        seam_idxs = [
+            i for i, (la, lo) in enumerate(zip(lats, lons))
+            if abs(lo - round(lo)) <= 1e-3 or abs(la - round(la)) <= 1e-3
+        ]
+        if seam_idxs:
+            nan_ids = {
+                uid for uid in result.groupby("ID")["value"].apply(lambda s: s.isna().all()).loc[lambda s: s].index
+            }
+            retry_idxs = [i for i in seam_idxs if ids[i] in nan_ids]
+            if retry_idxs:
+                fb_tiles: Dict[str, List[int]] = {}
+                fb_coords: Dict[int, tuple] = {}
+                for i in retry_idxs:
+                    fx = float(lons[i]) + (1e-4 if abs(lons[i] - round(lons[i])) <= 1e-3 else 0.0)
+                    fy = float(lats[i]) + (1e-4 if abs(lats[i] - round(lats[i])) <= 1e-3 else 0.0)
+                    fb_coords[i] = (fx, fy)
+                    fb_tiles.setdefault(_polaris_tile(fy, fx), []).append(i)
+                fb_records = []
+                for tile, idxs in fb_tiles.items():
+                    pts = [fb_coords[i] for i in idxs]
+                    for var in _VARS:
+                        for d, dlabel in enumerate(_DEPTH_LABELS):
+                            sampled = None
+                            retries = _polaris_positive_option('POLARIS_RETRIES', 3)
+                            for attempt in range(retries):
+                                try:
+                                    src_path = _tile_source(var, stat, dlabel, tile, cache_dir)
+                                    from contextlib import nullcontext
+                                    from .provider_cache import cache_file_lock
+                                    guard = nullcontext() if src_path.startswith('/vsicurl/') else cache_file_lock(src_path + '.lock')
+                                    with guard:
+                                        with rasterio.Env(GDAL_HTTP_CONNECTTIMEOUT='10',
+                                                GDAL_HTTP_TIMEOUT=str(_polaris_positive_option('POLARIS_TIMEOUT_SEC', 45)),
+                                                GDAL_HTTP_MAX_RETRY='0', GDAL_DISABLE_READDIR_ON_OPEN='EMPTY_DIR'), rasterio.open(src_path) as src:
+                                            sampled = list(src.sample(_polaris_sample_points(src, pts), masked=True))
+                                    break
+                                except Exception:
+                                    if attempt < retries - 1:
+                                        import time
+                                        time.sleep(min(2**attempt, 4))
+                            if sampled is None:
+                                continue
+                            for k, cell in zip(idxs, sampled):
+                                v = cell[0] if cell is not None else None
+                                val = float("nan") if (v is None or np.ma.is_masked(v)) else _backtransform(var, float(v))
+                                fb_records.append({
+                                    "ID": ids[k], "prop": var,
+                                    "depth_bottom": _DEPTH_BOTTOMS[d],
+                                    "depth_center": _DEPTH_CENTERS[d],
+                                    "value": val,
+                                })
+                if fb_records:
+                    fb_df = pd.DataFrame(fb_records)
+                    filled_ids = set(fb_df.loc[fb_df["value"].notna(), "ID"])
+                    if filled_ids:
+                        result = pd.concat(
+                            [result[~result["ID"].isin(filled_ids)], fb_df[fb_df["ID"].isin(filled_ids)]],
+                            ignore_index=True,
+                        )
     result.attrs["retryable_ids"] = retryable_ids
     return result
 
@@ -410,8 +489,7 @@ def process_soils_polaris(
                     mapping_frames.append(pd.read_csv(mapping, dtype=str)); os.unlink(mapping)
             if mapping_frames:
                 merged = pd.concat(mapping_frames, ignore_index=True).drop_duplicates(id_col, keep="last")
-                stage = soilfile_csv_path + f".{os.getpid()}.tmp"
-                merged.to_csv(stage, index=False); os.replace(stage, soilfile_csv_path)
+                _publish_mapping(merged, soilfile_csv_path, output_sol_dir)
         return
 
     long_df = _fetch_polaris(gridfile, id_col, stat, cache_dir)
@@ -453,9 +531,7 @@ def process_soils_polaris(
     final_df = wide.merge(coords, on="ID", how="inner")
 
     # 1. mapping CSV (point ID == soil ID, like the other gridded sources)
-    pd.DataFrame({id_col: grid_wgs84[id_col].values,
-                  "SOIL_ID": grid_wgs84[id_col].values}).to_csv(
-        soilfile_csv_path, index=False)
+    successful_ids = []
 
     # 2. per-point .SOL files with error logging
     os.makedirs(output_sol_dir, exist_ok=True)
@@ -472,6 +548,7 @@ def process_soils_polaris(
                 sand=r["sand"], clay=r["clay"], om_pct=r["om"], provenance=True)), axis=1)
             subset = pd.concat([subset, lim], axis=1)
             _format_dssat_sol_file(subset, output_sol_dir, source_tag=stat)
+            successful_ids.append(uid)
             success += 1
         except Exception as exc:
             print(f"SKIPPED: ID {uid} | {exc}")
@@ -479,5 +556,21 @@ def process_soils_polaris(
                 lf.write(f"ID: {uid} | Error: {exc}\n")
             errors += 1
 
+    _publish_mapping(pd.DataFrame({id_col: successful_ids, "SOIL_ID": successful_ids}), soilfile_csv_path, output_sol_dir)
     print(f"POLARIS processing complete. Success: {success}, Errors: {errors}")
     print(f"See {log_path} for any skipped points.")
+
+
+def _publish_mapping(frame, path, output_sol_dir):
+    """Publish only existing validated profiles; preserve old mapping on failure."""
+    import tempfile
+    from .soil_validation import soil_file_issue
+    frame = frame[frame["SOIL_ID"].map(lambda uid: soil_file_issue(os.path.join(output_sol_dir, f"{uid}.SOL")) is None)]
+    fd, stage = tempfile.mkstemp(prefix=".polaris-map-", dir=os.path.dirname(os.path.abspath(path)))
+    os.close(fd)
+    try:
+        frame.to_csv(stage, index=False)
+        os.replace(stage, path)
+    finally:
+        if os.path.exists(stage):
+            os.unlink(stage)

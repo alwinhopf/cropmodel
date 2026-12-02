@@ -382,7 +382,12 @@ def build_payload(
 
     for name in ("dssat_worker.py", "cloud_io.py", "artifact_contract.py"):
         mapping[name] = cloud_dir / name
-    for name in ("worker_startup.sh", "worker_shutdown.sh", "job_controller.py", "cloud_runner.py", "payload_builder.py", "artifact_contract.py", "resource_admission.py", "input_acceptance.py"):
+    for name in (
+        "worker_startup.sh", "worker_shutdown.sh",
+        "oci_worker_startup.sh", "oci_worker_shutdown.sh", "oci_provider.py",
+        "job_controller.py", "cloud_runner.py", "payload_builder.py",
+        "artifact_contract.py", "resource_admission.py", "input_acceptance.py",
+    ):
         if (cloud_dir / name).is_file():
             mapping[f"orchestration/{name}"] = cloud_dir / name
 
@@ -800,29 +805,64 @@ def submit_sharded_job(
     output_dir: Path | str,
     num_shards: int,
     max_concurrent_vms: int = 1,
-    machine_type: str = "c2d-highcpu-4",
+    machine_type: str | None = None,
     project_id: str | None = None,
-    region: str = "europe-west1",
-    zone: str = "europe-west1-b",
+    region: str | None = None,
+    zone: str | None = None,
     timeout_seconds: int = 7200,
     spot_retries: int = 2,
     checkpoint_interval: int = 120,
     collection_timeout_seconds: int = 600,
     weather_on_disk: bool = False,
     results_on_disk: bool = False,
-    boot_disk_gb: int = 30,
+    boot_disk_gb: int | None = None,
     store_results_in_cloud: bool = False,
     bucket_name: str | None = None,
     orchestrate_in_cloud: bool = False,
-    orchestrator_machine_type: str = "e2-small",
+    orchestrator_machine_type: str | None = None,
     orchestrator_zone: str | None = None,
     orchestrator_spot: bool = False,
-    orchestrator_boot_disk_gb: int = 30,
+    orchestrator_boot_disk_gb: int | None = None,
     wait_for_orchestrator: bool = False,
     wait_for_instances_pattern: str | None = None,
+    max_cpus: int | None = None,
+    max_workers: int | None = None,
+    provider: str = "gcp",
+    compartment_id: str | None = None,
+    tenancy_id: str | None = None,
+    subnet_id: str | None = None,
+    image_id: str | None = None,
+    ocpus: int | None = None,
+    memory_gb: int | None = None,
+    ssh_key_file: Path | str | None = None,
+    oci_config: Path | str | None = None,
+    oci_profile: str | None = None,
+    preemptible: bool = True,
     **build_kwargs: Any,
 ) -> dict[str, Any]:
-    """Build sharded payloads, run them across bounded Spot VMs, and merge outputs."""
+    """Build sharded payloads, run them across bounded Spot/preemptible VMs, and merge outputs."""
+    try:
+        from .oci_provider import (
+            OCI_DEFAULT_ORCHESTRATOR_MACHINE,
+            OCI_DEFAULT_SHARDED_MACHINE,
+            OCI_MIN_BOOT_DISK_GB,
+            normalize_provider,
+        )
+    except ImportError:
+        from oci_provider import (
+            OCI_DEFAULT_ORCHESTRATOR_MACHINE,
+            OCI_DEFAULT_SHARDED_MACHINE,
+            OCI_MIN_BOOT_DISK_GB,
+            normalize_provider,
+        )
+    prov = normalize_provider(provider)
+    resolved_machine = machine_type or (OCI_DEFAULT_SHARDED_MACHINE if prov == "oci" else "c2d-highcpu-4")
+    resolved_region = region if prov == "oci" else (region or "europe-west1")
+    resolved_zone = zone if prov == "oci" else (zone or "europe-west1-b")
+    resolved_boot = (OCI_MIN_BOOT_DISK_GB if prov == "oci" else 30) if boot_disk_gb is None else int(boot_disk_gb)
+    resolved_orch_machine = orchestrator_machine_type or (OCI_DEFAULT_ORCHESTRATOR_MACHINE if prov == "oci" else "e2-small")
+    resolved_orch_boot = (OCI_MIN_BOOT_DISK_GB if prov == "oci" else 30) if orchestrator_boot_disk_gb is None else int(orchestrator_boot_disk_gb)
+
     if orchestrate_in_cloud:
         try:
             from .orchestrator import submit_orchestrated_sharded_job
@@ -832,25 +872,38 @@ def submit_sharded_job(
             output_dir=output_dir,
             num_shards=num_shards,
             max_concurrent_vms=max_concurrent_vms,
-            machine_type=machine_type,
+            machine_type=resolved_machine,
             project_id=project_id,
-            region=region,
-            zone=zone,
+            region=resolved_region,
+            zone=resolved_zone,
             timeout_seconds=timeout_seconds,
             spot_retries=spot_retries,
             checkpoint_interval=checkpoint_interval,
             collection_timeout_seconds=collection_timeout_seconds,
             weather_on_disk=weather_on_disk,
             results_on_disk=results_on_disk,
-            boot_disk_gb=boot_disk_gb,
+            boot_disk_gb=resolved_boot,
             store_results_in_cloud=store_results_in_cloud,
             bucket_name=bucket_name,
-            orchestrator_machine_type=orchestrator_machine_type,
+            orchestrator_machine_type=resolved_orch_machine,
             orchestrator_zone=orchestrator_zone,
             orchestrator_spot=orchestrator_spot,
-            orchestrator_boot_disk_gb=orchestrator_boot_disk_gb,
+            orchestrator_boot_disk_gb=resolved_orch_boot,
             wait_for_orchestrator=wait_for_orchestrator,
             wait_for_instances_pattern=wait_for_instances_pattern,
+            max_cpus=max_cpus,
+            max_workers=max_workers,
+            provider=prov,
+            compartment_id=compartment_id,
+            tenancy_id=tenancy_id,
+            subnet_id=subnet_id,
+            image_id=image_id,
+            ocpus=ocpus,
+            memory_gb=memory_gb,
+            ssh_key_file=ssh_key_file,
+            oci_config=oci_config,
+            oci_profile=oci_profile,
+            preemptible=preemptible,
             **build_kwargs,
         )
     try:
@@ -858,7 +911,11 @@ def submit_sharded_job(
     except ImportError:
         from job_controller import submit_job, validate_resources
 
-    validate_resources(machine_type, max_concurrent_vms)
+    validate_resources(
+        resolved_machine, max_concurrent_vms,
+        max_cpus=max_cpus, max_workers=max_workers,
+        provider=prov, ocpus=ocpus, memory_gb=memory_gb,
+    )
     output_dir = Path(output_dir)
     staging_dir = output_dir / "shards_staging"
     shard_records = build_sharded_payloads(staging_dir, num_shards, **build_kwargs)
@@ -885,14 +942,33 @@ def submit_sharded_job(
                     return s_artifacts
             except Exception:
                 pass
+        extra_provider = {}
+        if prov == "oci":
+            extra_provider.update(
+                provider=prov,
+                compartment_id=compartment_id,
+                tenancy_id=tenancy_id,
+                subnet_id=subnet_id,
+                image_id=image_id,
+                ocpus=ocpus,
+                memory_gb=memory_gb,
+                ssh_key_file=ssh_key_file,
+                oci_config=oci_config,
+                oci_profile=oci_profile,
+                preemptible=preemptible,
+            )
+        if max_cpus is not None:
+            extra_provider["max_cpus"] = max_cpus
+        if max_workers is not None:
+            extra_provider["max_workers"] = max_workers
         code = submit_job(
             payload_path=Path(record["payload_path"]),
             run_cmd="/usr/bin/python3 dssat_worker.py",
             run_id=record["shard_name"],
             project_id=project_id,
-            region=region,
-            zone=zone,
-            machine_type=machine_type,
+            region=resolved_region,
+            zone=resolved_zone,
+            machine_type=resolved_machine,
             output_dir=s_artifacts,
             resume_dir=s_artifacts,
             poll=True,
@@ -903,8 +979,9 @@ def submit_sharded_job(
             collection_timeout_seconds=collection_timeout_seconds,
             weather_on_disk=weather_on_disk,
             results_on_disk=results_on_disk,
-            boot_disk_gb=boot_disk_gb,
+            boot_disk_gb=resolved_boot,
             bucket_name=bucket_name,
+            **extra_provider,
         )
         if code != 0:
             raise RuntimeError(f"Shard {record['shard_name']} failed with exit code {code}")

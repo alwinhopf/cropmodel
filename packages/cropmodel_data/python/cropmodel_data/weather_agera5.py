@@ -640,6 +640,8 @@ def _process_weather_agera5_timeseries(
             try:
                 ps = point_series[pid]
                 if not ps["TMAX"]:
+                    from .spatial_fallback import record_provider_outcome
+                    record_provider_outcome(output_dir, pid, "no_data", "No AgERA5 time-series data extracted for this point.")
                     raise ValueError("No AgERA5 time-series data extracted for this point.")
                 missing_codes = [c for c in all_expected_codes if c not in ps["TMAX"]]
                 if missing_codes:
@@ -878,6 +880,8 @@ def process_weather_agera5(
             series = {v: pd.Series(point_series[pid][v], dtype="float64")
                       for v in _AGERA5_VARS}
             if series["TMAX"].empty:
+                from .spatial_fallback import record_provider_outcome
+                record_provider_outcome(output_dir, pid, "no_data", "No AgERA5 data extracted for this point.")
                 raise ValueError("No AgERA5 data extracted for this point.")
             frame = pd.DataFrame(series)
             frame.index.name = "DATE"

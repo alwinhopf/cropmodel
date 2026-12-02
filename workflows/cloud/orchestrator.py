@@ -36,6 +36,14 @@ try:
     from . import job_controller as controller
 except ImportError:
     import job_controller as controller
+try:
+    from . import resource_admission as admission
+except ImportError:
+    import resource_admission as admission
+try:
+    from . import oci_provider
+except ImportError:
+    import oci_provider
 
 STATE_DIR = Path("/var/lib/cropmodel_orchestrator")
 ORCHESTRATOR_SMALL_MACHINES: dict[str, int] = {
@@ -61,6 +69,11 @@ BUNDLE_FILES: tuple[str, ...] = (
     "dssat_worker.py",
     "job_controller.py",
     "native_ssh.py",
+    "oci_provider.py",
+    "oci_orchestrator_startup.sh",
+    "oci_orchestrator_shutdown.sh",
+    "oci_worker_startup.sh",
+    "oci_worker_shutdown.sh",
     "orchestrator.py",
     "orchestrator_startup.sh",
     "orchestrator_shutdown.sh",
@@ -74,12 +87,196 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def validate_orchestrator_machine(machine_type: str) -> int:
+def validate_orchestrator_machine(
+    machine_type: str | None,
+    *,
+    provider: str = "gcp",
+    ocpus: int | None = None,
+    memory_gb: int | None = None,
+) -> int:
     """Ensure the orchestrator VM uses a lightweight coordinator machine profile (<= 4 vCPUs)."""
+    if oci_provider.normalize_provider(provider) == "oci":
+        return oci_provider.validate_oci_orchestrator_machine(
+            machine_type, ocpus=ocpus, memory_gb=memory_gb
+        )
     if machine_type not in ORCHESTRATOR_SMALL_MACHINES:
         supported = ", ".join(sorted(ORCHESTRATOR_SMALL_MACHINES))
         raise ValueError(f"Unsupported orchestrator machine type '{machine_type}'. Supported: {supported}")
     return ORCHESTRATOR_SMALL_MACHINES[machine_type]
+
+
+class _CloudStore:
+    """Unified Object Storage operations for GCS ('gcp') and OCI Object Storage ('oci')."""
+
+    def __init__(
+        self,
+        provider: str,
+        cli_bin: str,
+        bucket_uri: str,
+        bucket_name: str,
+        *,
+        namespace: str | None = None,
+        oci_config: Path | str | None = None,
+        oci_profile: str | None = None,
+    ):
+        self.provider = provider
+        self.cli_bin = cli_bin
+        self.bucket_uri = bucket_uri.rstrip("/")
+        self.bucket_name = bucket_name
+        self.namespace = namespace
+        self.oci_config = oci_config
+        self.oci_profile = oci_profile
+
+    def uri(self, rel_path: str) -> str:
+        clean = rel_path.lstrip("/")
+        if self.provider == "oci":
+            return f"oci://{self.namespace}/{self.bucket_name}/{clean}"
+        return f"{self.bucket_uri}/{clean}"
+
+    def _rel_object(self, rel_or_uri: str) -> str:
+        prefix = f"oci://{self.namespace}/{self.bucket_name}/"
+        if rel_or_uri.startswith(prefix):
+            return rel_or_uri[len(prefix):]
+        if rel_or_uri.startswith("oci://"):
+            parts = rel_or_uri[len("oci://"):].split("/", 2)
+            return parts[2] if len(parts) == 3 else rel_or_uri
+        return rel_or_uri.lstrip("/")
+
+    def put_file(self, local_path: Path, rel_path: str) -> str:
+        digest = sha256_file(local_path)
+        upload_timeout = min(10800, max(900, int(local_path.stat().st_size / (1024 * 1024)) + 900))
+        if self.provider == "oci":
+            oci_provider.oci_object_put(
+                self.cli_bin, self.namespace or "", self.bucket_name,
+                self._rel_object(rel_path), local_path,
+                oci_config=self.oci_config, oci_profile=self.oci_profile, timeout=upload_timeout,
+            )
+        else:
+            upload_kwargs = {"timeout": upload_timeout} if upload_timeout > 900 else {}
+            cli.run_command([self.cli_bin, "storage", "cp", str(local_path), self.uri(rel_path)], **upload_kwargs)
+        return digest
+
+    def put_json_or_file(self, local_path: Path, rel_path: str, *, check: bool = True) -> None:
+        if self.provider == "oci":
+            oci_provider.oci_object_put(
+                self.cli_bin, self.namespace or "", self.bucket_name,
+                self._rel_object(rel_path), local_path,
+                oci_config=self.oci_config, oci_profile=self.oci_profile, check=check,
+            )
+        else:
+            cli.run_command([self.cli_bin, "storage", "cp", str(local_path), self.uri(rel_path)], check=check)
+
+    def get_file(self, rel_or_uri: str, local_path: Path, *, check: bool = True):
+        if self.provider == "oci":
+            return oci_provider.oci_object_get(
+                self.cli_bin, self.namespace or "", self.bucket_name,
+                self._rel_object(rel_or_uri), local_path,
+                oci_config=self.oci_config, oci_profile=self.oci_profile, check=check,
+            )
+        target_uri = rel_or_uri if rel_or_uri.startswith("gs://") else self.uri(rel_or_uri)
+        return cli.run_command([self.cli_bin, "storage", "cp", target_uri, str(local_path)], check=check)
+
+    def read_text(self, rel_path: str) -> str | None:
+        if self.provider == "oci":
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp) / "obj.txt"
+                res = self.get_file(rel_path, dest, check=False)
+                if res.returncode == 0 and dest.is_file():
+                    return dest.read_text(encoding="utf-8")
+            return None
+        res = cli.run_command([self.cli_bin, "storage", "cat", self.uri(rel_path)], check=False)
+        return res.stdout if res.returncode == 0 else None
+
+    def rsync_up(self, local_dir: Path, rel_prefix: str, *, check: bool = True):
+        if self.provider == "oci":
+            return oci_provider.oci_object_sync(
+                self.cli_bin, self.namespace or "", self.bucket_name, rel_prefix,
+                src_dir=local_dir, exclude=("*.tmp",),
+                oci_config=self.oci_config, oci_profile=self.oci_profile, check=check,
+            )
+        return cli.run_command(
+            [self.cli_bin, "storage", "rsync", str(local_dir), self.uri(rel_prefix), "--recursive", "--exclude=.*[.]tmp$"],
+            check=check,
+        )
+
+    def rsync_down(self, rel_prefix: str, local_dir: Path, *, check: bool = True):
+        if self.provider == "oci":
+            return oci_provider.oci_object_sync(
+                self.cli_bin, self.namespace or "", self.bucket_name, rel_prefix,
+                dest_dir=local_dir,
+                oci_config=self.oci_config, oci_profile=self.oci_profile, check=check,
+            )
+        return cli.run_command(
+            [self.cli_bin, "storage", "rsync", self.uri(rel_prefix), str(local_dir), "--recursive"],
+            check=check,
+        )
+
+    def rm_object(self, rel_or_uri: str, *, check: bool = False):
+        if self.provider == "oci":
+            return oci_provider.oci_object_delete(
+                self.cli_bin, self.namespace or "", self.bucket_name, self._rel_object(rel_or_uri),
+                oci_config=self.oci_config, oci_profile=self.oci_profile, check=check,
+            )
+        target_uri = rel_or_uri if rel_or_uri.startswith("gs://") else self.uri(rel_or_uri)
+        return cli.run_command([self.cli_bin, "storage", "rm", target_uri], check=check)
+
+    def rm_prefix(self, rel_prefix: str, *, check: bool = True):
+        if self.provider == "oci":
+            return oci_provider.oci_object_bulk_delete(
+                self.cli_bin, self.namespace or "", self.bucket_name, rel_prefix.rstrip("/") + "/",
+                oci_config=self.oci_config, oci_profile=self.oci_profile, check=check,
+            )
+        return cli.run_command([self.cli_bin, "storage", "rm", "--recursive", self.uri(rel_prefix)], check=check)
+
+
+def _open_store(
+    *,
+    provider: str = "gcp",
+    project_id: str | None = None,
+    region: str | None = None,
+    bucket_name: str | None = None,
+    compartment_id: str | None = None,
+    tenancy_id: str | None = None,
+    oci_config: Path | str | None = None,
+    oci_profile: str | None = None,
+    ensure_bucket: bool = True,
+) -> tuple[_CloudStore, dict[str, Any]]:
+    """Resolve provider CLI binary, cloud context, and object storage adapter."""
+    prov = oci_provider.normalize_provider(provider)
+    if prov == "oci":
+        oci_bin = oci_provider.find_oci_binary()
+        ctx = oci_provider.resolve_oci_context(
+            project_id=project_id,
+            region=region,
+            compartment_id=compartment_id,
+            tenancy_id=tenancy_id,
+            bucket_name=bucket_name,
+            oci_config=oci_config,
+            oci_profile=oci_profile,
+        )
+        ns = oci_provider.get_oci_namespace(oci_bin, oci_config=oci_config, oci_profile=oci_profile)
+        bkt = ctx["bucket_name"]
+        if ensure_bucket:
+            oci_provider.ensure_oci_bucket(
+                oci_bin, ns, ctx["compartment_id"], bkt, oci_config=oci_config, oci_profile=oci_profile
+            )
+        store = _CloudStore(
+            "oci", oci_bin, f"oci://{ns}/{bkt}", bkt,
+            namespace=ns, oci_config=oci_config, oci_profile=oci_profile,
+        )
+        return store, {**ctx, "project": ctx["compartment_id"], "namespace": ns}
+
+    gcloud = cli.find_gcloud_binary()
+    project = project_id or cli.get_default_project(gcloud)
+    resolved_bucket = bucket_name or f"dssat-bioenergy-{project}"
+    if ensure_bucket:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]", resolved_bucket):
+            raise ValueError("Invalid GCS bucket name")
+        bucket = cli.ensure_gcs_bucket(gcloud, resolved_bucket, region or "europe-west1", project)
+    else:
+        bucket = f"gs://{resolved_bucket}"
+    store = _CloudStore("gcp", gcloud, bucket, resolved_bucket)
+    return store, {"project": project, "region": region or "europe-west1", "bucket_name": resolved_bucket}
 
 
 def new_orchestrator_ids(run_id: str | None = None) -> tuple[str, str, str]:
@@ -95,19 +292,15 @@ def new_orchestrator_ids(run_id: str | None = None) -> tuple[str, str, str]:
     return orch_id, instance_name, short_hex
 
 
-def _stage_file_to_gcs(gcloud: str, local_path: Path, gcs_uri: str) -> str:
-    digest = sha256_file(local_path)
-    upload_timeout = min(10800, max(900, int(local_path.stat().st_size / (1024 * 1024)) + 900))
-    upload_kwargs = {"timeout": upload_timeout} if upload_timeout > 900 else {}
-    cli.run_command([gcloud, "storage", "cp", str(local_path), gcs_uri], **upload_kwargs)
-    return digest
+def _stage_file(store: _CloudStore, local_path: Path, rel_path: str) -> str:
+    return store.put_file(local_path, rel_path)
 
 
 def _stage_resume_archive(
-    gcloud: str,
+    store: _CloudStore,
     resume_dir: Path | str | None,
     scratch: Path,
-    gcs_uri: str,
+    rel_path: str,
 ) -> tuple[str | None, str | None]:
     if not resume_dir:
         return None, None
@@ -118,8 +311,8 @@ def _stage_resume_archive(
     count = export_results(rdir, archive, prefixes=("checkpoints/", "raw_summaries/"))
     if not count:
         return None, None
-    digest = _stage_file_to_gcs(gcloud, archive, gcs_uri)
-    return gcs_uri, digest
+    digest = _stage_file(store, archive, rel_path)
+    return store.uri(rel_path), digest
 
 
 def _build_orchestrator_bundle(bundle_path: Path, plan: dict[str, Any]) -> str:
@@ -140,34 +333,87 @@ def launch_orchestrator_vm(
     *,
     plan: dict[str, Any],
     project_id: str | None = None,
-    region: str = "europe-west1",
-    zone: str = "europe-west1-b",
-    orchestrator_machine_type: str = "e2-small",
+    region: str | None = None,
+    zone: str | None = None,
+    orchestrator_machine_type: str | None = None,
     orchestrator_zone: str | None = None,
     orchestrator_spot: bool = False,
-    orchestrator_boot_disk_gb: int = 30,
+    orchestrator_boot_disk_gb: int | None = None,
     orchestrator_timeout_seconds: int | None = None,
     bucket_name: str | None = None,
     output_dir: Path | str | None = None,
     wait_for_orchestrator: bool = False,
     poll_interval_seconds: int = 15,
+    max_cpus: int | None = None,
+    max_workers: int | None = None,
+    provider: str = "gcp",
+    compartment_id: str | None = None,
+    tenancy_id: str | None = None,
+    subnet_id: str | None = None,
+    image_id: str | None = None,
+    ssh_key_file: Path | str | None = None,
+    oci_config: Path | str | None = None,
+    oci_profile: str | None = None,
 ) -> dict[str, Any]:
-    """Stage the orchestrator bundle to GCS and launch the GCE Orchestrator VM."""
+    """Stage the orchestrator bundle and launch a GCP or OCI Orchestrator VM."""
     if not plan.get('jobs') or any(not j.get('store_results_in_cloud',False) for j in plan['jobs']):
         raise ValueError('Detached orchestration requires explicit store_results_in_cloud=True for every job')
-    validate_orchestrator_machine(orchestrator_machine_type)
-    target_zone = orchestrator_zone or zone
-    if not target_zone.startswith(region + "-"):
-        raise ValueError("Orchestrator zone must belong to the selected region")
-    if not 20 <= int(orchestrator_boot_disk_gb) <= 500:
-        raise ValueError("Orchestrator boot disk size must be between 20 and 500 GB")
 
-    gcloud = cli.find_gcloud_binary()
-    project = project_id or cli.get_default_project(gcloud)
-    resolved_bucket = bucket_name or f"dssat-bioenergy-{project}"
-    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]", resolved_bucket):
-        raise ValueError("Invalid GCS bucket name")
-    bucket = cli.ensure_gcs_bucket(gcloud, resolved_bucket, region, project)
+    prov = oci_provider.normalize_provider(provider)
+    if prov == "oci":
+        resolved_orch_machine = orchestrator_machine_type or oci_provider.OCI_DEFAULT_ORCHESTRATOR_MACHINE
+        resolved_boot_gb = (
+            oci_provider.OCI_MIN_BOOT_DISK_GB
+            if orchestrator_boot_disk_gb is None
+            else int(orchestrator_boot_disk_gb)
+        )
+        if not oci_provider.OCI_MIN_BOOT_DISK_GB <= resolved_boot_gb <= oci_provider.OCI_MAX_BOOT_DISK_GB:
+            raise ValueError(
+                f"OCI orchestrator boot disk size must be between {oci_provider.OCI_MIN_BOOT_DISK_GB} "
+                f"and {oci_provider.OCI_MAX_BOOT_DISK_GB} GB"
+            )
+        orch_spec = oci_provider.parse_oci_machine_spec(
+            resolved_orch_machine, enforce_budget=True, is_orchestrator=True
+        )
+        orch_vcpus = int(orch_spec["vcpus"])
+        resolved_region = region
+        resolved_zone = orchestrator_zone or zone
+    else:
+        resolved_region = region or "europe-west1"
+        resolved_zone = orchestrator_zone or zone or "europe-west1-b"
+        resolved_orch_machine = orchestrator_machine_type or "e2-small"
+        resolved_boot_gb = 30 if orchestrator_boot_disk_gb is None else int(orchestrator_boot_disk_gb)
+        orch_vcpus = validate_orchestrator_machine(resolved_orch_machine, provider="gcp")
+        if not resolved_zone.startswith(resolved_region + "-"):
+            raise ValueError("Orchestrator zone must belong to the selected region")
+        if not 20 <= resolved_boot_gb <= 500:
+            raise ValueError("Orchestrator boot disk size must be between 20 and 500 GB")
+
+    resolved_max_cpus, resolved_max_workers = admission.resolve_quota(
+        max_cpus=max_cpus if max_cpus is not None else plan.get("max_cpus"),
+        max_workers=max_workers if max_workers is not None else plan.get("max_workers"),
+    )
+    if max_cpus is not None:
+        plan["max_cpus"] = resolved_max_cpus
+    if max_workers is not None:
+        plan["max_workers"] = resolved_max_workers
+
+    store, ctx = _open_store(
+        provider=prov,
+        project_id=project_id,
+        region=resolved_region,
+        bucket_name=bucket_name,
+        compartment_id=compartment_id,
+        tenancy_id=tenancy_id,
+        oci_config=oci_config,
+        oci_profile=oci_profile,
+        ensure_bucket=True,
+    )
+    project = ctx["project"]
+    resolved_bucket = ctx["bucket_name"]
+    bucket = store.bucket_uri
+    if prov == "oci":
+        resolved_region = ctx["region"]
 
     orch_id = plan["orchestrator_id"]
     instance_name = plan["instance_name"]
@@ -179,12 +425,31 @@ def launch_orchestrator_vm(
     if not 60 <= int(orchestrator_timeout_seconds) <= 604800:
         raise ValueError("Orchestrator timeout must be between 60 seconds and 7 days (604800s)")
 
+    plan["provider"] = prov
     plan["project_id"] = project
-    plan["region"] = region
-    plan["orchestrator_zone"] = target_zone
+    plan["region"] = resolved_region
+    plan["orchestrator_zone"] = resolved_zone
     plan["bucket"] = bucket
     plan["bucket_name"] = resolved_bucket
     plan["timeout_seconds"] = int(orchestrator_timeout_seconds)
+    if prov == "oci":
+        resolved_subnet = oci_provider.resolve_subnet_id(
+            store.cli_bin, project, subnet_id, oci_config=oci_config, oci_profile=oci_profile
+        )
+        resolved_orch_image = oci_provider.resolve_ubuntu_image_id(
+            store.cli_bin, project, orch_spec["shape"], image_id, oci_config=oci_config, oci_profile=oci_profile
+        )
+        _, pub_key = oci_provider.resolve_oci_ssh_keys(ssh_key_file)
+        ad_candidates = oci_provider.resolve_availability_domains(
+            store.cli_bin, project, requested_ad=resolved_zone, oci_config=oci_config, oci_profile=oci_profile
+        )
+        plan["compartment_id"] = project
+        plan["oci_namespace"] = store.namespace
+        plan["subnet_id"] = resolved_subnet
+        if image_id:
+            plan["image_id"] = image_id
+    else:
+        ad_candidates = []
 
     scripts_dir = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory() as scratch_str:
@@ -192,22 +457,23 @@ def launch_orchestrator_vm(
         bundle_file = scratch / "orchestrator_bundle.tar.gz"
         bundle_sha = _build_orchestrator_bundle(bundle_file, plan)
         bundle_name = "orchestrator_bundle.tar.gz"
-        bundle_gcs = f"{bucket}/orchestrator/{orch_id}/staging/{bundle_name}"
-        _stage_file_to_gcs(gcloud, bundle_file, bundle_gcs)
+        bundle_rel = f"orchestrator/{orch_id}/staging/{bundle_name}"
+        _stage_file(store, bundle_file, bundle_rel)
 
         initial_status = {
+            "provider": prov,
             "orchestrator_id": orch_id,
             "orchestrator_short_id": orch_short,
             "instance_name": instance_name,
             "project_id": project,
-            "region": region,
-            "zone": target_zone,
-            "machine_type": orchestrator_machine_type,
+            "region": resolved_region,
+            "zone": resolved_zone,
+            "machine_type": resolved_orch_machine,
             "provisioning_model": "SPOT" if orchestrator_spot else "STANDARD",
             "bucket": bucket,
-            "status_gcs": f"{bucket}/orchestrator/{orch_id}/status.json",
-            "results_gcs": f"{bucket}/orchestrator/{orch_id}/results",
-            "logs_gcs": f"{bucket}/orchestrator/{orch_id}/logs/orchestrator.log",
+            "status_gcs": store.uri(f"orchestrator/{orch_id}/status.json"),
+            "results_gcs": store.uri(f"orchestrator/{orch_id}/results"),
+            "logs_gcs": store.uri(f"orchestrator/{orch_id}/logs/orchestrator.log"),
             "status": "BOOTING",
             "created_at": _utc_now(),
             "updated_at": _utc_now(),
@@ -216,90 +482,166 @@ def launch_orchestrator_vm(
             "current_job": None,
             "jobs": {j["job_id"]: {"status": "QUEUED", "mode": j["mode"]} for j in plan.get("jobs", [])},
         }
+        if prov == "oci":
+            initial_status["compartment_id"] = project
+            initial_status["oci_namespace"] = store.namespace
         status_path = scratch / "initial_status.json"
         atomic_json(status_path, initial_status)
-        cli.run_command([gcloud, "storage", "cp", str(status_path), f"{bucket}/orchestrator/{orch_id}/status.json"])
+        store.put_json_or_file(status_path, f"orchestrator/{orch_id}/status.json")
 
         last_error = "Orchestrator VM creation failed"
         launched_zone = None
-        for candidate in [target_zone] + [f"{region}-{s}" for s in "bcd" if f"{region}-{s}" != target_zone]:
-            metadata = {
-                "gcs-bucket": bucket,
+        launched_instance_id = None
+        if prov == "oci":
+            use_public_ip = os.environ.get("CROPMODEL_INTERNAL_IP") != "1"
+            meta = {
+                "oci-namespace": store.namespace or "",
+                "oci-bucket": resolved_bucket,
                 "orchestrator-id": orch_id,
                 "orchestrator-short-id": orch_short,
-                "bundle-tarball": bundle_name,
+                "bundle-object": bundle_rel,
                 "bundle-sha256": bundle_sha,
                 "timeout-seconds": str(orchestrator_timeout_seconds),
             }
-            metadata_files: dict[str, Path] = {
-                "startup-script": scripts_dir / "orchestrator_startup.sh",
-                "shutdown-script": scripts_dir / "orchestrator_shutdown.sh",
-            }
-            for key, value in metadata.items():
-                p = scratch / key
-                p.write_text(value, encoding="utf-8")
-                metadata_files[key] = p
-            spec = ",".join(f"{k}={v}" for k, v in metadata_files.items())
-            prov_model = "SPOT" if orchestrator_spot else "STANDARD"
-            create_cmd = [
-                gcloud, "compute", "instances", "create", instance_name,
-                f"--project={project}",
-                f"--zone={candidate}",
-                f"--machine-type={orchestrator_machine_type}",
-                f"--provisioning-model={prov_model}",
-                "--instance-termination-action=DELETE",
-                f"--max-run-duration={int(orchestrator_timeout_seconds) + 600}s",
-                "--scopes=cloud-platform",
-                "--image-family=ubuntu-2404-lts-amd64",
-                "--image-project=ubuntu-os-cloud",
-                f"--boot-disk-size={int(orchestrator_boot_disk_gb)}GB",
-                "--boot-disk-type=pd-balanced",
-                f"--metadata-from-file={spec}",
-                "--quiet",
-            ]
-            candidate_job = controller.RemoteJob(gcloud, project, candidate, instance_name)
-            try:
+            for candidate_ad in ad_candidates:
+                launch_args = [
+                    "compute", "instance", "launch",
+                    "--availability-domain", candidate_ad,
+                    "--compartment-id", project,
+                    "--display-name", instance_name,
+                    "--shape", orch_spec["shape"],
+                    "--subnet-id", resolved_subnet,
+                    "--assign-public-ip", "true" if use_public_ip else "false",
+                    "--image-id", resolved_orch_image,
+                    "--boot-volume-size-in-gbs", str(resolved_boot_gb),
+                    "--ssh-authorized-keys-file", str(pub_key),
+                    "--user-data-file", str(scripts_dir / "oci_orchestrator_startup.sh"),
+                    "--metadata", json.dumps(meta, separators=(",", ":")),
+                    "--wait-for-state", "RUNNING",
+                ]
+                if orch_spec["flex"]:
+                    launch_args += [
+                        "--shape-config",
+                        json.dumps({"ocpus": orch_spec["ocpus"], "memoryInGBs": orch_spec["memory_gb"]}),
+                    ]
+                if orchestrator_spot:
+                    launch_args += [
+                        "--preemptible-instance-config",
+                        json.dumps({"preemptionAction": {"type": "TERMINATE"}}),
+                    ]
+                candidate_job = oci_provider.OciRemoteJob(
+                    store.cli_bin, project, None, instance_name,
+                    zone=candidate_ad, oci_config=oci_config, oci_profile=oci_profile,
+                )
                 try:
-                    from .resource_admission import admit
-                except ImportError:
-                    from resource_admission import admit
-                with admit(gcloud, project, region, validate_orchestrator_machine(orchestrator_machine_type)):
-                    res = cli.run_command(create_cmd, check=False)
-            except BaseException:
+                    with admission.admit(
+                        store.cli_bin, project, resolved_region, orch_vcpus,
+                        max_cpus=resolved_max_cpus, max_workers=resolved_max_workers,
+                        provider="oci", bucket_name=resolved_bucket, namespace=store.namespace,
+                        oci_config=oci_config, oci_profile=oci_profile,
+                    ):
+                        res = oci_provider.run_oci(
+                            store.cli_bin, launch_args, oci_config=oci_config, oci_profile=oci_profile, check=False
+                        )
+                except BaseException:
+                    candidate_job.delete()
+                    raise
+                if res.returncode == 0:
+                    created_doc = json.loads(res.stdout or "{}")
+                    created_data = created_doc.get("data", created_doc) if isinstance(created_doc, dict) else {}
+                    launched_instance_id = str(created_data.get("id") or "")
+                    launched_zone = candidate_ad
+                    break
                 candidate_job.delete()
-                raise
-            if res.returncode == 0:
-                launched_zone = candidate
-                break
-            candidate_job.delete()
-            last_error = res.stderr or res.stdout or "Orchestrator VM creation failed"
-            if any(code in last_error for code in ("ZONE_RESOURCE_POOL_EXHAUSTED", "RESOURCE_POOL_EXHAUSTED")):
-                continue
-            raise RuntimeError(last_error)
+                last_error = res.stderr or res.stdout or "OCI orchestrator VM creation failed"
+                if any(tok in last_error for tok in oci_provider._CAPACITY_ERROR_TOKENS):
+                    continue
+                raise RuntimeError(last_error)
+        else:
+            for candidate in [resolved_zone] + [f"{resolved_region}-{s}" for s in "bcd" if f"{resolved_region}-{s}" != resolved_zone]:
+                metadata = {
+                    "gcs-bucket": bucket,
+                    "orchestrator-id": orch_id,
+                    "orchestrator-short-id": orch_short,
+                    "bundle-tarball": bundle_name,
+                    "bundle-sha256": bundle_sha,
+                    "timeout-seconds": str(orchestrator_timeout_seconds),
+                }
+                metadata_files: dict[str, Path] = {
+                    "startup-script": scripts_dir / "orchestrator_startup.sh",
+                    "shutdown-script": scripts_dir / "orchestrator_shutdown.sh",
+                }
+                for key, value in metadata.items():
+                    p = scratch / key
+                    p.write_text(value, encoding="utf-8")
+                    metadata_files[key] = p
+                spec = ",".join(f"{k}={v}" for k, v in metadata_files.items())
+                prov_model = "SPOT" if orchestrator_spot else "STANDARD"
+                create_cmd = [
+                    store.cli_bin, "compute", "instances", "create", instance_name,
+                    f"--project={project}",
+                    f"--zone={candidate}",
+                    f"--machine-type={resolved_orch_machine}",
+                    f"--provisioning-model={prov_model}",
+                    "--instance-termination-action=DELETE",
+                    f"--max-run-duration={int(orchestrator_timeout_seconds) + 600}s",
+                    "--scopes=cloud-platform",
+                    "--image-family=ubuntu-2404-lts-amd64",
+                    "--image-project=ubuntu-os-cloud",
+                    f"--boot-disk-size={resolved_boot_gb}GB",
+                    "--boot-disk-type=pd-balanced",
+                    f"--metadata-from-file={spec}",
+                    "--quiet",
+                ]
+                candidate_job = controller.RemoteJob(store.cli_bin, project, candidate, instance_name)
+                try:
+                    with admission.admit(
+                        store.cli_bin, project, resolved_region, orch_vcpus,
+                        max_cpus=resolved_max_cpus, max_workers=resolved_max_workers,
+                    ):
+                        res = cli.run_command(create_cmd, check=False)
+                except BaseException:
+                    candidate_job.delete()
+                    raise
+                if res.returncode == 0:
+                    launched_zone = candidate
+                    break
+                candidate_job.delete()
+                last_error = res.stderr or res.stdout or "Orchestrator VM creation failed"
+                if any(code in last_error for code in ("ZONE_RESOURCE_POOL_EXHAUSTED", "RESOURCE_POOL_EXHAUSTED")):
+                    continue
+                raise RuntimeError(last_error)
 
         if launched_zone is None:
             raise RuntimeError(last_error)
 
         initial_status["zone"] = launched_zone
+        if launched_instance_id:
+            initial_status["instance_id"] = launched_instance_id
         if output_dir:
             out_root = Path(output_dir)
             out_root.mkdir(parents=True, exist_ok=True)
             atomic_json(out_root / "orchestrator_submission.json", initial_status)
 
+        provider_flag = f" --provider {prov}" if prov != "gcp" else ""
         print(
-            f"Launched Cloud Orchestrator VM '{instance_name}' ({orchestrator_machine_type}, "
+            f"Launched {prov.upper()} Cloud Orchestrator VM '{instance_name}' ({resolved_orch_machine}, "
             f"{'SPOT' if orchestrator_spot else 'STANDARD'}) in {project}/{launched_zone}\n"
             f"  Orchestrator ID : {orch_id}\n"
-            f"  Status URI      : {bucket}/orchestrator/{orch_id}/status.json\n"
-            f"  Results URI     : {bucket}/orchestrator/{orch_id}/results\n"
-            f"  Check status    : python workflows/cloud/cloud_runner.py orchestrator-status --orchestrator-id {orch_id} --project {project}\n"
-            f"  Collect results : python workflows/cloud/cloud_runner.py orchestrator-collect --orchestrator-id {orch_id} --project {project} --output-dir {output_dir or './results'}"
+            f"  Status URI      : {store.uri(f'orchestrator/{orch_id}/status.json')}\n"
+            f"  Results URI     : {store.uri(f'orchestrator/{orch_id}/results')}\n"
+            f"  Check status    : python workflows/cloud/cloud_runner.py orchestrator-status --orchestrator-id {orch_id} --project {project}{provider_flag}\n"
+            f"  Collect results : python workflows/cloud/cloud_runner.py orchestrator-collect --orchestrator-id {orch_id} --project {project}{provider_flag} --output-dir {output_dir or './results'}"
         )
 
     if wait_for_orchestrator:
         deadline = time.monotonic() + int(orchestrator_timeout_seconds) + 600
         while time.monotonic() < deadline:
-            st = orchestrator_status(orch_id, project_id=project, bucket_name=resolved_bucket, zone=launched_zone)
+            st = orchestrator_status(
+                orch_id, project_id=project, bucket_name=resolved_bucket, zone=launched_zone,
+                provider=prov, compartment_id=project if prov == "oci" else None,
+                tenancy_id=tenancy_id, oci_config=oci_config, oci_profile=oci_profile,
+            )
             state_val = st.get("status")
             if state_val in {"DONE", "ERROR"}:
                 if output_dir:
@@ -308,16 +650,60 @@ def launch_orchestrator_vm(
                         output_dir=output_dir,
                         project_id=project,
                         bucket_name=resolved_bucket,
+                        provider=prov,
+                        compartment_id=project if prov == "oci" else None,
+                        tenancy_id=tenancy_id,
+                        oci_config=oci_config,
+                        oci_profile=oci_profile,
                     )
                 if state_val != "DONE" or st.get("exit_code", 0) != 0:
                     raise RuntimeError(f"Cloud orchestrator '{orch_id}' failed: {st}")
                 return st
-            if st.get("orchestrator_vm_state") in {"TERMINATED", "STOPPED"}:
+            if st.get("orchestrator_vm_state") in {"TERMINATED", "TERMINATING", "STOPPED"}:
                 raise RuntimeError(f"Cloud orchestrator VM '{instance_name}' terminated unexpectedly: {st}")
             time.sleep(poll_interval_seconds)
         raise TimeoutError(f"Waiting for cloud orchestrator '{orch_id}' timed out")
 
     return initial_status
+
+
+def _provider_defaults(
+    provider: str,
+    *,
+    region: str | None = None,
+    zone: str | None = None,
+    machine_type: str | None = None,
+    boot_disk_gb: int | None = None,
+    orchestrator_machine_type: str | None = None,
+    orchestrator_boot_disk_gb: int | None = None,
+    default_sharded: bool = False,
+) -> dict[str, Any]:
+    prov = oci_provider.normalize_provider(provider)
+    if prov == "oci":
+        return {
+            "provider": prov,
+            "region": region,
+            "zone": zone,
+            "machine_type": machine_type or (
+                oci_provider.OCI_DEFAULT_SHARDED_MACHINE if default_sharded else oci_provider.OCI_DEFAULT_WORKER_MACHINE
+            ),
+            "boot_disk_gb": oci_provider.OCI_MIN_BOOT_DISK_GB if boot_disk_gb is None else int(boot_disk_gb),
+            "orchestrator_machine_type": orchestrator_machine_type or oci_provider.OCI_DEFAULT_ORCHESTRATOR_MACHINE,
+            "orchestrator_boot_disk_gb": (
+                oci_provider.OCI_MIN_BOOT_DISK_GB
+                if orchestrator_boot_disk_gb is None
+                else int(orchestrator_boot_disk_gb)
+            ),
+        }
+    return {
+        "provider": prov,
+        "region": region or "europe-west1",
+        "zone": zone or "europe-west1-b",
+        "machine_type": machine_type or ("c2d-highcpu-4" if default_sharded else "c2d-highcpu-16"),
+        "boot_disk_gb": 30 if boot_disk_gb is None else int(boot_disk_gb),
+        "orchestrator_machine_type": orchestrator_machine_type or "e2-small",
+        "orchestrator_boot_disk_gb": 30 if orchestrator_boot_disk_gb is None else int(orchestrator_boot_disk_gb),
+    }
 
 
 def submit_orchestrated_job(
@@ -326,9 +712,9 @@ def submit_orchestrated_job(
     *,
     run_id: str | None = None,
     project_id: str | None = None,
-    region: str = "europe-west1",
-    zone: str = "europe-west1-b",
-    machine_type: str = "c2d-highcpu-16",
+    region: str | None = None,
+    zone: str | None = None,
+    machine_type: str | None = None,
     output_dir: Path | str | None = None,
     timeout_seconds: int = 7200,
     spot_retries: int = 2,
@@ -337,25 +723,62 @@ def submit_orchestrated_job(
     collection_timeout_seconds: int = 600,
     weather_on_disk: bool = False,
     results_on_disk: bool = False,
-    boot_disk_gb: int = 30,
+    boot_disk_gb: int | None = None,
     bucket_name: str | None = None,
     store_results_in_cloud: bool = False,
-    orchestrator_machine_type: str = "e2-small",
+    orchestrator_machine_type: str | None = None,
     orchestrator_zone: str | None = None,
     orchestrator_spot: bool = False,
-    orchestrator_boot_disk_gb: int = 30,
+    orchestrator_boot_disk_gb: int | None = None,
     wait_for_orchestrator: bool = False,
     wait_for_instances_pattern: str | None = None,
+    max_cpus: int | None = None,
+    max_workers: int | None = None,
+    provider: str = "gcp",
+    compartment_id: str | None = None,
+    tenancy_id: str | None = None,
+    subnet_id: str | None = None,
+    image_id: str | None = None,
+    ocpus: int | None = None,
+    memory_gb: int | None = None,
+    ssh_key_file: Path | str | None = None,
+    oci_config: Path | str | None = None,
+    oci_profile: str | None = None,
+    preemptible: bool = True,
 ) -> dict[str, Any]:
     """Stage a single-VM job payload and delegate its execution lifecycle to a Cloud Orchestrator VM."""
     if not store_results_in_cloud:
         raise ValueError('Detached orchestration requires explicit store_results_in_cloud=True')
-    controller.validate_resources(machine_type)
-    validate_orchestrator_machine(orchestrator_machine_type)
-    gcloud = cli.find_gcloud_binary()
-    project = project_id or cli.get_default_project(gcloud)
-    resolved_bucket = bucket_name or f"dssat-bioenergy-{project}"
-    bucket = cli.ensure_gcs_bucket(gcloud, resolved_bucket, region, project)
+    defs = _provider_defaults(
+        provider,
+        region=region,
+        zone=zone,
+        machine_type=machine_type,
+        boot_disk_gb=boot_disk_gb,
+        orchestrator_machine_type=orchestrator_machine_type,
+        orchestrator_boot_disk_gb=orchestrator_boot_disk_gb,
+    )
+    prov = defs["provider"]
+    resolved_max_cpus, resolved_max_workers = admission.resolve_quota(max_cpus=max_cpus, max_workers=max_workers)
+    controller.validate_resources(
+        defs["machine_type"], max_cpus=resolved_max_cpus, max_workers=resolved_max_workers,
+        provider=prov, ocpus=ocpus, memory_gb=memory_gb,
+    )
+    validate_orchestrator_machine(defs["orchestrator_machine_type"], provider=prov)
+    store, ctx = _open_store(
+        provider=prov,
+        project_id=project_id,
+        region=defs["region"],
+        bucket_name=bucket_name,
+        compartment_id=compartment_id,
+        tenancy_id=tenancy_id,
+        oci_config=oci_config,
+        oci_profile=oci_profile,
+        ensure_bucket=True,
+    )
+    project = ctx["project"]
+    resolved_bucket = ctx["bucket_name"]
+    resolved_region = ctx["region"]
     orch_id, instance_name, orch_short = new_orchestrator_ids(run_id)
     job_id = run_id or "job_01"
 
@@ -369,65 +792,87 @@ def submit_orchestrated_job(
         if not payload.is_file():
             raise FileNotFoundError(payload)
 
-        payload_gcs = f"{bucket}/orchestrator/{orch_id}/payloads/{job_id}/payload.tar.gz"
-        payload_sha = _stage_file_to_gcs(gcloud, payload, payload_gcs)
-        resume_gcs, resume_sha = _stage_resume_archive(
-            gcloud,
+        payload_rel = f"orchestrator/{orch_id}/payloads/{job_id}/payload.tar.gz"
+        payload_sha = _stage_file(store, payload, payload_rel)
+        payload_uri = store.uri(payload_rel)
+        resume_uri, resume_sha = _stage_resume_archive(
+            store,
             resume_dir or output_dir,
             scratch,
-            f"{bucket}/orchestrator/{orch_id}/payloads/{job_id}/resume.tar.gz",
+            f"orchestrator/{orch_id}/payloads/{job_id}/resume.tar.gz",
         )
+
+        job_entry: dict[str, Any] = {
+            "job_id": job_id,
+            "mode": "single",
+            "payload_gcs": payload_uri,
+            "payload_sha256": payload_sha,
+            "resume_gcs": resume_uri,
+            "resume_sha256": resume_sha,
+            "run_cmd": run_cmd,
+            "region": resolved_region,
+            "zone": defs["zone"],
+            "machine_type": defs["machine_type"],
+            "timeout_seconds": int(timeout_seconds),
+            "spot_retries": int(spot_retries),
+            "checkpoint_interval": int(checkpoint_interval),
+            "collection_timeout_seconds": int(collection_timeout_seconds),
+            "weather_on_disk": bool(weather_on_disk),
+            "results_on_disk": bool(results_on_disk),
+            "boot_disk_gb": defs["boot_disk_gb"],
+            "store_results_in_cloud": bool(store_results_in_cloud),
+            **({"max_cpus": resolved_max_cpus} if max_cpus is not None else {}),
+            **({"max_workers": resolved_max_workers} if max_workers is not None else {}),
+        }
+        if prov == "oci":
+            job_entry.update(
+                provider="oci",
+                preemptible=bool(preemptible),
+                **({"ocpus": int(ocpus)} if ocpus is not None else {}),
+                **({"memory_gb": int(memory_gb)} if memory_gb is not None else {}),
+                **({"subnet_id": subnet_id} if subnet_id else {}),
+                **({"image_id": image_id} if image_id else {}),
+            )
 
         plan = {
             "schema": 1,
+            "provider": prov,
             "orchestrator_id": orch_id,
             "orchestrator_short_id": orch_short,
             "instance_name": instance_name,
             "flatten_single_job": True,
             "wait_for_instances_pattern": wait_for_instances_pattern,
-            "jobs": [
-                {
-                    "job_id": job_id,
-                    "mode": "single",
-                    "payload_gcs": payload_gcs,
-                    "payload_sha256": payload_sha,
-                    "resume_gcs": resume_gcs,
-                    "resume_sha256": resume_sha,
-                    "run_cmd": run_cmd,
-                    "region": region,
-                    "zone": zone,
-                    "machine_type": machine_type,
-                    "timeout_seconds": int(timeout_seconds),
-                    "spot_retries": int(spot_retries),
-                    "checkpoint_interval": int(checkpoint_interval),
-                    "collection_timeout_seconds": int(collection_timeout_seconds),
-                    "weather_on_disk": bool(weather_on_disk),
-                    "results_on_disk": bool(results_on_disk),
-                    "boot_disk_gb": int(boot_disk_gb),
-                    "store_results_in_cloud": bool(store_results_in_cloud),
-                }
-            ],
+            "jobs": [job_entry],
         }
         return launch_orchestrator_vm(
             plan=plan,
             project_id=project,
-            region=region,
-            zone=zone,
-            orchestrator_machine_type=orchestrator_machine_type,
+            region=resolved_region,
+            zone=defs["zone"],
+            orchestrator_machine_type=defs["orchestrator_machine_type"],
             orchestrator_zone=orchestrator_zone,
             orchestrator_spot=orchestrator_spot,
-            orchestrator_boot_disk_gb=orchestrator_boot_disk_gb,
+            orchestrator_boot_disk_gb=defs["orchestrator_boot_disk_gb"],
             orchestrator_timeout_seconds=int(timeout_seconds) + int(collection_timeout_seconds) + 1800,
             bucket_name=resolved_bucket,
             output_dir=output_dir,
             wait_for_orchestrator=wait_for_orchestrator,
+            max_cpus=max_cpus,
+            max_workers=max_workers,
+            provider=prov,
+            compartment_id=project if prov == "oci" else compartment_id,
+            tenancy_id=tenancy_id,
+            subnet_id=subnet_id,
+            image_id=image_id,
+            ssh_key_file=ssh_key_file,
+            oci_config=oci_config,
+            oci_profile=oci_profile,
         )
 
 
 def _stage_sharded_job_entry(
     *,
-    gcloud: str,
-    bucket: str,
+    store: _CloudStore,
     orch_id: str,
     job_id: str,
     output_dir: Path,
@@ -435,7 +880,7 @@ def _stage_sharded_job_entry(
     max_concurrent_vms: int,
     machine_type: str,
     region: str,
-    zone: str,
+    zone: str | None,
     timeout_seconds: int,
     spot_retries: int,
     checkpoint_interval: int,
@@ -446,13 +891,24 @@ def _stage_sharded_job_entry(
     store_results_in_cloud: bool,
     scratch: Path,
     build_kwargs: dict[str, Any],
+    max_cpus: int | None = None,
+    max_workers: int | None = None,
+    ocpus: int | None = None,
+    memory_gb: int | None = None,
+    subnet_id: str | None = None,
+    image_id: str | None = None,
+    preemptible: bool = True,
 ) -> dict[str, Any]:
     try:
         from .payload_builder import build_sharded_payloads
     except ImportError:
         from payload_builder import build_sharded_payloads
 
-    controller.validate_resources(machine_type, max_concurrent_vms)
+    resolved_max_cpus, resolved_max_workers = admission.resolve_quota(max_cpus=max_cpus, max_workers=max_workers)
+    controller.validate_resources(
+        machine_type, max_concurrent_vms, max_cpus=resolved_max_cpus, max_workers=resolved_max_workers,
+        provider=store.provider, ocpus=ocpus, memory_gb=memory_gb,
+    )
     staging_dir = output_dir / "shards_staging"
     shard_records = build_sharded_payloads(staging_dir, num_shards, **build_kwargs)
     plan_meta = json.loads((staging_dir / "shard_plan.json").read_text(encoding="utf-8"))
@@ -461,23 +917,23 @@ def _stage_sharded_job_entry(
     for rec in shard_records:
         sname = rec["shard_name"]
         p_path = Path(rec["payload_path"])
-        p_gcs = f"{bucket}/orchestrator/{orch_id}/payloads/{job_id}/{sname}.tar.gz"
-        p_sha = _stage_file_to_gcs(gcloud, p_path, p_gcs)
+        p_rel = f"orchestrator/{orch_id}/payloads/{job_id}/{sname}.tar.gz"
+        p_sha = _stage_file(store, p_path, p_rel)
         local_shard_dir = output_dir / "shards" / sname
-        r_gcs, r_sha = _stage_resume_archive(
-            gcloud,
+        r_uri, r_sha = _stage_resume_archive(
+            store,
             local_shard_dir,
             scratch,
-            f"{bucket}/orchestrator/{orch_id}/payloads/{job_id}/{sname}_resume.tar.gz",
+            f"orchestrator/{orch_id}/payloads/{job_id}/{sname}_resume.tar.gz",
         )
         staged_shards.append(
             {
                 "shard_index": rec["shard_index"],
                 "shard_name": sname,
-                "payload_gcs": p_gcs,
+                "payload_gcs": store.uri(p_rel),
                 "payload_sha256": p_sha,
                 "payload_fingerprint": rec["payload_fingerprint"],
-                "resume_gcs": r_gcs,
+                "resume_gcs": r_uri,
                 "resume_sha256": r_sha,
                 "point_ids": rec["point_ids"],
                 "output_name": rec["output_name"],
@@ -485,7 +941,7 @@ def _stage_sharded_job_entry(
         )
 
     batches = max(1, (len(staged_shards) + int(max_concurrent_vms) - 1) // int(max_concurrent_vms))
-    return {
+    entry: dict[str, Any] = {
         "job_id": job_id,
         "mode": "sharded",
         "shards": staged_shards,
@@ -504,7 +960,19 @@ def _stage_sharded_job_entry(
         "results_on_disk": bool(results_on_disk),
         "boot_disk_gb": int(boot_disk_gb),
         "store_results_in_cloud": bool(store_results_in_cloud),
+        **({"max_cpus": resolved_max_cpus} if max_cpus is not None else {}),
+        **({"max_workers": resolved_max_workers} if max_workers is not None else {}),
     }
+    if store.provider == "oci":
+        entry.update(
+            provider="oci",
+            preemptible=bool(preemptible),
+            **({"ocpus": int(ocpus)} if ocpus is not None else {}),
+            **({"memory_gb": int(memory_gb)} if memory_gb is not None else {}),
+            **({"subnet_id": subnet_id} if subnet_id else {}),
+            **({"image_id": image_id} if image_id else {}),
+        )
+    return entry
 
 
 def submit_orchestrated_sharded_job(
@@ -512,35 +980,70 @@ def submit_orchestrated_sharded_job(
     output_dir: Path | str,
     num_shards: int,
     max_concurrent_vms: int = 1,
-    machine_type: str = "c2d-highcpu-4",
+    machine_type: str | None = None,
     project_id: str | None = None,
-    region: str = "europe-west1",
-    zone: str = "europe-west1-b",
+    region: str | None = None,
+    zone: str | None = None,
     timeout_seconds: int = 7200,
     spot_retries: int = 2,
     checkpoint_interval: int = 120,
     collection_timeout_seconds: int = 600,
     weather_on_disk: bool = False,
     results_on_disk: bool = False,
-    boot_disk_gb: int = 30,
+    boot_disk_gb: int | None = None,
     store_results_in_cloud: bool = False,
     bucket_name: str | None = None,
     run_id: str | None = None,
-    orchestrator_machine_type: str = "e2-small",
+    orchestrator_machine_type: str | None = None,
     orchestrator_zone: str | None = None,
     orchestrator_spot: bool = False,
-    orchestrator_boot_disk_gb: int = 30,
+    orchestrator_boot_disk_gb: int | None = None,
     wait_for_orchestrator: bool = False,
     wait_for_instances_pattern: str | None = None,
+    max_cpus: int | None = None,
+    max_workers: int | None = None,
+    provider: str = "gcp",
+    compartment_id: str | None = None,
+    tenancy_id: str | None = None,
+    subnet_id: str | None = None,
+    image_id: str | None = None,
+    ocpus: int | None = None,
+    memory_gb: int | None = None,
+    ssh_key_file: Path | str | None = None,
+    oci_config: Path | str | None = None,
+    oci_profile: str | None = None,
+    preemptible: bool = True,
     **build_kwargs: Any,
 ) -> dict[str, Any]:
-    """Build sharded payloads locally, upload them to GCS, and coordinate all shards on a Cloud Orchestrator VM."""
-    if not store_results_in_cloud: raise ValueError('Detached orchestration requires explicit store_results_in_cloud=True')
-    validate_orchestrator_machine(orchestrator_machine_type)
-    gcloud = cli.find_gcloud_binary()
-    project = project_id or cli.get_default_project(gcloud)
-    resolved_bucket = bucket_name or f"dssat-bioenergy-{project}"
-    bucket = cli.ensure_gcs_bucket(gcloud, resolved_bucket, region, project)
+    """Build sharded payloads locally, stage them, and coordinate all shards on a Cloud Orchestrator VM."""
+    if not store_results_in_cloud:
+        raise ValueError('Detached orchestration requires explicit store_results_in_cloud=True')
+    defs = _provider_defaults(
+        provider,
+        region=region,
+        zone=zone,
+        machine_type=machine_type,
+        boot_disk_gb=boot_disk_gb,
+        orchestrator_machine_type=orchestrator_machine_type,
+        orchestrator_boot_disk_gb=orchestrator_boot_disk_gb,
+        default_sharded=True,
+    )
+    prov = defs["provider"]
+    validate_orchestrator_machine(defs["orchestrator_machine_type"], provider=prov)
+    store, ctx = _open_store(
+        provider=prov,
+        project_id=project_id,
+        region=defs["region"],
+        bucket_name=bucket_name,
+        compartment_id=compartment_id,
+        tenancy_id=tenancy_id,
+        oci_config=oci_config,
+        oci_profile=oci_profile,
+        ensure_bucket=True,
+    )
+    project = ctx["project"]
+    resolved_bucket = ctx["bucket_name"]
+    resolved_region = ctx["region"]
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     orch_id, instance_name, orch_short = new_orchestrator_ids(run_id or out_dir.name)
@@ -549,29 +1052,36 @@ def submit_orchestrated_sharded_job(
     with tempfile.TemporaryDirectory() as scratch_str:
         scratch = Path(scratch_str)
         job_entry = _stage_sharded_job_entry(
-            gcloud=gcloud,
-            bucket=bucket,
+            store=store,
             orch_id=orch_id,
             job_id=job_id,
             output_dir=out_dir,
             num_shards=num_shards,
             max_concurrent_vms=max_concurrent_vms,
-            machine_type=machine_type,
-            region=region,
-            zone=zone,
+            machine_type=defs["machine_type"],
+            region=resolved_region,
+            zone=defs["zone"],
             timeout_seconds=timeout_seconds,
             spot_retries=spot_retries,
             checkpoint_interval=checkpoint_interval,
             collection_timeout_seconds=collection_timeout_seconds,
             weather_on_disk=weather_on_disk,
             results_on_disk=results_on_disk,
-            boot_disk_gb=boot_disk_gb,
+            boot_disk_gb=defs["boot_disk_gb"],
             store_results_in_cloud=store_results_in_cloud,
             scratch=scratch,
             build_kwargs=build_kwargs,
+            max_cpus=max_cpus,
+            max_workers=max_workers,
+            ocpus=ocpus,
+            memory_gb=memory_gb,
+            subnet_id=subnet_id,
+            image_id=image_id,
+            preemptible=preemptible,
         )
         plan = {
             "schema": 1,
+            "provider": prov,
             "orchestrator_id": orch_id,
             "orchestrator_short_id": orch_short,
             "instance_name": instance_name,
@@ -583,16 +1093,26 @@ def submit_orchestrated_sharded_job(
         st = launch_orchestrator_vm(
             plan=plan,
             project_id=project,
-            region=region,
-            zone=zone,
-            orchestrator_machine_type=orchestrator_machine_type,
+            region=resolved_region,
+            zone=defs["zone"],
+            orchestrator_machine_type=defs["orchestrator_machine_type"],
             orchestrator_zone=orchestrator_zone,
             orchestrator_spot=orchestrator_spot,
-            orchestrator_boot_disk_gb=orchestrator_boot_disk_gb,
+            orchestrator_boot_disk_gb=defs["orchestrator_boot_disk_gb"],
             orchestrator_timeout_seconds=orch_timeout,
             bucket_name=resolved_bucket,
             output_dir=out_dir,
             wait_for_orchestrator=wait_for_orchestrator,
+            max_cpus=max_cpus,
+            max_workers=max_workers,
+            provider=prov,
+            compartment_id=project if prov == "oci" else compartment_id,
+            tenancy_id=tenancy_id,
+            subnet_id=subnet_id,
+            image_id=image_id,
+            ssh_key_file=ssh_key_file,
+            oci_config=oci_config,
+            oci_profile=oci_profile,
         )
         if wait_for_orchestrator and (out_dir / "completion.json").is_file():
             return json.loads((out_dir / "completion.json").read_text(encoding="utf-8"))
@@ -604,28 +1124,61 @@ def submit_orchestrated_queue(
     *,
     output_dir: Path | str | None = None,
     project_id: str | None = None,
-    region: str = "europe-west1",
-    zone: str = "europe-west1-b",
+    region: str | None = None,
+    zone: str | None = None,
     bucket_name: str | None = None,
     run_id: str | None = None,
-    orchestrator_machine_type: str = "e2-small",
+    orchestrator_machine_type: str | None = None,
     orchestrator_zone: str | None = None,
     orchestrator_spot: bool = False,
-    orchestrator_boot_disk_gb: int = 30,
+    orchestrator_boot_disk_gb: int | None = None,
     orchestrator_timeout_seconds: int | None = None,
     wait_for_orchestrator: bool = False,
     wait_for_instances_pattern: str | None = None,
+    max_cpus: int | None = None,
+    max_workers: int | None = None,
+    provider: str = "gcp",
+    compartment_id: str | None = None,
+    tenancy_id: str | None = None,
+    subnet_id: str | None = None,
+    image_id: str | None = None,
+    ocpus: int | None = None,
+    memory_gb: int | None = None,
+    ssh_key_file: Path | str | None = None,
+    oci_config: Path | str | None = None,
+    oci_profile: str | None = None,
+    preemptible: bool = True,
 ) -> dict[str, Any]:
     """Submit a multi-job queue (single and/or sharded jobs) to a single Cloud Orchestrator VM."""
     if any(not j.get('store_results_in_cloud',False) for j in jobs):
         raise ValueError('Detached queues require explicit store_results_in_cloud=True for every job')
     if not jobs:
         raise ValueError("At least one job specification is required for submit_orchestrated_queue")
-    validate_orchestrator_machine(orchestrator_machine_type)
-    gcloud = cli.find_gcloud_binary()
-    project = project_id or cli.get_default_project(gcloud)
-    resolved_bucket = bucket_name or f"dssat-bioenergy-{project}"
-    bucket = cli.ensure_gcs_bucket(gcloud, resolved_bucket, region, project)
+    defs = _provider_defaults(
+        provider,
+        region=region,
+        zone=zone,
+        machine_type=None,
+        boot_disk_gb=None,
+        orchestrator_machine_type=orchestrator_machine_type,
+        orchestrator_boot_disk_gb=orchestrator_boot_disk_gb,
+    )
+    prov = defs["provider"]
+    validate_orchestrator_machine(defs["orchestrator_machine_type"], provider=prov)
+    store, ctx = _open_store(
+        provider=prov,
+        project_id=project_id,
+        region=defs["region"],
+        bucket_name=bucket_name,
+        compartment_id=compartment_id,
+        tenancy_id=tenancy_id,
+        oci_config=oci_config,
+        oci_profile=oci_profile,
+        ensure_bucket=True,
+    )
+    project = ctx["project"]
+    resolved_bucket = ctx["bucket_name"]
+    resolved_region = ctx["region"]
     orch_id, instance_name, orch_short = new_orchestrator_ids(run_id or "queue")
 
     staged_jobs: list[dict[str, Any]] = []
@@ -643,20 +1196,30 @@ def submit_orchestrated_queue(
             seen_ids.add(job_id)
 
             mode = str(spec.get("mode", "single")).lower()
-            j_region = str(spec.get("region", region))
-            j_zone = str(spec.get("zone", zone))
-            j_machine = str(spec.get("machine_type", "c2d-highcpu-8"))
+            j_region = str(spec.get("region", resolved_region))
+            j_zone = spec.get("zone", defs["zone"])
+            j_machine = str(spec.get("machine_type", oci_provider.OCI_DEFAULT_WORKER_MACHINE if prov == "oci" else "c2d-highcpu-8"))
             j_timeout = int(spec.get("timeout_seconds", 7200))
             j_retries = int(spec.get("spot_retries", 2))
             j_ckpt = int(spec.get("checkpoint_interval", 120))
             j_collect = int(spec.get("collection_timeout_seconds", 600))
             j_w_disk = bool(spec.get("weather_on_disk", False))
             j_r_disk = bool(spec.get("results_on_disk", False))
-            j_boot_gb = int(spec.get("boot_disk_gb", 30))
+            j_boot_gb = int(spec.get("boot_disk_gb", defs["boot_disk_gb"]))
             j_store = bool(spec.get("store_results_in_cloud", False))
+            j_max_cpus = spec.get("max_cpus", max_cpus)
+            j_max_workers = spec.get("max_workers", max_workers)
+            j_ocpus = spec.get("ocpus", ocpus)
+            j_mem_gb = spec.get("memory_gb", memory_gb)
+            j_subnet = spec.get("subnet_id", subnet_id)
+            j_image = spec.get("image_id", image_id)
+            j_preempt = bool(spec.get("preemptible", preemptible))
 
             if mode == "single":
-                controller.validate_resources(j_machine)
+                controller.validate_resources(
+                    j_machine, max_cpus=j_max_cpus, max_workers=j_max_workers,
+                    provider=prov, ocpus=j_ocpus, memory_gb=j_mem_gb,
+                )
                 payload = Path(spec["payload_path"])
                 if payload.is_dir():
                     archive = scratch / f"{job_id}_payload.tar.gz"
@@ -664,36 +1227,46 @@ def submit_orchestrated_queue(
                     payload = archive
                 if not payload.is_file():
                     raise FileNotFoundError(payload)
-                p_gcs = f"{bucket}/orchestrator/{orch_id}/payloads/{job_id}/payload.tar.gz"
-                p_sha = _stage_file_to_gcs(gcloud, payload, p_gcs)
-                r_gcs, r_sha = _stage_resume_archive(
-                    gcloud,
+                p_rel = f"orchestrator/{orch_id}/payloads/{job_id}/payload.tar.gz"
+                p_sha = _stage_file(store, payload, p_rel)
+                r_uri, r_sha = _stage_resume_archive(
+                    store,
                     spec.get("resume_dir"),
                     scratch,
-                    f"{bucket}/orchestrator/{orch_id}/payloads/{job_id}/resume.tar.gz",
+                    f"orchestrator/{orch_id}/payloads/{job_id}/resume.tar.gz",
                 )
-                staged_jobs.append(
-                    {
-                        "job_id": job_id,
-                        "mode": "single",
-                        "payload_gcs": p_gcs,
-                        "payload_sha256": p_sha,
-                        "resume_gcs": r_gcs,
-                        "resume_sha256": r_sha,
-                        "run_cmd": str(spec.get("run_cmd", "/usr/bin/python3 dssat_worker.py")),
-                        "region": j_region,
-                        "zone": j_zone,
-                        "machine_type": j_machine,
-                        "timeout_seconds": j_timeout,
-                        "spot_retries": j_retries,
-                        "checkpoint_interval": j_ckpt,
-                        "collection_timeout_seconds": j_collect,
-                        "weather_on_disk": j_w_disk,
-                        "results_on_disk": j_r_disk,
-                        "boot_disk_gb": j_boot_gb,
-                        "store_results_in_cloud": j_store,
-                    }
-                )
+                entry: dict[str, Any] = {
+                    "job_id": job_id,
+                    "mode": "single",
+                    "payload_gcs": store.uri(p_rel),
+                    "payload_sha256": p_sha,
+                    "resume_gcs": r_uri,
+                    "resume_sha256": r_sha,
+                    "run_cmd": str(spec.get("run_cmd", "/usr/bin/python3 dssat_worker.py")),
+                    "region": j_region,
+                    "zone": j_zone,
+                    "machine_type": j_machine,
+                    "timeout_seconds": j_timeout,
+                    "spot_retries": j_retries,
+                    "checkpoint_interval": j_ckpt,
+                    "collection_timeout_seconds": j_collect,
+                    "weather_on_disk": j_w_disk,
+                    "results_on_disk": j_r_disk,
+                    "boot_disk_gb": j_boot_gb,
+                    "store_results_in_cloud": j_store,
+                    **({"max_cpus": int(j_max_cpus)} if j_max_cpus is not None else {}),
+                    **({"max_workers": int(j_max_workers)} if j_max_workers is not None else {}),
+                }
+                if prov == "oci":
+                    entry.update(
+                        provider="oci",
+                        preemptible=j_preempt,
+                        **({"ocpus": int(j_ocpus)} if j_ocpus is not None else {}),
+                        **({"memory_gb": int(j_mem_gb)} if j_mem_gb is not None else {}),
+                        **({"subnet_id": j_subnet} if j_subnet else {}),
+                        **({"image_id": j_image} if j_image else {}),
+                    )
+                staged_jobs.append(entry)
                 est_timeout += j_timeout + j_collect
             elif mode == "sharded":
                 j_out = Path(spec.get("output_dir") or (Path(output_dir) / job_id if output_dir else scratch / job_id))
@@ -709,8 +1282,7 @@ def submit_orchestrated_queue(
                     if k in spec and k not in build_kwargs:
                         build_kwargs[k] = spec[k]
                 entry = _stage_sharded_job_entry(
-                    gcloud=gcloud,
-                    bucket=bucket,
+                    store=store,
                     orch_id=orch_id,
                     job_id=job_id,
                     output_dir=j_out,
@@ -729,6 +1301,13 @@ def submit_orchestrated_queue(
                     store_results_in_cloud=j_store,
                     scratch=scratch,
                     build_kwargs=build_kwargs,
+                    max_cpus=j_max_cpus,
+                    max_workers=j_max_workers,
+                    ocpus=j_ocpus,
+                    memory_gb=j_mem_gb,
+                    subnet_id=j_subnet,
+                    image_id=j_image,
+                    preemptible=j_preempt,
                 )
                 staged_jobs.append(entry)
                 est_timeout += int(entry["est_total_timeout_seconds"])
@@ -737,6 +1316,7 @@ def submit_orchestrated_queue(
 
         plan = {
             "schema": 1,
+            "provider": prov,
             "orchestrator_id": orch_id,
             "orchestrator_short_id": orch_short,
             "instance_name": instance_name,
@@ -747,16 +1327,26 @@ def submit_orchestrated_queue(
         return launch_orchestrator_vm(
             plan=plan,
             project_id=project,
-            region=region,
-            zone=zone,
-            orchestrator_machine_type=orchestrator_machine_type,
+            region=resolved_region,
+            zone=defs["zone"],
+            orchestrator_machine_type=defs["orchestrator_machine_type"],
             orchestrator_zone=orchestrator_zone,
             orchestrator_spot=orchestrator_spot,
-            orchestrator_boot_disk_gb=orchestrator_boot_disk_gb,
+            orchestrator_boot_disk_gb=defs["orchestrator_boot_disk_gb"],
             orchestrator_timeout_seconds=orchestrator_timeout_seconds or min(604800, est_timeout),
             bucket_name=resolved_bucket,
             output_dir=output_dir,
             wait_for_orchestrator=wait_for_orchestrator,
+            max_cpus=max_cpus,
+            max_workers=max_workers,
+            provider=prov,
+            compartment_id=project if prov == "oci" else compartment_id,
+            tenancy_id=tenancy_id,
+            subnet_id=subnet_id,
+            image_id=image_id,
+            ssh_key_file=ssh_key_file,
+            oci_config=oci_config,
+            oci_profile=oci_profile,
         )
 
 
@@ -766,28 +1356,42 @@ def orchestrator_status(
     project_id: str | None = None,
     bucket_name: str | None = None,
     zone: str | None = None,
+    provider: str = "gcp",
+    compartment_id: str | None = None,
+    tenancy_id: str | None = None,
+    oci_config: Path | str | None = None,
+    oci_profile: str | None = None,
 ) -> dict[str, Any]:
-    """Query GCS status.json and live GCE instance states for an orchestrated run."""
-    gcloud = cli.find_gcloud_binary()
-    project = project_id or cli.get_default_project(gcloud)
-    resolved_bucket = bucket_name or f"dssat-bioenergy-{project}"
-    status_uri = f"gs://{resolved_bucket}/orchestrator/{orchestrator_id}/status.json"
+    """Query status.json and live VM states for a GCP or OCI orchestrated run."""
+    prov = oci_provider.normalize_provider(provider)
+    store, ctx = _open_store(
+        provider=prov,
+        project_id=project_id,
+        bucket_name=bucket_name,
+        compartment_id=compartment_id,
+        tenancy_id=tenancy_id,
+        oci_config=oci_config,
+        oci_profile=oci_profile,
+        ensure_bucket=False,
+    )
+    project = ctx["project"]
+    status_rel = f"orchestrator/{orchestrator_id}/status.json"
+    status_uri = store.uri(status_rel)
 
-    res = None
+    raw_status = None
     for _ in range(3):
-        res = cli.run_command([gcloud, "storage", "cat", status_uri], check=False)
-        if res.returncode == 0 and res.stdout.strip():
+        raw_status = store.read_text(status_rel)
+        if raw_status and raw_status.strip():
             break
         time.sleep(1)
-    if res is None or res.returncode != 0 or not res.stdout.strip():
+    if not raw_status or not raw_status.strip():
         raise FileNotFoundError(f"Could not read orchestrator status at {status_uri}")
-    doc = json.loads(res.stdout)
+    doc = json.loads(raw_status)
 
-    done_uri = f"gs://{resolved_bucket}/orchestrator/{orchestrator_id}/DONE"
-    done_res = cli.run_command([gcloud, "storage", "cat", done_uri], check=False)
-    if done_res.returncode == 0 and done_res.stdout.strip():
+    done_raw = store.read_text(f"orchestrator/{orchestrator_id}/DONE")
+    if done_raw and done_raw.strip():
         try:
-            done_doc = json.loads(done_res.stdout)
+            done_doc = json.loads(done_raw)
             if done_doc.get("status") in {"DONE", "ERROR"}:
                 doc["status"] = done_doc["status"]
                 doc["exit_code"] = done_doc.get("exit_code", 0)
@@ -795,12 +1399,34 @@ def orchestrator_status(
             pass
 
     instance_name = doc.get("instance_name")
+    instance_id = doc.get("instance_id")
     orch_short = doc.get("orchestrator_short_id") or orchestrator_id.rsplit("_", 1)[-1]
     target_zone = zone or doc.get("zone")
 
+    if prov == "oci":
+        all_instances = oci_provider.list_oci_instances(
+            store.cli_bin, project, oci_config=oci_config, oci_profile=oci_profile
+        )
+        coord_state = "ABSENT"
+        workers = []
+        prefix = f"cmw-{orch_short}-"
+        for inst in all_instances:
+            dname = str(inst.get("display-name") or "")
+            ocid = str(inst.get("id") or "")
+            lstate = str(inst.get("lifecycle-state") or "").upper()
+            ad = str(inst.get("availability-domain") or "")
+            if (instance_id and ocid == instance_id) or (instance_name and dname == instance_name):
+                coord_state = lstate or "ABSENT"
+            elif dname.startswith(prefix):
+                workers.append({"name": dname, "id": ocid, "zone": ad, "status": lstate})
+        if instance_name or instance_id:
+            doc["orchestrator_vm_state"] = coord_state
+        doc["active_worker_vms"] = workers
+        return doc
+
     if instance_name:
         list_cmd = [
-            gcloud, "compute", "instances", "list",
+            store.cli_bin, "compute", "instances", "list",
             f"--project={project}",
             f"--filter=name={instance_name}",
             "--format=value(status)",
@@ -811,7 +1437,7 @@ def orchestrator_status(
         doc["orchestrator_vm_state"] = vm_res.stdout.strip() if vm_res.returncode == 0 and vm_res.stdout.strip() else "ABSENT"
 
     worker_cmd = [
-        gcloud, "compute", "instances", "list",
+        store.cli_bin, "compute", "instances", "list",
         f"--project={project}",
         f"--filter=name~'^cmw-{orch_short}-'",
         "--format=value(name,zone,status)",
@@ -834,24 +1460,49 @@ def collect_orchestrator_results(
     project_id: str | None = None,
     bucket_name: str | None = None,
     cleanup_cloud: bool = False,
+    provider: str = "gcp",
+    compartment_id: str | None = None,
+    tenancy_id: str | None = None,
+    oci_config: Path | str | None = None,
+    oci_profile: str | None = None,
 ) -> dict[str, Any]:
-    """Download results, checkpoints, status, and logs from GCS for an orchestrated run and verify checksums."""
-    gcloud = cli.find_gcloud_binary()
-    project = project_id or cli.get_default_project(gcloud)
-    resolved_bucket = bucket_name or f"dssat-bioenergy-{project}"
-    base_uri = f"gs://{resolved_bucket}/orchestrator/{orchestrator_id}"
+    """Download results, checkpoints, status, and logs for an orchestrated run and verify checksums."""
+    prov = oci_provider.normalize_provider(provider)
+    store, ctx = _open_store(
+        provider=prov,
+        project_id=project_id,
+        bucket_name=bucket_name,
+        compartment_id=compartment_id,
+        tenancy_id=tenancy_id,
+        oci_config=oci_config,
+        oci_profile=oci_profile,
+        ensure_bucket=False,
+    )
+    project = ctx["project"]
+    resolved_bucket = ctx["bucket_name"]
+    base_rel = f"orchestrator/{orchestrator_id}"
 
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
-    st = orchestrator_status(orchestrator_id, project_id=project, bucket_name=resolved_bucket)
+    st = orchestrator_status(
+        orchestrator_id,
+        project_id=project,
+        bucket_name=resolved_bucket,
+        provider=prov,
+        compartment_id=project if prov == "oci" else None,
+        tenancy_id=tenancy_id,
+        oci_config=oci_config,
+        oci_profile=oci_profile,
+    )
     atomic_json(out_path / "orchestrator_status.json", st)
 
-    transfer = cli.run_command([gcloud, "storage", "rsync", f"{base_uri}/results", str(out_path), "--recursive"])
-    if transfer.returncode: raise RuntimeError('Result download failed; cloud results retained')
+    transfer = store.rsync_down(f"{base_rel}/results", out_path)
+    if transfer.returncode:
+        raise RuntimeError('Result download failed; cloud results retained')
     logs_dir = out_path / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
-    cli.run_command([gcloud, "storage", "cp", f"{base_uri}/logs/orchestrator.log", str(logs_dir / "orchestrator.log")], check=False)
+    store.get_file(f"{base_rel}/logs/orchestrator.log", logs_dir / "orchestrator.log", check=False)
 
     verified_completions: list[str] = []
     for comp_path in sorted(out_path.rglob("completion.json")):
@@ -872,12 +1523,11 @@ def collect_orchestrator_results(
         verify_publication(out_path, jobs)
         for jid, job in jobs.items():
             if job.get('status') != 'DONE': raise ValueError('Incomplete job in completed orchestrator')
-            # A single flattened job writes completion.json at the root.
             directory = out_path if len(jobs)==1 and (out_path/'completion.json').exists() else out_path/jid
             validate_completion(directory)
         if not verified_completions: raise ValueError('No verified completion records; cloud results retained')
     if cleanup_cloud and st.get("status") == "DONE":
-        cli.run_command([gcloud, "storage", "rm", "--recursive", base_uri])
+        store.rm_prefix(base_rel)
 
     return {
         "orchestrator_id": orchestrator_id,
@@ -893,14 +1543,53 @@ def teardown_orchestrator(
     project_id: str | None = None,
     zone: str = "europe-west1-b",
     bucket_name: str | None = None,
+    provider: str = "gcp",
+    compartment_id: str | None = None,
+    tenancy_id: str | None = None,
+    oci_config: Path | str | None = None,
+    oci_profile: str | None = None,
 ) -> dict[str, Any]:
     """Terminate an Orchestrator VM and any active child Worker VMs it spawned."""
-    gcloud = cli.find_gcloud_binary()
-    project = project_id or cli.get_default_project(gcloud)
+    prov = oci_provider.normalize_provider(provider)
     orch_short = orchestrator_id.rsplit("_", 1)[-1].rsplit("-", 1)[-1]
     instance_name = orchestrator_id if orchestrator_id.startswith("cropmodel-orch-") else f"cropmodel-orch-{orch_short}"
 
-    deleted_workers: list[str] = []
+    if prov == "oci":
+        oci_bin = oci_provider.find_oci_binary()
+        ctx = oci_provider.resolve_oci_context(
+            project_id=project_id,
+            compartment_id=compartment_id,
+            tenancy_id=tenancy_id,
+            bucket_name=bucket_name,
+            oci_config=oci_config,
+            oci_profile=oci_profile,
+        )
+        comp = ctx["compartment_id"]
+        # Delete the coordinator first so it cannot respawn workers during teardown.
+        target = orchestrator_id if orchestrator_id.startswith("ocid1.instance.") else instance_name
+        oci_provider.terminate_oci_target(oci_bin, comp, target, oci_config=oci_config, oci_profile=oci_profile)
+        deleted_workers: list[str] = []
+        prefix = f"cmw-{orch_short}-"
+        for inst in oci_provider.list_oci_instances(oci_bin, comp, oci_config=oci_config, oci_profile=oci_profile):
+            dname = str(inst.get("display-name") or "")
+            lstate = str(inst.get("lifecycle-state") or "").upper()
+            ocid = str(inst.get("id") or "")
+            if dname.startswith(prefix) and lstate not in ("TERMINATED", "TERMINATING") and ocid:
+                oci_provider.OciRemoteJob(
+                    oci_bin, comp, ocid, dname, oci_config=oci_config, oci_profile=oci_profile
+                ).delete()
+                deleted_workers.append(dname)
+        return {
+            "orchestrator_instance": target,
+            "deleted_workers": deleted_workers,
+        }
+
+    gcloud = cli.find_gcloud_binary()
+    project = project_id or cli.get_default_project(gcloud)
+    # Delete the coordinator first so it cannot respawn workers during teardown.
+    controller.RemoteJob(gcloud, project, zone, instance_name).delete()
+
+    deleted_workers = []
     w_res = cli.run_command(
         [
             gcloud, "compute", "instances", "list",
@@ -917,7 +1606,6 @@ def teardown_orchestrator(
                 controller.RemoteJob(gcloud, project, parts[1], parts[0]).delete()
                 deleted_workers.append(parts[0])
 
-    controller.RemoteJob(gcloud, project, zone, instance_name).delete()
     return {
         "orchestrator_instance": instance_name,
         "deleted_workers": deleted_workers,
@@ -940,15 +1628,25 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
     plan = json.loads(plan_file.read_text(encoding="utf-8"))
     if any(not j.get('store_results_in_cloud',False) for j in plan.get('jobs',[])):
         raise ValueError('Detached plans require explicit cloud result storage')
+    prov = oci_provider.normalize_provider(plan.get("provider", "gcp"))
     orch_id = plan["orchestrator_id"]
     orch_short = plan["orchestrator_short_id"]
     instance_name = plan["instance_name"]
     project = plan["project_id"]
     bucket = plan["bucket"]
+    bucket_name = plan.get("bucket_name") or bucket.rsplit("/", 1)[-1]
     flatten_single = bool(plan.get("flatten_single_job", False)) and len(plan.get("jobs", [])) == 1
-    gcloud = cli.find_gcloud_binary()
+
+    if prov == "oci":
+        oci_bin = oci_provider.find_oci_binary()
+        ns = plan.get("oci_namespace") or oci_provider.get_oci_namespace(oci_bin)
+        store = _CloudStore("oci", oci_bin, bucket, bucket_name, namespace=ns)
+    else:
+        gcloud = cli.find_gcloud_binary()
+        store = _CloudStore("gcp", gcloud, bucket, bucket_name)
 
     status_doc: dict[str, Any] = {
+        "provider": prov,
         "orchestrator_id": orch_id,
         "orchestrator_short_id": orch_short,
         "instance_name": instance_name,
@@ -981,10 +1679,7 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
                     status_doc["jobs"][jid]["checkpoints_collected"] = len(ckpts)
             local_status = state_dir / "status.json"
             atomic_json(local_status, status_doc)
-            cli.run_command(
-                [gcloud, "storage", "cp", str(local_status), f"{bucket}/orchestrator/{orch_id}/status.json"],
-                check=False,
-            )
+            store.put_json_or_file(local_status, f"orchestrator/{orch_id}/status.json", check=False)
 
     def _heartbeat_loop() -> None:
         while not stop_heartbeat.wait(30):
@@ -1003,23 +1698,32 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
 
     wait_pattern = plan.get("wait_for_instances_pattern")
     if wait_pattern:
-        sys.stderr.write(f"Waiting for existing GCE instances matching '{wait_pattern}' to terminate...\n")
+        sys.stderr.write(f"Waiting for existing instances matching '{wait_pattern}' to terminate...\n")
         sys.stderr.flush()
         with status_lock:
             status_doc["status"] = "WAITING_FOR_EXISTING_INSTANCES"
             status_doc["waiting_for"] = str(wait_pattern)
         _publish_status()
         while True:
-            res = cli.run_command(
-                [
-                    gcloud, "compute", "instances", "list",
-                    f"--project={project}",
-                    f"--filter=name~'{wait_pattern}' AND status=RUNNING",
-                    "--format=value(name)",
-                ],
-                check=False,
-            )
-            running_names = res.stdout.strip().split() if res.returncode == 0 and res.stdout.strip() else []
+            if prov == "oci":
+                all_inst = oci_provider.list_oci_instances(store.cli_bin, project)
+                running_names = [
+                    str(inst.get("display-name") or "")
+                    for inst in all_inst
+                    if str(inst.get("lifecycle-state") or "").upper() == "RUNNING"
+                    and re.search(wait_pattern, str(inst.get("display-name") or ""))
+                ]
+            else:
+                res = cli.run_command(
+                    [
+                        store.cli_bin, "compute", "instances", "list",
+                        f"--project={project}",
+                        f"--filter=name~'{wait_pattern}' AND status=RUNNING",
+                        "--format=value(name)",
+                    ],
+                    check=False,
+                )
+                running_names = res.stdout.strip().split() if res.returncode == 0 and res.stdout.strip() else []
             running_names = [
                 n for n in running_names
                 if n != instance_name and not n.startswith(worker_prefix) and not n.startswith("cropmodel-orch-")
@@ -1036,6 +1740,24 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
             sys.stderr.flush()
             time.sleep(30)
 
+    def _job_provider_kwargs(job: dict[str, Any]) -> dict[str, Any]:
+        if prov != "oci":
+            return {}
+        kw: dict[str, Any] = {
+            "provider": "oci",
+            "compartment_id": plan.get("compartment_id", project),
+            "preemptible": bool(job.get("preemptible", True)),
+        }
+        if job.get("ocpus") is not None:
+            kw["ocpus"] = int(job["ocpus"])
+        if job.get("memory_gb") is not None:
+            kw["memory_gb"] = int(job["memory_gb"])
+        if job.get("subnet_id") or plan.get("subnet_id"):
+            kw["subnet_id"] = job.get("subnet_id") or plan.get("subnet_id")
+        if job.get("image_id") or plan.get("image_id"):
+            kw["image_id"] = job.get("image_id") or plan.get("image_id")
+        return kw
+
     try:
         for job in plan.get("jobs", []):
             jid = job["job_id"]
@@ -1049,15 +1771,23 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
                 status_doc["jobs"][jid]["started_at"] = _utc_now()
             _publish_status()
 
+            job_max_cpus = job.get("max_cpus") if job.get("max_cpus") is not None else plan.get("max_cpus")
+            job_max_workers = job.get("max_workers") if job.get("max_workers") is not None else plan.get("max_workers")
+            extra_quota: dict[str, Any] = _job_provider_kwargs(job)
+            if job_max_cpus is not None:
+                extra_quota["max_cpus"] = int(job_max_cpus)
+            if job_max_workers is not None:
+                extra_quota["max_workers"] = int(job_max_workers)
+
             if mode == "single":
                 local_payload = staging_root / f"{jid}_payload.tar.gz"
-                cli.run_command([gcloud, "storage", "cp", job["payload_gcs"], str(local_payload)])
+                store.get_file(job["payload_gcs"], local_payload)
                 if sha256_file(local_payload) != job["payload_sha256"]:
                     raise ValueError(f"Staged payload SHA-256 mismatch for job {jid}")
 
                 if job.get("resume_gcs"):
                     local_resume = staging_root / f"{jid}_resume.tar.gz"
-                    cli.run_command([gcloud, "storage", "cp", job["resume_gcs"], str(local_resume)])
+                    store.get_file(job["resume_gcs"], local_resume)
                     if job.get("resume_sha256") and sha256_file(local_resume) != job["resume_sha256"]:
                         raise ValueError(f"Resume archive SHA-256 mismatch for job {jid}")
                     import_results(local_resume, job_out)
@@ -1070,7 +1800,7 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
                     instance_name=worker_prefix,
                     project_id=project,
                     region=job["region"],
-                    zone=job["zone"],
+                    zone=job.get("zone"),
                     machine_type=job["machine_type"],
                     output_dir=job_out,
                     resume_dir=job_out,
@@ -1082,13 +1812,14 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
                     collection_timeout_seconds=int(job.get("collection_timeout_seconds", 600)),
                     weather_on_disk=bool(job.get("weather_on_disk", False)),
                     results_on_disk=bool(job.get("results_on_disk", False)),
-                    boot_disk_gb=int(job.get("boot_disk_gb", 30)),
-                    bucket_name=plan["bucket_name"],
+                    boot_disk_gb=int(job.get("boot_disk_gb", 50 if prov == "oci" else 30)),
+                    bucket_name=bucket_name,
+                    **extra_quota,
                 )
                 comp = validate_completion(job_out)
                 final_csv = job_out / comp['output_name']
                 local_payload.unlink(missing_ok=True)
-                cli.run_command([gcloud, "storage", "rm", job["payload_gcs"]], check=False)
+                store.rm_object(job["payload_gcs"], check=False)
                 if code != 0:
                     raise RuntimeError(f"Single job {jid} failed with exit code {code}")
 
@@ -1106,7 +1837,7 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
 
                     if srec.get("resume_gcs"):
                         s_resume = staging_root / f"{jid}_{sname}_resume.tar.gz"
-                        cli.run_command([gcloud, "storage", "cp", srec["resume_gcs"], str(s_resume)])
+                        store.get_file(srec["resume_gcs"], s_resume)
                         if srec.get("resume_sha256") and sha256_file(s_resume) != srec["resume_sha256"]:
                             raise ValueError(f"Shard resume SHA-256 mismatch for {sname}")
                         import_results(s_resume, s_artifacts)
@@ -1128,7 +1859,7 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
                             pass
 
                     s_payload = staging_root / f"{jid}_{sname}.tar.gz"
-                    cli.run_command([gcloud, "storage", "cp", srec["payload_gcs"], str(s_payload)])
+                    store.get_file(srec["payload_gcs"], s_payload)
                     if sha256_file(s_payload) != srec["payload_sha256"]:
                         raise ValueError(f"Shard payload SHA-256 mismatch for {sname}")
 
@@ -1139,7 +1870,7 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
                         instance_name=worker_prefix,
                         project_id=project,
                         region=job["region"],
-                        zone=job["zone"],
+                        zone=job.get("zone"),
                         machine_type=job["machine_type"],
                         output_dir=s_artifacts,
                         resume_dir=s_artifacts,
@@ -1151,22 +1882,15 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
                         collection_timeout_seconds=int(job.get("collection_timeout_seconds", 600)),
                         weather_on_disk=bool(job.get("weather_on_disk", False)),
                         results_on_disk=bool(job.get("results_on_disk", False)),
-                        boot_disk_gb=int(job.get("boot_disk_gb", 30)),
-                        bucket_name=plan["bucket_name"],
+                        boot_disk_gb=int(job.get("boot_disk_gb", 50 if prov == "oci" else 30)),
+                        bucket_name=bucket_name,
+                        **extra_quota,
                     )
                     s_payload.unlink(missing_ok=True)
-                    # Keep staged payload in GCS intact for reproducibility
                     if code != 0:
                         raise RuntimeError(f"Shard {sname} failed with exit code {code}")
                     shard_out = job_out / "shards" / sname
-                    cli.run_command(
-                        [
-                            gcloud, "storage", "rsync", str(shard_out),
-                            f"{bucket}/orchestrator/{orch_id}/results/{jid}/shards/{sname}",
-                            "--recursive", "--exclude=.*[.]tmp$",
-                        ],
-                        check=False,
-                    )
+                    store.rsync_up(shard_out, f"orchestrator/{orch_id}/results/{jid}/shards/{sname}", check=False)
                     return s_artifacts
 
                 with ThreadPoolExecutor(max_workers=max_vms) as pool:
@@ -1193,20 +1917,16 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
                     raise RuntimeError(f"Merged shard output incomplete for {jid}: {merged}")
 
             validate_completion(job_out)
-            published = cli.run_command([gcloud, 'storage', 'rsync', str(job_out),
-                f'{bucket}/orchestrator/{orch_id}/results/{jid}', '--recursive', '--exclude=.*[.]tmp$'])
-            if published.returncode: raise RuntimeError('Result publication failed')
-            cli.run_command(
-                [
-                    gcloud, "storage", "cp", str(final_csv),
-                    f"{bucket}/orchestrator/{orch_id}/results/{jid}/{job.get('output_name', 'cloud_results.csv')}",
-                ],
+            published = store.rsync_up(job_out, f"orchestrator/{orch_id}/results/{jid}")
+            if published.returncode:
+                raise RuntimeError('Result publication failed')
+            store.put_json_or_file(
+                final_csv,
+                f"orchestrator/{orch_id}/results/{jid}/{job.get('output_name', 'cloud_results.csv')}",
             )
-            cli.run_command(
-                [
-                    gcloud, "storage", "cp", str(job_out / "completion.json"),
-                    f"{bucket}/orchestrator/{orch_id}/results/{jid}/completion.json",
-                ],
+            store.put_json_or_file(
+                job_out / "completion.json",
+                f"orchestrator/{orch_id}/results/{jid}/completion.json",
             )
             accepted = validate_completion(job_out)
             publication['jobs'][jid] = dict(directory=job_out.relative_to(outputs_root).as_posix(),
@@ -1218,9 +1938,9 @@ def execute_orchestrator_plan(plan_path: Path | str) -> int:
             _publish_status()
 
         atomic_json(outputs_root/'publication.json', publication)
-        sync = cli.run_command([gcloud,'storage','rsync',str(outputs_root),
-            f'{bucket}/orchestrator/{orch_id}/results','--recursive','--exclude=.*[.]tmp$'])
-        if sync.returncode: raise RuntimeError('Final artifact publication failed')
+        sync = store.rsync_up(outputs_root, f"orchestrator/{orch_id}/results")
+        if sync.returncode:
+            raise RuntimeError('Final artifact publication failed')
         with status_lock:
             status_doc["status"] = "DONE"
             status_doc["exit_code"] = 0

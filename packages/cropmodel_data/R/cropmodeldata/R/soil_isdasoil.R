@@ -72,8 +72,8 @@ format_dssat_soil_isdasoil <- function(profile_data, output_dir) {
               soil_id, profile_data$latitude[1], profile_data$longitude[1]),
       file = filename, append = TRUE)
   cat("@SITE        COUNTRY          LAT     LONG SCS FAMILY\n", file = filename, append = TRUE)
-  cat(sprintf(" %-11s -99         %9.3f %9.3f \n",
-              soil_id, profile_data$latitude[1], profile_data$longitude[1]),
+  cat(sprintf(" %-11s %-11s %8.3f %8.3f \n",
+              substr(soil_id, 1, 11), "-99", profile_data$latitude[1], profile_data$longitude[1]),
       file = filename, append = TRUE)
   cat("@ SCOM  SALB  SLU1  SLDR  SLRO  SLNF  SLPF  SMHB  SMPX  SMKE\n", file = filename, append = TRUE)
   cat("    BN   .13     6    .6    73     1     1 IB001 IB001 IB001\n", file = filename, append = TRUE)

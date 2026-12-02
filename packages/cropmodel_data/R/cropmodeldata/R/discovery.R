@@ -188,7 +188,7 @@ find_python <- function(explicit = NULL) {
     return(.resolve_candidate(explicit))
   }
 
-  for (env_key in c("PYTHON", "RETICULATE_PYTHON")) {
+  for (env_key in c("CROPMODEL_PYTHON", "PYTHON", "RETICULATE_PYTHON")) {
     env_val <- Sys.getenv(env_key, unset = "")
     if (nzchar(env_val)) {
       resolved <- .resolve_candidate(env_val)

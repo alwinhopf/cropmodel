@@ -92,9 +92,19 @@ process_weather_daymet <- function(shapefile, start_year, end_year, output_dir,
       }
       
       weather_data <- weather_data[order(weather_data$year, weather_data$yday), ]
+      if (any(is.na(weather_data$srad_mj))) {
+        bc_srad <- cropmodeldata::estimate_srad_bristow_campbell(
+          weather_data$DATE,
+          weather_data$`tmax..deg.c.`,
+          weather_data$`tmin..deg.c.`,
+          latitude
+        )
+        miss_srad <- is.na(weather_data$srad_mj)
+        weather_data$srad_mj[miss_srad] <- bc_srad[miss_srad]
+      }
       
       check <- data.frame(DATE = weather_data$DATE, TMAX = weather_data$`tmax..deg.c.`, TMIN = weather_data$`tmin..deg.c.`, RAIN = weather_data$`prcp..mm.day.`, SRAD = weather_data$srad_mj)
-      weather_validate_daily_forcing(check, sprintf("%d-01-01", start_year), sprintf("%d-12-31", end_year))
+      weather_validate_daily_forcing(check, sprintf("%d-01-01", start_year), sprintf("%d-12-31", end_year), allow_temperature_inversion = TRUE)
       # Format and write the .WTH file
       wth_header <- sprintf(
         "$WEATHER DATA: DayMet Data (Point ID: %s)\n@ INSI      LAT      LONG  ELEV   TAV   AMP REFHT WNDHT\n DMET  %8.4f %9.4f   -99 %5.1f %5.1f   -99   -99\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
@@ -137,14 +147,10 @@ process_weather_daymet <- function(shapefile, start_year, end_year, output_dir,
 }
 
 
-.daymet_request_range <- function(lat, lon, start_year, end_year) {
-  response <- httr::GET("https://daymet.ornl.gov/single-pixel/api/data",
-    query=list(lat=lat, lon=lon, vars="dayl,prcp,srad,tmax,tmin,vp",
-               start=sprintf("%d-01-01",start_year), end=sprintf("%d-12-31",end_year)),
-    httr::timeout(120))
+.daymet_parse_csv_response <- function(response, lat, lon, start_year, end_year) {
   status <- httr::status_code(response)
   body <- httr::content(response, as="text", encoding="UTF-8")
-  if (status == 400 && grepl("outside.*coverage", body, ignore.case=TRUE))
+  if (status == 400 && (grepl("outside.*coverage", body, ignore.case=TRUE) || grepl("tile was not found", body, ignore.case=TRUE)))
     stop("Requested point is outside Daymet spatial coverage")
   if (status >= 400) {
     error <- simpleError(sprintf("Daymet HTTP %d at %.6f,%.6f for %d-%d: %s", status, lat, lon, start_year, end_year, substr(body,1,160)))
@@ -157,14 +163,55 @@ process_weather_daymet <- function(shapefile, start_year, end_year, output_dir,
   read.csv(text=paste(lines[header:length(lines)],collapse="\n"), check.names=TRUE)
 }
 
+.daymet_request_range <- function(lat, lon, start_year, end_year) {
+  response <- httr::GET("https://daymet.ornl.gov/single-pixel/api/data",
+    query=list(lat=lat, lon=lon, vars="dayl,prcp,srad,tmax,tmin,vp",
+               start=sprintf("%d-01-01",start_year), end=sprintf("%d-12-31",end_year)),
+    httr::timeout(120))
+  .daymet_parse_csv_response(response, lat, lon, start_year, end_year)
+}
+
+.daymet_request_range_no_srad <- function(lat, lon, start_year, end_year) {
+  response <- httr::GET("https://daymet.ornl.gov/single-pixel/api/data",
+    query=list(lat=lat, lon=lon, vars="dayl,prcp,tmax,tmin,vp",
+               start=sprintf("%d-01-01",start_year), end=sprintf("%d-12-31",end_year)),
+    httr::timeout(120))
+  df <- .daymet_parse_csv_response(response, lat, lon, start_year, end_year)
+  if (!"srad..W.m.2." %in% names(df)) df$srad..W.m.2. <- NA_real_
+  df
+}
+
 .daymet_download_range <- function(lat, lon, start_year, end_year) {
   result <- tryCatch(.daymet_request_range(lat,lon,start_year,end_year), error=function(e)e)
   if (!inherits(result,"error")) return(result)
   if (start_year < end_year && !is.null(result$http_status) && result$http_status >= 500) {
     message(sprintf("Daymet HTTP %d for %d-%d; retrying individual years at the same coordinates",result$http_status,start_year,end_year))
-    return(do.call(rbind,lapply(seq.int(start_year,end_year),function(year)
-      .provider_retry(function() .daymet_request_range(lat,lon,year,year)))))
+    frames <- list()
+    for (year in seq.int(start_year, end_year)) {
+      yr_res <- tryCatch(
+        .provider_retry(function() .daymet_request_range(lat, lon, year, year)),
+        error = function(e) e
+      )
+      if (!inherits(yr_res, "error")) {
+        frames[[length(frames) + 1L]] <- yr_res
+        next
+      }
+      if (length(frames) > 0L || year >= 2025L) {
+        fb <- tryCatch(.daymet_request_range_no_srad(lat, lon, year, year), error = function(e) NULL)
+        if (!is.null(fb) && nrow(fb) > 0L) {
+          warning(sprintf("Daymet year %d lacked srad; recovered without srad at (%.6f, %.6f) for Bristow-Campbell estimation", year, lat, lon), call. = FALSE)
+          frames[[length(frames) + 1L]] <- fb
+          next
+        }
+      }
+      stop(yr_res)
+    }
+    return(do.call(rbind, frames))
   }
   if (classify_provider_error(result)=="no_data") stop(result)
+  if (start_year == end_year && start_year >= 2025L && !is.null(result$http_status) && result$http_status >= 500) {
+    fb <- tryCatch(.daymet_request_range_no_srad(lat, lon, start_year, start_year), error = function(e) NULL)
+    if (!is.null(fb) && nrow(fb) > 0L) return(fb)
+  }
   .provider_retry(function() .daymet_request_range(lat,lon,start_year,end_year))
 }

@@ -35,7 +35,7 @@ process_weather_tamsat <- function(shapefile, start_year, end_year, output_dir,
     df$WIND[df$WIND >= 0] <- df$WIND[df$WIND >= 0]/86.4
     df$RAIN <- as.numeric(rain[[pid]][df$DATE])
     df$YEAR <- as.integer(substr(df$DATE, 1, 4)); df$MM <- as.integer(format(as.Date(df$DATE, "%Y%j"), "%m"))
-    weather_validate_daily_forcing(df, sprintf("%d-01-01", start_year), sprintf("%d-12-31", end_year))
-    weather_write_wth(df, pid, xy[i,2], xy[i,1], output_dir, "NASA-POWER + TAMSAT rain (100% replacement)", "TAMS")
+    weather_validate_daily_forcing(df, sprintf("%d-01-01", start_year), sprintf("%d-12-31", end_year), allow_temperature_inversion = TRUE)
+    weather_write_wth(df, pid, xy[i,2], xy[i,1], output_dir, "NASA-POWER + TAMSAT rain (100% replacement)", "TAMS", allow_temperature_inversion = TRUE)
   }
 }

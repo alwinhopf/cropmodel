@@ -8,6 +8,7 @@
 
 from .weather_format import format_wth_value, wind_run
 
+from .weather_validation import is_wth_valid
 import os
 import re
 import gc
@@ -261,7 +262,7 @@ def _write_dssat_weather_file(weather_data, latitude, longitude, output_file, po
     from .weather_gridded_common import validate_daily_forcing
     check = weather_data.copy()
     check["DATE"] = check["YEAR"].astype(int).astype(str) + check["DOY"].astype(int).astype(str).str.zfill(3)
-    validate_daily_forcing(check)
+    validate_daily_forcing(check, allow_temperature_inversion=True)
     weather_data["TAVG"] = (weather_data["TMAX"] + weather_data["TMIN"]) / 2.0
     tav = float(weather_data["TAVG"].mean())
 
@@ -272,7 +273,7 @@ def _write_dssat_weather_file(weather_data, latitude, longitude, output_file, po
     lines = [
         f"$WEATHER DATA: ERA5-LAND  (Point ID: {point_id})",
         "@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT",
-        f"E5LD    {latitude:8.4f} {longitude:8.4f}   -99 {tav:5.1f} {amp:5.1f}   2.0  10.0",
+        f"E5LD    {latitude:8.4f} {longitude:9.4f}   -99 {tav:5.1f} {amp:5.1f}   2.0  10.0",
         "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
     ]
 
@@ -346,7 +347,7 @@ def process_weather_era5_land(
         lon = float(row[lon_col])
         out_file = os.path.join(output_dir, f"{point_id}.WTH")
         raw_csv = os.path.join(cache_dir, f"{point_id}_era5land_hourly.csv")
-        if not os.path.exists(out_file):
+        if not is_wth_valid(out_file, start_date=start_date_str, end_date=end_date_str, required_columns=("SRAD","TMAX","TMIN","RAIN")):
             jobs.append((point_id, lat, lon, out_file, raw_csv))
 
     if not jobs:
@@ -379,6 +380,9 @@ def process_weather_era5_land(
                 os.remove(raw_csv)
             _log_worker_message(log_file, "INFO", point_id, f"Successfully created ERA5-Land weather file: {os.path.basename(out_file)}")
         except Exception as e:
+            from .provider_retry import ProviderConnectivityError
+            if isinstance(e, ProviderConnectivityError):
+                raise
             _log_worker_message(log_file, "ERROR", point_id, str(e))
             print(f"Point {point_id} failed: {e}")
 

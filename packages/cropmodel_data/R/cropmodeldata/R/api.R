@@ -1,5 +1,5 @@
 data_request <- function(action, args, python=getOption("cropmodel.python",
-    Sys.getenv("CROPMODEL_PYTHON", unset=Sys.which(if (.Platform$OS.type == "windows") "python" else "python3")))) {
+    Sys.getenv("CROPMODEL_PYTHON", unset=find_python() %||% Sys.which(if (.Platform$OS.type == "windows") "python" else "python3")))) {
   resolved <- if (file.exists(python)) file.path(normalizePath(dirname(python), mustWork=TRUE), basename(python)) else Sys.which(python)
   python <- unname(resolved)
   if (!nzchar(python)) stop("Set options(cropmodel.python='/path/to/python')")
@@ -36,6 +36,12 @@ fill_soil_hydraulics <- function(df, method="rosetta", policy="strict")
   result <- data_request("data", list(name=name, arguments=args))
   if (is.list(result) && !is.null(result$records)) {
     frame <- jsonlite::fromJSON(jsonlite::toJSON(result$records, auto_unbox=TRUE, digits=NA))
+    if (!length(result$records)) {
+      frame <- as.data.frame(setNames(lapply(result$columns, function(k) {
+        dtype <- result$dtypes[[k]]
+        if (grepl("^(float|int|uint)", dtype)) numeric() else if (dtype == "bool") logical() else character()
+      }), unlist(result$columns)), stringsAsFactors=FALSE)
+    }
     if ("date" %in% names(frame)) frame$date <- as.Date(frame$date)
     attr(frame, "provenance") <- result$provenance
     return(frame)

@@ -24,7 +24,7 @@ Quincy, FL
 @L ID_FIELD WSTA....  FLSA  FLOB  FLDT  FLDD  FLDS  FLST SLTX  SLDP  ID_SOIL    FLNAME
  1 00000000 WID00000   -99   -99   -99   -99   -99   -99 CL      80  SID00000   Quincy 2017-2018
 @L ...........XCRD ...........YCRD .....ELEV .............AREA .SLEN .FLWR .SLAS FLHST FHDUR
- 1        LATITUDE       LONGITUDE      ELEV               -99   -99   -99   -99   -99   -99
+ 1       LONGITUDE        LATITUDE      ELEV               -99   -99   -99   -99   -99   -99
 
 *SOIL ANALYSIS
 @A SADAT  SMHB  SMPX  SMKE  SANAME

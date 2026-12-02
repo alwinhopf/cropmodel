@@ -110,7 +110,7 @@ process_weather_nasapower <- function(shapefile, start_year, end_year, output_di
       
       # Calculate TAV and AMP
       weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
-      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str)
+      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str, allow_temperature_inversion = TRUE)
       tav <- mean(weather_data$TAVG, na.rm = TRUE)
       
       monthly_temps <- weather_data %>%

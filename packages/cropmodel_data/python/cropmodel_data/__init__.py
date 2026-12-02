@@ -17,6 +17,7 @@ __version__ = "0.1.0"
 _EXPORTS = {
     "audit_input_quality": "input_quality",
     "repair_input_quality": "input_quality",
+    "repair_input_dataset": "input_dataset_repair",
     "predict_soil_hydraulics": "soil_ptf",
     "fill_soil_hydraulics": "soil_ptf",
     "sampling_provenance": "sampling_records",

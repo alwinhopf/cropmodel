@@ -140,9 +140,13 @@ def create_posix_tarball(archive_path: Path, source_dir: Path, exclude_patterns:
                 tar.add(full_path, arcname=rel_str)
 
 
-def run_smoke_test(project_id=None, region="europe-west1", zone="europe-west1-b",
-                   machine_type="c2d-highcpu-16", output_dir=None, source_dir=None,
-                   store_results_in_cloud=False) -> int:
+def run_smoke_test(project_id=None, region=None, zone=None,
+                   machine_type=None, output_dir=None, source_dir=None,
+                   store_results_in_cloud=False, provider="gcp",
+                   compartment_id=None, tenancy_id=None, subnet_id=None,
+                   image_id=None, ocpus=None, memory_gb=None,
+                   ssh_key_file=None, oci_config=None, oci_profile=None,
+                   boot_disk_gb=None, preemptible=True) -> int:
     """Use the same lifecycle and failure checks as production jobs."""
     import tempfile
     root = Path(__file__).resolve().parents[2]
@@ -158,9 +162,58 @@ def run_smoke_test(project_id=None, region="europe-west1", zone="europe-west1-b"
         for name in ("00000001.MZX", "00000001.WTH", "DSSBatch.V48", "SOIL.SOL"):
             shutil.copy2(fixture / name, payload / name)
         shutil.copytree(source, payload / "dssat_source", ignore=shutil.ignore_patterns(".git", "build*"))
-        return submit_job(payload, "smoke-test", project_id=project_id, region=region,
-                          zone=zone, machine_type=machine_type, output_dir=output_dir,
-                          store_results_in_cloud=store_results_in_cloud)
+        return submit_job(
+            payload, "smoke-test",
+            project_id=project_id,
+            region=region,
+            zone=zone,
+            machine_type=machine_type,
+            output_dir=output_dir,
+            store_results_in_cloud=store_results_in_cloud,
+            boot_disk_gb=boot_disk_gb,
+            provider=provider,
+            compartment_id=compartment_id,
+            tenancy_id=tenancy_id,
+            subnet_id=subnet_id,
+            image_id=image_id,
+            ocpus=ocpus,
+            memory_gb=memory_gb,
+            ssh_key_file=ssh_key_file,
+            oci_config=oci_config,
+            oci_profile=oci_profile,
+            preemptible=preemptible,
+        )
+
+
+def _add_provider_args(subparser: argparse.ArgumentParser, *, include_vm_opts: bool = True, include_worker_opts: bool = True) -> None:
+    subparser.add_argument("--provider", choices=["gcp", "oci"], default="gcp", help="Cloud backend provider (default: gcp)")
+    subparser.add_argument("--compartment-id", default=None, help="OCI compartment OCID (defaults to --project, OCI_COMPARTMENT_ID, or tenancy in ~/.oci/config)")
+    subparser.add_argument("--tenancy-id", default=None, help="OCI tenancy OCID (defaults to OCI_TENANCY_OCID or ~/.oci/config)")
+    subparser.add_argument("--oci-config", type=Path, default=None, help="Path to OCI CLI config file (default: ~/.oci/config)")
+    subparser.add_argument("--oci-profile", default=None, help="OCI CLI config profile name (default: DEFAULT)")
+    if include_vm_opts:
+        subparser.add_argument("--subnet-id", default=None, help="OCI public VCN subnet OCID (optional auto-discovery if unique)")
+        subparser.add_argument("--image-id", default=None, help="OCI Ubuntu platform/custom image OCID (default: newest Ubuntu 24.04 for shape)")
+        subparser.add_argument("--ssh-key-file", type=Path, default=None, help="Private SSH key path for OCI VM access (public key at <path>.pub)")
+    if include_worker_opts:
+        subparser.add_argument("--ocpus", type=int, default=None, help="OCPU count for OCI Flex shapes (x86: 1 OCPU = 2 vCPUs; A1 ARM: 1 OCPU = 1 vCPU)")
+        subparser.add_argument("--memory-gb", type=int, default=None, help="RAM in GB for OCI Flex shapes")
+        subparser.add_argument("--on-demand", action="store_true", help="Launch standard non-preemptible OCI compute instead of preemptible VM")
+
+
+def _provider_kwargs(args: argparse.Namespace, *, include_vm_opts: bool = True, include_worker_opts: bool = True) -> Dict[str, Any]:
+    kw: Dict[str, Any] = {
+        "provider": args.provider,
+        "compartment_id": args.compartment_id,
+        "tenancy_id": args.tenancy_id,
+        "oci_config": args.oci_config,
+        "oci_profile": args.oci_profile,
+    }
+    if include_vm_opts:
+        kw.update(subnet_id=args.subnet_id, image_id=args.image_id, ssh_key_file=args.ssh_key_file)
+    if include_worker_opts:
+        kw.update(ocpus=args.ocpus, memory_gb=args.memory_gb, preemptible=not args.on_demand)
+    return kw
 
 
 def submit_job(*args, **kwargs) -> int:
@@ -180,22 +233,24 @@ def main() -> None:
     smoke_parser = subparsers.add_parser("smoke-test", help="Run a quick low-cost (< €0.01) cloud verification job")
     smoke_parser.add_argument("--source-dir", required=True, type=Path, help="Explicit DSSAT source checkout")
     smoke_parser.add_argument("--store-results-in-cloud", action="store_true")
-    smoke_parser.add_argument("--project", default=None, help="GCP Project ID (default: active gcloud project)")
-    smoke_parser.add_argument("--region", default="europe-west1", help="GCP Region (default: europe-west1)")
-    smoke_parser.add_argument("--zone", default="europe-west1-b", help="GCP Zone (default: europe-west1-b)")
-    smoke_parser.add_argument("--machine-type", default="c2d-highcpu-16", help="GCP Machine Type (default: c2d-highcpu-16)")
+    smoke_parser.add_argument("--project", default=None, help="GCP Project ID or OCI compartment override")
+    smoke_parser.add_argument("--region", default=None, help="Cloud region (GCP default: europe-west1; OCI default: ~/.oci/config)")
+    smoke_parser.add_argument("--zone", default=None, help="Cloud zone / OCI availability domain")
+    smoke_parser.add_argument("--machine-type", default=None, help="Machine profile / OCI shape (GCP: c2d-highcpu-16; OCI: VM.Standard.E5.Flex:8ocpu-32gb)")
+    smoke_parser.add_argument("--boot-disk-gb", type=int, default=None, help="Boot disk size in GB (GCP default: 30; OCI min/default: 50)")
     smoke_parser.add_argument("--output-dir", type=Path, default=None, help="Directory to save downloaded results")
+    _add_provider_args(smoke_parser)
 
     # Submit Job Subcommand
-    submit_parser = subparsers.add_parser("submit-job", help="Submit a custom simulation workload or sweep to GCP Spot VM")
+    submit_parser = subparsers.add_parser("submit-job", help="Submit a custom simulation workload or sweep to a GCP/OCI VM")
     submit_parser.add_argument("--payload", required=True, type=Path, help="Directory or tarball containing simulation files to stage in /dev/shm")
     submit_parser.add_argument("--run-cmd", required=True, help="Execution command to run on the worker in RAM disk")
     submit_parser.add_argument("--run-id", default=None, help="Custom run/job identifier")
-    submit_parser.add_argument("--instance-name", default=None, help="Custom GCP VM instance name")
-    submit_parser.add_argument("--project", default=None, help="GCP Project ID (default: active gcloud project)")
-    submit_parser.add_argument("--region", default="europe-west1", help="GCP Region (default: europe-west1)")
-    submit_parser.add_argument("--zone", default="europe-west1-b", help="GCP Zone (default: europe-west1-b)")
-    submit_parser.add_argument("--machine-type", default="c2d-highcpu-16", help="GCP Machine Type (default: c2d-highcpu-16)")
+    submit_parser.add_argument("--instance-name", default=None, help="Custom cloud VM instance name")
+    submit_parser.add_argument("--project", default=None, help="GCP Project ID or OCI compartment override")
+    submit_parser.add_argument("--region", default=None, help="Cloud region (GCP default: europe-west1; OCI default: ~/.oci/config)")
+    submit_parser.add_argument("--zone", default=None, help="Cloud zone / OCI availability domain")
+    submit_parser.add_argument("--machine-type", default=None, help="Machine profile / OCI shape (GCP: c2d-highcpu-16; OCI: VM.Standard.E5.Flex:8ocpu-32gb)")
     submit_parser.add_argument("--output-dir", type=Path, default=None, help="Directory to save downloaded results")
     submit_parser.add_argument("--resume-dir", type=Path, default=None, help="Directory containing previously downloaded checkpoints to resume from")
     submit_parser.add_argument("--no-wait", action="store_true", help="Submit and detach without polling for completion")
@@ -204,16 +259,17 @@ def main() -> None:
     submit_parser.add_argument("--collection-timeout-seconds", type=int, default=600, help="Seconds allowed for checkpoint restore and final collection (60-7200)")
     submit_parser.add_argument("--weather-on-disk", action="store_true", help="Bind-mount weather inputs on boot disk instead of RAM")
     submit_parser.add_argument("--results-on-disk", action="store_true", help="Bind-mount results/checkpoints on boot disk instead of RAM")
-    submit_parser.add_argument("--boot-disk-gb", type=int, default=30, help="Boot disk size in GB (30-500, default: 30)")
-    submit_parser.add_argument("--bucket-name", default=None, help="Optional custom GCS staging bucket name")
-    submit_parser.add_argument("--store-results-in-cloud", action="store_true", help="Opt in to GCS result/checkpoint/log storage")
+    submit_parser.add_argument("--boot-disk-gb", type=int, default=None, help="Boot disk size in GB (GCP: 30-500 default 30; OCI: 50-500 default 50)")
+    submit_parser.add_argument("--bucket-name", default=None, help="Optional custom cloud staging bucket name")
+    submit_parser.add_argument("--store-results-in-cloud", action="store_true", help="Opt in to cloud object result/checkpoint/log storage")
     submit_parser.add_argument("--spot-retries", type=int, default=2)
     submit_parser.add_argument("--orchestrate-in-cloud", action="store_true", help="Delegate job polling, Spot retries, and collection to a lightweight Cloud Orchestrator VM")
-    submit_parser.add_argument("--orchestrator-machine-type", default="e2-small", help="Machine type for Cloud Orchestrator VM (default: e2-small)")
-    submit_parser.add_argument("--orchestrator-zone", default=None, help="Zone for Cloud Orchestrator VM (default: same as --zone)")
-    submit_parser.add_argument("--orchestrator-spot", action="store_true", help="Use Spot provisioning for Orchestrator VM (default: STANDARD)")
-    submit_parser.add_argument("--orchestrator-boot-disk-gb", type=int, default=30, help="Boot disk size in GB for Orchestrator VM (default: 30)")
+    submit_parser.add_argument("--orchestrator-machine-type", default=None, help="Machine type/shape for Cloud Orchestrator VM (GCP: e2-small; OCI: VM.Standard.E5.Flex:1ocpu-8gb)")
+    submit_parser.add_argument("--orchestrator-zone", default=None, help="Zone / OCI AD for Cloud Orchestrator VM (default: same as --zone)")
+    submit_parser.add_argument("--orchestrator-spot", action="store_true", help="Use Spot/preemptible provisioning for Orchestrator VM (default: STANDARD)")
+    submit_parser.add_argument("--orchestrator-boot-disk-gb", type=int, default=None, help="Boot disk size in GB for Orchestrator VM (GCP default: 30; OCI default: 50)")
     submit_parser.add_argument("--wait-for-orchestrator", action="store_true", help="Wait for Cloud Orchestrator VM to finish and collect results automatically")
+    _add_provider_args(submit_parser)
 
     # Build Payload Subcommand
     build_parser = subparsers.add_parser("build-payload", help="Build a fingerprinted cloud/Colab payload archive for any DSSAT study")
@@ -259,73 +315,80 @@ def main() -> None:
     shard_parser.add_argument("--resolution-km", type=float, default=0)
     shard_parser.add_argument("--output-name", default="cloud_results.csv")
     shard_parser.add_argument("--project", default=None)
-    shard_parser.add_argument("--region", default="europe-west1")
-    shard_parser.add_argument("--zone", default="europe-west1-b")
-    shard_parser.add_argument("--machine-type", default="c2d-highcpu-4")
+    shard_parser.add_argument("--region", default=None)
+    shard_parser.add_argument("--zone", default=None)
+    shard_parser.add_argument("--machine-type", default=None)
     shard_parser.add_argument("--timeout", type=int, default=7200)
     shard_parser.add_argument("--checkpoint-interval", type=int, default=120)
     shard_parser.add_argument("--collection-timeout-seconds", type=int, default=600)
     shard_parser.add_argument("--weather-on-disk", action="store_true")
     shard_parser.add_argument("--results-on-disk", action="store_true")
-    shard_parser.add_argument("--boot-disk-gb", type=int, default=30)
+    shard_parser.add_argument("--boot-disk-gb", type=int, default=None)
     shard_parser.add_argument("--bucket-name", default=None)
     shard_parser.add_argument("--store-results-in-cloud", action="store_true")
     shard_parser.add_argument("--spot-retries", type=int, default=2)
     shard_parser.add_argument("--orchestrate-in-cloud", action="store_true", help="Coordinate all shards and merge outputs on a Cloud Orchestrator VM")
-    shard_parser.add_argument("--orchestrator-machine-type", default="e2-small", help="Machine type for Cloud Orchestrator VM (default: e2-small)")
-    shard_parser.add_argument("--orchestrator-zone", default=None, help="Zone for Cloud Orchestrator VM (default: same as --zone)")
-    shard_parser.add_argument("--orchestrator-spot", action="store_true", help="Use Spot provisioning for Orchestrator VM (default: STANDARD)")
-    shard_parser.add_argument("--orchestrator-boot-disk-gb", type=int, default=30, help="Boot disk size in GB for Orchestrator VM (default: 30)")
+    shard_parser.add_argument("--orchestrator-machine-type", default=None, help="Machine type/shape for Cloud Orchestrator VM")
+    shard_parser.add_argument("--orchestrator-zone", default=None, help="Zone / OCI AD for Cloud Orchestrator VM")
+    shard_parser.add_argument("--orchestrator-spot", action="store_true", help="Use Spot/preemptible provisioning for Orchestrator VM (default: STANDARD)")
+    shard_parser.add_argument("--orchestrator-boot-disk-gb", type=int, default=None, help="Boot disk size in GB for Orchestrator VM")
     shard_parser.add_argument("--wait-for-orchestrator", action="store_true", help="Wait for Cloud Orchestrator VM to finish and collect results automatically")
+    _add_provider_args(shard_parser)
 
     # Submit Orchestrator Queue Subcommand
     orch_parser = subparsers.add_parser("submit-orchestrator", help="Submit a multi-job queue specification to a single Cloud Orchestrator VM")
     orch_parser.add_argument("--queue-spec", required=True, type=Path, help="JSON file containing a list of single/sharded job specifications")
     orch_parser.add_argument("--output-dir", type=Path, default=None, help="Local directory to record submission metadata or collected outputs")
     orch_parser.add_argument("--run-id", default=None, help="Custom prefix for orchestrator ID")
-    orch_parser.add_argument("--project", default=None, help="GCP Project ID")
-    orch_parser.add_argument("--region", default="europe-west1", help="GCP Region (default: europe-west1)")
-    orch_parser.add_argument("--zone", default="europe-west1-b", help="Default GCP Zone (default: europe-west1-b)")
-    orch_parser.add_argument("--bucket-name", default=None, help="Optional custom GCS bucket name")
-    orch_parser.add_argument("--orchestrator-machine-type", default="e2-small", help="Orchestrator VM machine type (default: e2-small)")
-    orch_parser.add_argument("--orchestrator-zone", default=None, help="Orchestrator VM zone (default: same as --zone)")
-    orch_parser.add_argument("--orchestrator-spot", action="store_true", help="Use Spot provisioning for Orchestrator VM")
-    orch_parser.add_argument("--orchestrator-boot-disk-gb", type=int, default=30, help="Orchestrator VM boot disk size in GB (default: 30)")
+    orch_parser.add_argument("--project", default=None, help="GCP Project ID or OCI compartment override")
+    orch_parser.add_argument("--region", default=None, help="Cloud Region (GCP: europe-west1; OCI: ~/.oci/config)")
+    orch_parser.add_argument("--zone", default=None, help="Default Cloud Zone / OCI availability domain")
+    orch_parser.add_argument("--bucket-name", default=None, help="Optional custom cloud bucket name")
+    orch_parser.add_argument("--orchestrator-machine-type", default=None, help="Orchestrator VM machine type/shape")
+    orch_parser.add_argument("--orchestrator-zone", default=None, help="Orchestrator VM zone / OCI AD")
+    orch_parser.add_argument("--orchestrator-spot", action="store_true", help="Use Spot/preemptible provisioning for Orchestrator VM")
+    orch_parser.add_argument("--orchestrator-boot-disk-gb", type=int, default=None, help="Orchestrator VM boot disk size in GB")
     orch_parser.add_argument("--timeout", type=int, default=None, help="Total orchestrator timeout in seconds")
     orch_parser.add_argument("--wait-for-orchestrator", action="store_true", help="Wait for queue completion and collect results")
-    orch_parser.add_argument("--wait-for-instances-pattern", default=None, help="Pattern of running GCE instance names to wait for before starting child workers")
+    orch_parser.add_argument("--wait-for-instances-pattern", default=None, help="Pattern of running instance names to wait for before starting child workers")
+    _add_provider_args(orch_parser, include_vm_opts=True, include_worker_opts=True)
 
     # Orchestrator Status Subcommand
     orch_status_parser = subparsers.add_parser("orchestrator-status", help="Query status and active child workers of a Cloud Orchestrator run")
     orch_status_parser.add_argument("--orchestrator-id", required=True, help="Orchestrator ID returned at submission")
-    orch_status_parser.add_argument("--project", default=None, help="GCP Project ID")
-    orch_status_parser.add_argument("--bucket-name", default=None, help="Optional custom GCS bucket name")
-    orch_status_parser.add_argument("--zone", default=None, help="Optional orchestrator VM zone")
+    orch_status_parser.add_argument("--project", default=None, help="GCP Project ID or OCI compartment override")
+    orch_status_parser.add_argument("--bucket-name", default=None, help="Optional custom cloud bucket name")
+    orch_status_parser.add_argument("--zone", default=None, help="Optional orchestrator VM zone / OCI AD")
+    _add_provider_args(orch_status_parser, include_vm_opts=False, include_worker_opts=False)
 
     # Orchestrator Collect Subcommand
     orch_collect_parser = subparsers.add_parser("orchestrator-collect", help="Download and verify outputs from a Cloud Orchestrator run")
     orch_collect_parser.add_argument("--orchestrator-id", required=True, help="Orchestrator ID returned at submission")
     orch_collect_parser.add_argument("--output-dir", required=True, type=Path, help="Local directory to download results into")
-    orch_collect_parser.add_argument("--project", default=None, help="GCP Project ID")
-    orch_collect_parser.add_argument("--bucket-name", default=None, help="Optional custom GCS bucket name")
-    orch_collect_parser.add_argument("--cleanup-cloud", action="store_true", help="Delete GCS orchestrator artifacts after verified collection")
+    orch_collect_parser.add_argument("--project", default=None, help="GCP Project ID or OCI compartment override")
+    orch_collect_parser.add_argument("--bucket-name", default=None, help="Optional custom cloud bucket name")
+    orch_collect_parser.add_argument("--cleanup-cloud", action="store_true", help="Delete cloud orchestrator artifacts after verified collection")
+    _add_provider_args(orch_collect_parser, include_vm_opts=False, include_worker_opts=False)
 
     # Orchestrator Teardown Subcommand
     orch_teardown_parser = subparsers.add_parser("orchestrator-teardown", help="Terminate a Cloud Orchestrator VM and any active child Worker VMs")
-    orch_teardown_parser.add_argument("--orchestrator-id", required=True, help="Orchestrator ID or instance name")
-    orch_teardown_parser.add_argument("--project", default=None, help="GCP Project ID")
-    orch_teardown_parser.add_argument("--zone", default="europe-west1-b", help="Orchestrator VM zone")
-    orch_teardown_parser.add_argument("--bucket-name", default=None, help="Optional custom GCS bucket name")
+    orch_teardown_parser.add_argument("--orchestrator-id", required=True, help="Orchestrator ID, instance name, or OCID")
+    orch_teardown_parser.add_argument("--project", default=None, help="GCP Project ID or OCI compartment override")
+    orch_teardown_parser.add_argument("--zone", default="europe-west1-b", help="Orchestrator VM zone (GCP)")
+    orch_teardown_parser.add_argument("--bucket-name", default=None, help="Optional custom cloud bucket name")
+    _add_provider_args(orch_teardown_parser, include_vm_opts=False, include_worker_opts=False)
 
     # Status Subcommand
     status_parser = subparsers.add_parser("status", help="List active cloud compute instances")
-    status_parser.add_argument("--project", default=None, help="GCP Project ID")
+    status_parser.add_argument("--project", default=None, help="GCP Project ID or OCI compartment override")
+    _add_provider_args(status_parser, include_vm_opts=False, include_worker_opts=False)
 
     # Teardown Subcommand
     teardown_parser = subparsers.add_parser("teardown", help="Force-terminate a lingering cloud instance")
-    teardown_parser.add_argument("--project", required=True, help="Project owning the instance")
-    teardown_parser.add_argument("instance_name", help="Name of the compute instance to delete")
-    teardown_parser.add_argument("--zone", default="europe-west1-b", help="Zone of the compute instance")
+    teardown_parser.add_argument("--project", default=None, help="GCP project or OCI compartment owning the instance")
+    teardown_parser.add_argument("instance_name", help="Name (or OCI instance OCID) of the compute instance to delete")
+    teardown_parser.add_argument("--zone", default="europe-west1-b", help="Zone of the GCP compute instance")
+    _add_provider_args(teardown_parser, include_vm_opts=False, include_worker_opts=False)
 
     workflow_parser = subparsers.add_parser('workflow',help='Validate or execute a dependent scientific workflow')
     workflow_parser.add_argument('--spec',required=True,type=Path)
@@ -350,7 +413,9 @@ def main() -> None:
             region=args.region,
             zone=args.zone,
             machine_type=args.machine_type,
+            boot_disk_gb=args.boot_disk_gb,
             output_dir=args.output_dir,
+            **_provider_kwargs(args),
         ))
     elif args.subcommand == "submit-job":
         sys.exit(submit_job(
@@ -380,6 +445,7 @@ def main() -> None:
             orchestrator_spot=args.orchestrator_spot,
             orchestrator_boot_disk_gb=args.orchestrator_boot_disk_gb,
             wait_for_orchestrator=args.wait_for_orchestrator,
+            **_provider_kwargs(args),
         ))
     elif args.subcommand == "build-payload":
         try:
@@ -457,6 +523,7 @@ def main() -> None:
             orchestrator_spot=args.orchestrator_spot,
             orchestrator_boot_disk_gb=args.orchestrator_boot_disk_gb,
             wait_for_orchestrator=args.wait_for_orchestrator,
+            **_provider_kwargs(args),
         )
         sys.exit(0 if report.get("status") in ("SUCCESS", "BOOTING", "DONE") else 2)
     elif args.subcommand == "submit-orchestrator":
@@ -482,6 +549,7 @@ def main() -> None:
             orchestrator_timeout_seconds=args.timeout,
             wait_for_orchestrator=args.wait_for_orchestrator,
             wait_for_instances_pattern=args.wait_for_instances_pattern,
+            **_provider_kwargs(args),
         )
         sys.exit(0 if st.get("status") in ("BOOTING", "DONE") else 2)
     elif args.subcommand == "orchestrator-status":
@@ -495,6 +563,7 @@ def main() -> None:
             project_id=args.project,
             bucket_name=args.bucket_name,
             zone=args.zone,
+            **_provider_kwargs(args, include_vm_opts=False, include_worker_opts=False),
         )
         print(json.dumps(st, indent=2))
         sys.exit(0)
@@ -510,6 +579,7 @@ def main() -> None:
             project_id=args.project,
             bucket_name=args.bucket_name,
             cleanup_cloud=args.cleanup_cloud,
+            **_provider_kwargs(args, include_vm_opts=False, include_worker_opts=False),
         )
         print(json.dumps(res, indent=2))
         sys.exit(0)
@@ -524,15 +594,68 @@ def main() -> None:
             project_id=args.project,
             zone=args.zone,
             bucket_name=args.bucket_name,
+            **_provider_kwargs(args, include_vm_opts=False, include_worker_opts=False),
         )
         print(json.dumps(res, indent=2))
         sys.exit(0)
     elif args.subcommand == "status":
+        if args.provider == "oci":
+            import json
+            try:
+                from . import oci_provider
+            except ImportError:
+                import oci_provider
+            oci_bin = oci_provider.find_oci_binary()
+            ctx = oci_provider.resolve_oci_context(
+                project_id=args.project,
+                compartment_id=args.compartment_id,
+                tenancy_id=args.tenancy_id,
+                oci_config=args.oci_config,
+                oci_profile=args.oci_profile,
+            )
+            rows = oci_provider.list_oci_instances(
+                oci_bin, ctx["compartment_id"], oci_config=args.oci_config, oci_profile=args.oci_profile
+            )
+            summary = [
+                {
+                    "display_name": r.get("display-name"),
+                    "id": r.get("id"),
+                    "shape": r.get("shape"),
+                    "availability_domain": r.get("availability-domain"),
+                    "lifecycle_state": r.get("lifecycle-state"),
+                }
+                for r in rows
+                if str(r.get("lifecycle-state") or "").upper() != "TERMINATED"
+            ]
+            print(json.dumps(summary, indent=2))
+            sys.exit(0)
         gcloud = find_gcloud_binary()
         project = args.project or get_default_project(gcloud)
         res = run_command([gcloud, "compute", "instances", "list", f"--project={project}"], capture=False)
         sys.exit(res.returncode)
     elif args.subcommand == "teardown":
+        if args.provider == "oci":
+            import json
+            try:
+                from . import oci_provider
+            except ImportError:
+                import oci_provider
+            oci_bin = oci_provider.find_oci_binary()
+            ctx = oci_provider.resolve_oci_context(
+                project_id=args.project,
+                compartment_id=args.compartment_id,
+                tenancy_id=args.tenancy_id,
+                oci_config=args.oci_config,
+                oci_profile=args.oci_profile,
+            )
+            terminated = oci_provider.terminate_oci_target(
+                oci_bin, ctx["compartment_id"], args.instance_name,
+                oci_config=args.oci_config, oci_profile=args.oci_profile,
+            )
+            print(json.dumps({"terminated": terminated}, indent=2))
+            sys.exit(0)
+        if not args.project:
+            parser.error("--project is required for GCP teardown")
         gcloud = find_gcloud_binary()
         res = run_command([gcloud, "compute", "instances", "delete", args.instance_name, f"--project={args.project}", f"--zone={args.zone}", "--quiet"], capture=False)
         sys.exit(res.returncode)

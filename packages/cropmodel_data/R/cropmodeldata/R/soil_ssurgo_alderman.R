@@ -41,9 +41,11 @@ coalesce_num <- function(...) {
   vals <- list(...)
   out <- vals[[1]]
   if (length(vals) == 1) return(out)
+  n <- length(out)
   for (i in 2:length(vals)) {
+    v <- if (length(vals[[i]]) == 1L && n > 1L) rep(vals[[i]], n) else vals[[i]]
     replace_idx <- is.na(out)
-    out[replace_idx] <- vals[[i]][replace_idx]
+    out[replace_idx] <- v[replace_idx]
   }
   out
 }
@@ -51,8 +53,8 @@ coalesce_num <- function(...) {
 clip01 <- function(x) pmin(pmax(x, 0.001), 0.95)
 
 sanitize_char <- function(x, default = "-99") {
-  x <- as.character(x)
-  x[is.na(x) | trimws(x) == ""] <- default
+  x <- gsub("\\s+", "", as.character(x))
+  x[is.na(x) | x == ""] <- default
   x
 }
 
@@ -179,7 +181,7 @@ soil_ptf_curve_number <- function(slope, hsg, ksat = NULL, depth = NULL) {
   curve_number[slope > 2 & slope <= 5 & hsg == 1] <- 64
   curve_number[slope > 5 & slope <= 10 & hsg == 1] <- 68
   curve_number[slope > 10 & hsg == 1] <- 71
-  curve_number[slope > 0 & slope <= 2 & hsg == 2] <- 73
+  curve_number[slope >= 0 & slope <= 2 & hsg == 2] <- 73
   curve_number[slope > 2 & slope <= 5 & hsg == 2] <- 76
   curve_number[slope > 5 & slope <= 10 & hsg == 2] <- 80
   curve_number[slope > 10 & hsg == 2] <- 83
@@ -535,12 +537,24 @@ build_dssat_profile_from_component <- function(component_row, horizon_tbl, point
 
   if (any(is.finite(hz$fragvol_r) & (hz$fragvol_r < 0 | hz$fragvol_r >= 100)))
     stop("Coarse-fragment volume percent must be in [0,100)")
+  hz$claytotal_r <- ifelse(
+    is.na(hz$claytotal_r) & is.finite(hz$sandtotal_r) & is.finite(hz$silttotal_r),
+    pmax(0, 100 - hz$sandtotal_r - hz$silttotal_r),
+    hz$claytotal_r
+  )
+  hz$silttotal_r <- ifelse(
+    is.na(hz$silttotal_r) & is.finite(hz$sandtotal_r) & is.finite(hz$claytotal_r),
+    pmax(0, 100 - hz$sandtotal_r - hz$claytotal_r),
+    hz$silttotal_r
+  )
   for (field in c("claytotal_r","silttotal_r","om_r"))
     hz[[field]] <- vapply(hz[[field]],function(v) soil_predictor(v,0,field),numeric(1))
+  hz$claytotal_r <- pmin(pmax(hz$claytotal_r, 0), 100)
+  hz$silttotal_r <- pmin(pmax(hz$silttotal_r, 0), 100 - hz$claytotal_r)
   hz$hydraulic_bulk_density <- vapply(calc_sbdm(hz),function(v) soil_predictor(v,1.4,"bulk_density"),numeric(1))
   hz <- hz %>%
     dplyr::mutate(
-      bedrock = stringr::str_detect(dplyr::coalesce(hzname, ""), "[rR]"),
+      bedrock = grepl("(?:^|/|2|3)(?:R|Cr|B[a-z]*r)", dplyr::coalesce(hzname, ""), perl = TRUE),
       fragvol_raw = fragvol_r,
       fragvol_r = coalesce_num(fragvol_raw, 0),
       coarse_fraction = fragvol_r / 100,
@@ -572,8 +586,8 @@ build_dssat_profile_from_component <- function(component_row, horizon_tbl, point
       SRGF = ifelse(bedrock, pmax(0.01, 1 - SLCF / 100), 1.0),
       SSKS = soil_alderman_conductivity(ksat_r, bedrock, SSAT, conductivity_theta33, SLLL, coarse_fraction),
       SLOC = coalesce_num(soc, 0),
-      SLCL = coalesce_num(claytotal_r, pmax(0, 100 - coalesce_num(sandtotal_r, 0) - coalesce_num(silttotal_r, 0))),
-      SLSI = coalesce_num(silttotal_r, pmax(0, 100 - coalesce_num(sandtotal_r, 0) - coalesce_num(claytotal_r, 0))),
+      SLCL = claytotal_r,
+      SLSI = silttotal_r,
       SLMH = sanitize_char(hzname, "-99"),
       SLNI = NA_real_,
       SLHW = NA_real_,
@@ -735,7 +749,13 @@ write_dssat_soil_file <- function(profile, output_dir) {
 calculate_soil_properties_fallback <- function(soil_properties, top_depth, bottom_depth) {
   soil_properties$mukey <- "aggregate"
   result <- calculate_soil_properties(soil_properties, top_depth, bottom_depth)
-  if (!nrow(result)) NULL else result
+  if (!nrow(result)) return(NULL)
+  ok <- is.finite(result$clay_pct) & is.finite(result$sand_pct) & is.finite(result$silt_pct)
+  if (any(ok)) {
+    result$clay_pct[ok] <- pmin(pmax(result$clay_pct[ok], 0), 100)
+    result$silt_pct[ok] <- pmin(pmax(result$silt_pct[ok], 0), 100 - result$clay_pct[ok])
+  }
+  result
 }
 
 build_simple_fallback_profile <- function(point_sf, point_id, lat, lon, comp_tbl = NULL, log_file = NULL, STATSGO = FALSE) {
@@ -1081,6 +1101,12 @@ process_soils_ssurgo_alderman <- function(grid_points, output_dir_csv, output_di
     cl <- parallel::makeCluster(n_cores)
     on.exit(parallel::stopCluster(cl), add = TRUE)
     parallel::clusterEvalQ(cl, suppressPackageStartupMessages({library(soilDB); library(sf); library(dplyr); library(tidyr); library(stringr); library(readr)}))
+    helper_env <- parent.env(environment())
+    if (!isNamespace(helper_env)) {
+      helper_names <- ls(helper_env, all.names = TRUE)
+      helper_names <- helper_names[vapply(helper_names, function(nm) is.function(get(nm, envir=helper_env)), logical(1))]
+      parallel::clusterExport(cl, helper_names, envir=helper_env)
+    }
     parallel::clusterExport(cl,
                   varlist = c(
                     "robust_SDA_query_alderman", "robust_SDA_spatialQuery_alderman", "%||%",

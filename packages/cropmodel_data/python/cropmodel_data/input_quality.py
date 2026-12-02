@@ -12,9 +12,10 @@ import re
 import tempfile
 from datetime import timedelta
 
-POLICY = 'physical-inputs-v1'
+POLICY = 'physical-inputs-v2'
+MAX_RAIN_MM = 1000.0
 WEATHER = {'SRAD': (0, 60), 'TMAX': (-90, 60), 'TMIN': (-90, 60),
-           'RAIN': (0, 2000), 'TDEW': (-100, 60), 'RH2M': (0, 100), 'WIND': (0, 8640)}
+           'RAIN': (0, MAX_RAIN_MM), 'TDEW': (-100, 60), 'RH2M': (0, 100), 'WIND': (0, 8640)}
 SOIL = {'SBDM': (0, 2.65), 'SLOC': (0, 100), 'SLCL': (0, 100),
         'SLSI': (0, 100), 'SLCF': (0, 100), 'SLNI': (0, 100),
         'SLHW': (0, 14), 'SLHB': (0, 14), 'SCEC': (0, 1000),
@@ -91,7 +92,8 @@ def audit_input_quality(path, kind):
         add('FORMAT', 'file', '', str(exc))
     return dict(policy=POLICY, path=str(path), sha256=_hash(path), valid=not issues, issues=issues)
 
-def repair_input_quality(path, kind, output_path, max_gap_days=3, repair_rain=False):
+def repair_input_quality(path, kind, output_path=None, max_gap_days=3, repair_rain=False,
+                         policy=None, in_place=False, dry_run=False):
     """Write a separate repaired candidate and before/after audit, never the source.
 
     Weather uses bounded calendar-adjacent valid donors. Soil permits only tiny
@@ -99,6 +101,11 @@ def repair_input_quality(path, kind, output_path, max_gap_days=3, repair_rain=Fa
     recovery. No clipping of extreme observations or invented soil properties.
     Remaining errors are returned explicitly; candidate is not approved for use.
     """
+    if policy is not None:
+        from .deterministic_repair import repair
+        return repair(path, kind, output_path, policy, in_place=in_place, dry_run=dry_run)
+    if in_place or dry_run or output_path is None:
+        raise ValueError('Explicit deterministic policy required for in-place/dry-run repair')
     from .weather_repair import _parse_wth, _write_wth, _missing_runs
     import numpy as np
     source, target = Path(path), Path(output_path)

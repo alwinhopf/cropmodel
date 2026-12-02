@@ -40,7 +40,8 @@
 #'
 #' @export
 is_wth_valid <- function(path, end_year = NULL, required_columns = NULL, start_year = NULL,
-                         start_date = NULL, end_date = NULL) {
+                         start_date = NULL, end_date = NULL,
+                         allow_temperature_inversion = FALSE) {
   if (!file.exists(path) || is.na(file.info(path)$size) || file.info(path)$size <= 0) return(FALSE)
   tryCatch({
     lines <- readLines(path, warn = FALSE, encoding = "UTF-8")
@@ -78,7 +79,8 @@ is_wth_valid <- function(path, end_year = NULL, required_columns = NULL, start_y
         !within(weather[, "RH2M"], 0, 100) ||
         !within(weather[, "WIND"], 0, 8640)) return(FALSE) # WIND: km/day (100 m/s)
     comparable <- observed(weather[, "TMAX"]) & observed(weather[, "TMIN"])
-    if (any(weather[comparable, "TMAX"] < weather[comparable, "TMIN"])) return(FALSE)
+    if (!isTRUE(allow_temperature_inversion) &&
+        any(weather[comparable, "TMAX"] < weather[comparable, "TMIN"])) return(FALSE)
     required_columns <- intersect(toupper(as.character(required_columns)), colnames(weather))
     if (length(required_columns) &&
         any(!observed(weather[, required_columns, drop = FALSE]))) return(FALSE)

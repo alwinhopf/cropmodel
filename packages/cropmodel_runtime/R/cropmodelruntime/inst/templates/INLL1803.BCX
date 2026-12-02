@@ -30,7 +30,7 @@ Jay, FL
  1 00000000 00000000   -99   -99   -99   -99   -99   -99 SL     150     SOIL_ID Jay 2018-2019
  2 UFJA0002 UFJA       -99   -99   -99   -99   -99   -99 SL     150  UFWH940011 Jay 2018-2019 5 Year
 @L ...........XCRD ...........YCRD .....ELEV .............AREA .SLEN .FLWR .SLAS FLHST FHDUR
- 1        LATITUDE       LONGITUDE      ELEV               -99   -99   -99   -99   -99   -99
+ 1       LONGITUDE        LATITUDE      ELEV               -99   -99   -99   -99   -99   -99
  2             -99             -99       -99               -99   -99   -99   -99   -99   -99
 
 *SOIL ANALYSIS

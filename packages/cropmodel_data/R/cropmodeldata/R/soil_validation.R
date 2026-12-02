@@ -7,6 +7,7 @@ soil_file_issue <- function(path) {
   if (length(errors)) return(paste(trimws(errors), collapse = " | "))
   headers <- grep("^@\\s+SLB\\b", lines)
   if (!length(headers)) return("SOIL.SOL has no @ SLB layer table")
+  file_is_polaris <- any(grepl("POLARIS", lines[seq_len(headers[1])], ignore.case = TRUE))
   for (h in headers) {
     matches <- gregexpr("\\S+", lines[h])[[1]]
     ends <- (matches + attr(matches, "match.length") - 1L)[-1]
@@ -40,8 +41,10 @@ soil_file_issue <- function(path) {
       depths <- c(depths, depth)
     }
     if (!length(depths)) return("SOIL.SOL has no parseable SLB layer depths")
-    if (any(grepl("POLARIS", lines[seq_len(h)], ignore.case=TRUE)) &&
-        !identical(as.numeric(depths), c(5,15,30,60,100,200)))
+    last_star <- h - 1L
+    while (last_star > 1L && !startsWith(lines[last_star], "*")) last_star <- last_star - 1L
+    is_polaris <- file_is_polaris || any(grepl("POLARIS", lines[last_star:h], ignore.case = TRUE))
+    if (is_polaris && !identical(as.numeric(depths), c(5,15,30,60,100,200)))
       return("Incomplete POLARIS profile: expected unique depth bottoms 5,15,30,60,100,200 cm")
     if (length(depths) > 19) return(sprintf("SOIL.SOL has %d layers; DSSAT accepts at most 19", length(depths)))
     if (any(diff(depths) <= 0)) return(paste0("SOIL.SOL layer depths are not strictly increasing: ", paste(depths, collapse = ",")))
@@ -115,4 +118,17 @@ rebuild_soil_files_from_mapping <- function(mapping_csv, output_dir, soil_source
     if (!is.null(issue)) stop(sprintf("%s: %s", ids[i], issue))
   }
   data.frame(ID = ids, path = paths, stringsAsFactors = FALSE)
+}
+
+.soil_publish_layers <- function(frame, path) {
+  if (file.exists(path)) {
+    old <- readr::read_csv(path, col_types=readr::cols(ID=readr::col_character()), show_col_types=FALSE)
+    old <- old[!as.character(old$ID) %in% as.character(frame$ID),,drop=FALSE]
+    frame$ID <- as.character(frame$ID)
+    frame <- dplyr::bind_rows(old, frame)
+  }
+  stage <- tempfile(".soil-map-", tmpdir=dirname(path))
+  on.exit(unlink(stage), add=TRUE)
+  readr::write_csv(frame, stage)
+  if (!file.rename(stage,path)) stop("Could not atomically publish soil layers")
 }

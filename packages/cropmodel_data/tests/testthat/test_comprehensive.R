@@ -368,7 +368,12 @@ test_that("process_soils_soilgrids runs successfully with mocks", {
   )
   
   expect_true(file.exists(output_csv))
-  assert_sol_valid(file.path(output_sol_dir, "TEST1.SOL"))
+  sol_path <- file.path(output_sol_dir, "TEST1.SOL")
+  assert_sol_valid(sol_path)
+  sol_lines <- readLines(sol_path, warn = FALSE)
+  site_idx <- grep("^@SITE", sol_lines)[1] + 1L
+  expect_equal(as.numeric(substr(sol_lines[site_idx], 26, 33)), 40.0, tolerance = 1e-3)
+  expect_equal(as.numeric(substr(sol_lines[site_idx], 35, 42)), -90.0, tolerance = 1e-3)
 })
 
 test_that("process_soils_soilgrids_online runs successfully with mocks", {
@@ -434,7 +439,12 @@ test_that("process_soils_soilgrids_online runs successfully with mocks", {
   )
   
   expect_true(file.exists(output_csv))
-  assert_sol_valid(file.path(output_sol_dir, "TEST1.SOL"))
+  sol_path <- file.path(output_sol_dir, "TEST1.SOL")
+  assert_sol_valid(sol_path)
+  sol_lines <- readLines(sol_path, warn = FALSE)
+  site_idx <- grep("^@SITE", sol_lines)[1] + 1L
+  expect_equal(as.numeric(substr(sol_lines[site_idx], 26, 33)), 40.0, tolerance = 1e-3)
+  expect_equal(as.numeric(substr(sol_lines[site_idx], 35, 42)), -90.0, tolerance = 1e-3)
 })
 
 test_that("process_soils_ssurgo runs successfully with mocks", {
@@ -514,7 +524,12 @@ test_that("process_soils_ssurgo runs successfully with mocks", {
   )
   
   expect_true(file.exists(output_csv))
-  assert_sol_valid(file.path(output_sol_dir, "TEST1.SOL"))
+  sol_path <- file.path(output_sol_dir, "TEST1.SOL")
+  assert_sol_valid(sol_path)
+  sol_lines <- readLines(sol_path, warn = FALSE)
+  site_idx <- grep("^@SITE", sol_lines)[1] + 1L
+  expect_equal(as.numeric(substr(sol_lines[site_idx], 26, 33)), 40.0, tolerance = 1e-3)
+  expect_equal(as.numeric(substr(sol_lines[site_idx], 35, 42)), -90.0, tolerance = 1e-3)
 })
 
 test_that("process_soils_ssurgo_alderman runs successfully with mocks", {
@@ -614,7 +629,12 @@ test_that("process_soils_ssurgo_alderman runs successfully with mocks", {
   )
   
   expect_true(file.exists(output_csv))
-  assert_sol_valid(file.path(output_sol_dir, "TEST1.SOL"))
+  sol_path <- file.path(output_sol_dir, "TEST1.SOL")
+  assert_sol_valid(sol_path)
+  sol_lines <- readLines(sol_path, warn = FALSE)
+  site_idx <- grep("^@SITE", sol_lines)[1] + 1L
+  expect_equal(as.numeric(substr(sol_lines[site_idx], 26, 33)), 40.0, tolerance = 1e-3)
+  expect_equal(as.numeric(substr(sol_lines[site_idx], 35, 42)), -90.0, tolerance = 1e-3)
 })
 
 test_that("process_soils_hwsd runs successfully with mocks", {
@@ -665,7 +685,12 @@ test_that("process_soils_hwsd runs successfully with mocks", {
   )
   
   expect_true(file.exists(output_csv))
-  assert_sol_valid(file.path(output_sol_dir, "TEST1.SOL"))
+  sol_path <- file.path(output_sol_dir, "TEST1.SOL")
+  assert_sol_valid(sol_path)
+  sol_lines <- readLines(sol_path, warn = FALSE)
+  site_idx <- grep("^@SITE", sol_lines)[1] + 1L
+  expect_equal(as.numeric(substr(sol_lines[site_idx], 26, 33)), 40.0, tolerance = 1e-3)
+  expect_equal(as.numeric(substr(sol_lines[site_idx], 35, 42)), -90.0, tolerance = 1e-3)
 })
 
 test_that("process_weather_era5_land runs successfully with mocks", {

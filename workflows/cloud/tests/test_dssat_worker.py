@@ -43,9 +43,12 @@ def sequence(tmp_path, monkeypatch):
     (work / 'weather').mkdir()
     (work / 'weather/00000001.WTH').write_text('fixed weather')
     (work / 'SOIL.SOL').write_text('fixed soil')
-    (work / 'CARINATA1984.SQX').write_text('WID00000 SID00000\n@N OUTPUTS     FMOPT\n 1 OU              C\n')
+    (work / 'CARINATA1984.SQX').write_text('WID00000 SID00000\n@L ...........XCRD ...........YCRD .....ELEV\n 1        LATITUDE       LONGITUDE        40\n@N OUTPUTS     FMOPT\n 1 OU              C\n')
     def run(args, cwd, **kwargs):
         treatment = int((Path(cwd).parent if Path(cwd).name == 'native' else Path(cwd)).name.split('_')[-1])
+        experiment = next(Path(cwd).glob('*.SQX')).read_text()
+        field = experiment.split('.....ELEV\n')[1].splitlines()[0]
+        assert (float(field[2:18]), float(field[18:34]), int(field[34:])) == (-83., 30., 40)
         selected = summary[summary.TRNO == treatment].copy()
         selected['RUNNO'] = range(1, len(selected) + 1)
         selected.to_csv(Path(cwd) / 'summary.csv', index=False)

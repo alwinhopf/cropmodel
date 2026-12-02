@@ -99,7 +99,7 @@ def _write_sol(profile: pd.DataFrame, output_dir: str) -> None:
         "",
         f"*{soil_id:<6s}  LUCAS         {lat:9.3f} {lon:9.3f}",
         "@SITE        COUNTRY          LAT     LONG SCS FAMILY",
-        f" {soil_id:<11s} EU          {lat:9.3f} {lon:9.3f} ",
+        f" {soil_id[:11]:<11s} {'EU':<11s} {lat:8.3f} {lon:8.3f} ",
         "@ SCOM  SALB  SLU1  SLDR  SLRO  SLNF  SLPF  SMHB  SMPX  SMKE",
         "    BN   .13     6    .6    73     1     1 IB001 IB001 IB001",
         "@  SLB  SLMH  SLLL  SDUL  SSAT  SRGF  SSKS  SBDM  SLOC  SLCL  SLSI  SLCF  SLNI  SLHW  SLHB  SCEC  SADC",

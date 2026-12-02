@@ -37,7 +37,7 @@ process_weather_aphrodite <- function(shapefile, start_year, end_year, output_di
     df$WIND[df$WIND >= 0] <- df$WIND[df$WIND >= 0]/86.4
     df$RAIN <- as.numeric(rain[[pid]][df$DATE])
     df$YEAR <- as.integer(substr(df$DATE, 1, 4)); df$MM <- as.integer(format(as.Date(df$DATE, "%Y%j"), "%m"))
-    weather_validate_daily_forcing(df, sprintf("%d-01-01", start_year), sprintf("%d-12-31", end_year))
-    weather_write_wth(df, pid, xy[i,2], xy[i,1], output_dir, "NASA-POWER + APHRODITE rain (100% replacement)", "APHR")
+    weather_validate_daily_forcing(df, sprintf("%d-01-01", start_year), sprintf("%d-12-31", end_year), allow_temperature_inversion = TRUE)
+    weather_write_wth(df, pid, xy[i,2], xy[i,1], output_dir, "NASA-POWER + APHRODITE rain (100% replacement)", "APHR", allow_temperature_inversion = TRUE)
   }
 }

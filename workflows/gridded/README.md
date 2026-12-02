@@ -1,5 +1,7 @@
 # Complete spatial DSSAT workflow
 
+Each generated FileX field row uses the grid point�s longitude in XCRD and latitude in YCRD, including templates with existing numeric coordinates.
+
 Soil cache reuse always checks full fixed-width layers and hydraulic limits,
 even with `check_soil_downloads: false`. Invalid derived profiles are removed
 and fetched again; valid profiles and raw rasters remain available. SoilGrids
@@ -270,3 +272,8 @@ include this unreleased feature. Existing caches and generated profiles are pres
 Resolution-relative fallback: `input_fallback_resolution_fraction: 0.10` sets the maximum distance to 10% of the grid width (300 km → 30 km; 200 → 20; 100 → 10; 50 → 5; 25 → 2.5; 10 → 1; 5 → 0.5 km). Zero retains `input_fallback_max_distance_m`. `input_fallback_enabled` independently enables relocation. Exact-site validation uses the fixed metre limit; regional validation supplies its actual resolution through `input_fallback_resolution_m` and preserves the original grid-cell centre. Keep `input_fallback_within_cell: true` to constrain candidates to that cell.
 
 Relative nearest-valid searches retain the configured fine spacing in the first 20 steps and double the spacing in successive outward bands, keeping large searches bounded. Candidates are globally ordered by distance and limited by `input_fallback_max_candidates`; the first valid tested coordinate wins. This does not guarantee the nearest valid native source pixel. Network/server failures remain retryable and do not trigger relocation. The radius policy and resolution are part of the fallback cache key.
+
+
+## Automatic sampling grids
+
+See [SAMPLING.md](SAMPLING.md) for the complete config-driven path from boundary and cropland raster through grid generation, input preparation, simulation and weighted result metadata in both Python and R.

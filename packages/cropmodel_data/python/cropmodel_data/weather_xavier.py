@@ -72,15 +72,15 @@ def _extract_points(paths, dssat_var, ids, lats, lons, year_start, year_end):
                                  year_start, year_end, kinds[dssat_var], wind_height_m=2)
 
 
-def _write_wth(df, pid, lat, lon, output_dir):
+def _write_wth(df, pid, lat, lon, output_dir, allow_temperature_inversion: bool = False):
     from .weather_gridded_common import validate_daily_forcing
-    df = validate_daily_forcing(df)
+    df = validate_daily_forcing(df, allow_temperature_inversion=allow_temperature_inversion)
     tav = _calc_tav(df)
     amp = _calc_amp(df)
     header = (
         f"$WEATHER DATA: BR-DWGD/Xavier (Point ID: {pid})\n"
         f"@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n"
-        f"  XAVR {lat:8.4f} {lon:8.4f}   -99 {tav:5.1f} {amp:5.1f}   2.0   2.0\n"
+        f"  XAVR {lat:8.4f} {lon:9.4f}   -99 {tav:5.1f} {amp:5.1f}   2.0   2.0\n"
         f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
     )
     lines = []
@@ -159,8 +159,8 @@ def process_weather_xavier(
             frame = frame[frame["TMAX"].notna() & frame["TMIN"].notna()].reset_index(drop=True)
             frame = frame.fillna(-99)
             from .weather_gridded_common import validate_daily_forcing
-            validate_daily_forcing(frame, f"{start_year}-01-01", min(pd.Timestamp(end_year, 12, 31), pd.Timestamp.today().normalize()))
-            _write_wth(frame, pid, lat, lon, output_dir)
+            validate_daily_forcing(frame, f"{start_year}-01-01", min(pd.Timestamp(end_year, 12, 31), pd.Timestamp.today().normalize()), allow_temperature_inversion=True)
+            _write_wth(frame, pid, lat, lon, output_dir, allow_temperature_inversion=True)
             written += 1
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\nXavier point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"

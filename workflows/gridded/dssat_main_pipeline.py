@@ -244,6 +244,25 @@ REUSE_CROPLAND_GRID   = bool(cfg_get("reuse_cropland_grid", True))
 CROPLAND_FILTER_BASIS = str(cfg_get("cropland_filter_basis", "cell_fraction")).strip().lower()
 CROPLAND_CLIP_TO_BOUNDARY = bool(cfg_get("cropland_clip_to_boundary", True))
 CROPLAND_RELOCATE_ANCHOR = bool(cfg_get("cropland_relocate_anchor", False))
+from cropmodel_runtime import build_sampling_grid, sampling_strategy, sampling_grid_identity
+# An explicit strategy opts into the shared, area-conserving sampling contract.
+# Null retains legacy cropland-mask behavior for existing studies.
+SAMPLING_STRATEGY = cfg_get("sampling_strategy", None)
+SAMPLING_STRATA = cfg_get("sampling_strata", 5)
+SAMPLING_CELL_CRS = cfg_get("sampling_cell_crs", None) or MASTER_GRID_CRS
+SAMPLING_MASK_YEAR = cfg_get("sampling_mask_year", 2024)
+if SAMPLING_STRATEGY is not None:
+    SAMPLING_STRATEGY = sampling_strategy(SAMPLING_STRATEGY)
+    if not USE_CROPLAND_MASK or CROPLAND_FILTER_BASIS != "cell_fraction":
+        raise ValueError("Explicit sampling_strategy requires use_cropland_mask=true and cropland_filter_basis=cell_fraction")
+    if CROPLAND_RELOCATE_ANCHOR:
+        raise ValueError("Choose sampling_strategy instead of cropland_relocate_anchor")
+    if int(SAMPLING_STRATA) != SAMPLING_STRATA or not 1 <= SAMPLING_STRATA <= 32:
+        raise ValueError("sampling_strata must be an integer in 1..32")
+    if USE_MASTER_GRID:
+        from pyproj import CRS
+        if CRS.from_user_input(SAMPLING_CELL_CRS) != CRS.from_user_input(MASTER_GRID_CRS):
+            raise ValueError("sampling_cell_crs must match master_grid_crs for a master lattice")
 if CROPLAND_FILTER_BASIS not in {"cell_fraction", "point"}:
     raise ValueError("cropland_filter_basis must be 'cell_fraction' or 'point'.")
 
@@ -341,6 +360,25 @@ _MASTER_BOUNDARY_KEY = grid_boundary_key(dict(_BOUNDARY_CONFIG,
 if _BOUNDARY_GRID_KEY:
     GRID_BASE_NAME += "_" + _BOUNDARY_GRID_KEY
 
+_SAMPLING_GRID_KEY = ""
+if SAMPLING_STRATEGY is not None:
+    if USE_EXISTING_POINT_SHAPEFILE:
+        # Isolate provider caches for supplied grids too, even with unchanged IDs.
+        _sampling_parts = ["sampling_strategy=" + SAMPLING_STRATEGY]
+        for _ext in (".shp", ".dbf", ".prj", ".cells.gpkg", ".sampling.json"):
+            _path = Path(EXISTING_POINT_SHAPEFILE_PATH).with_suffix(_ext)
+            if not _path.is_file():
+                raise ValueError("Existing points must carry matching sampling_strategy and both sampling sidecars; missing " + str(_path))
+            with _path.open("rb") as _f:
+                _sampling_parts.append(_ext + "=" + hashlib.file_digest(_f, "sha256").hexdigest())
+        _SAMPLING_GRID_KEY = hashlib.sha256(("\n".join(_sampling_parts)+"\n").encode()).hexdigest()
+    else:
+        _SAMPLING_GRID_KEY = sampling_grid_identity(dict(_BOUNDARY_CONFIG,
+            sampling_strategy=SAMPLING_STRATEGY, sampling_strata=SAMPLING_STRATA,
+            sampling_cell_crs=SAMPLING_CELL_CRS, sampling_mask_year=SAMPLING_MASK_YEAR,
+            cropland_raster_file=resolve_config_path(CROPLAND_RASTER_FILE, CODE_ROOT_DIR)), CODE_ROOT_DIR)
+    GRID_BASE_NAME += "_sg" + _SAMPLING_GRID_KEY[:16]
+
 # Constructed names
 _CACHE_IDENTITY = re.sub(r"[^A-Za-z0-9_-]", "_", str(cfg_get("cache_identity", "")).strip())
 _CACHE_SUFFIX = f"_{_CACHE_IDENTITY[:48]}" if _CACHE_IDENTITY else ""
@@ -436,6 +474,15 @@ WEATHER_REFERENCE_YEAR = int(cfg_get("weather_reference_year", WEATHER_END_YEAR)
 REPAIR_WEATHER_MISSING_VALUES = bool(cfg_get("repair_weather_missing_values", False))
 REPAIR_WEATHER_DATE_GAPS = bool(cfg_get("repair_weather_date_gaps", False))
 REPAIR_WEATHER_TEMPERATURE_INVERSIONS = bool(cfg_get("repair_weather_temperature_inversions", False))
+REPAIR_SOIL_PROFILES = bool(cfg_get("repair_soil_profiles", False))
+SOIL_REPAIR_POLICY = {
+    "truncate_bedrock": bool(cfg_get("soil_repair_truncate_bedrock", True)),
+    "normalize_texture": bool(cfg_get("soil_repair_normalize_texture", True)),
+    "saturation_gap": bool(cfg_get("soil_repair_saturation_gap", True)),
+    "bulk_density_floor": bool(cfg_get("soil_repair_bulk_density_floor", True)),
+    "site_spacing": bool(cfg_get("soil_repair_site_spacing", True)),
+    "compact_slmh": bool(cfg_get("soil_repair_compact_slmh", True)),
+}
 WEATHER_REPAIR_INVERSION_METHOD = str(cfg_get("weather_repair_inversion_method", "neighbor"))
 WEATHER_REPAIR_MAX_INVERSION_C = float(cfg_get("weather_repair_max_inversion_c", 2.0))
 AGERA5_CACHE_ONLY = bool(cfg_get("agera5_cache_only", False))
@@ -632,7 +679,9 @@ RUN_PROVENANCE = {
                  "classes": CROPLAND_CLASSES, "min_fraction": CROPLAND_MIN_FRACTION,
                  "filter_basis": CROPLAND_FILTER_BASIS,
                  "clip_to_boundary": CROPLAND_CLIP_TO_BOUNDARY,
-                 "relocate_anchor": CROPLAND_RELOCATE_ANCHOR},
+                 "relocate_anchor": CROPLAND_RELOCATE_ANCHOR,
+                 "sampling_identity": _SAMPLING_GRID_KEY,
+                 "sampling_strategy": SAMPLING_STRATEGY},
     "weather": {"source": WEATHER_SOURCE, "years": [WEATHER_START_YEAR, WEATHER_END_YEAR],
                 "chirps": [CHIRPS_RESOLUTION, CHIRPS_V3_PRODUCT, CHIRPS_V3_STREAM,
                             CHIRPS_V3_FETCH_MODE, CHIRPS_V3_RESOLUTION, CHIRPS_V3_MONTHS]},
@@ -878,12 +927,98 @@ sys.path.insert(0, PY_SCRIPTS_DIR)
 
 # Use the installed monorepo packages.
 try:
-    from cropmodel_data import soil_file_issue
+    from cropmodel_data import repair_input_quality, soil_file_issue
 except ImportError as exc:
     raise ImportError(
         "This driver requires the fixed-column soil preflight in the updated cropmodel_data package. "
         "Install the corrected local checkout before running; preserve existing caches."
     ) from exc
+
+
+def _combine_sol_files(individual_sol_dir, combined_sol_path):
+    """Combine per-point .SOL files into a single DSSAT soil file."""
+    sol_files = sorted(f for f in os.listdir(individual_sol_dir) if f.endswith(".SOL"))
+    with open(combined_sol_path, "w", encoding="utf-8") as out_fh:
+        out_fh.write("*SOILS: Combined\n")
+        for sf in sol_files:
+            with open(os.path.join(individual_sol_dir, sf), encoding="utf-8") as in_fh:
+                data = in_fh.read()
+                first_star = data.find("\n*")
+                if first_star == -1:
+                    first_star = 0 if data.startswith("*") else len(data)
+                else:
+                    first_star += 1
+                out_fh.write(data[first_star:])
+    return len(sol_files)
+
+
+def apply_soil_repairs(sol_dir, target_ids=None, combined_sol=None):
+    """Run optional Step-2 deterministic soil repair on generated .SOL files."""
+    if not REPAIR_SOIL_PROFILES:
+        return
+    import shutil
+    import tempfile
+
+    targets = []
+    if sol_dir and os.path.isdir(sol_dir):
+        if target_ids is None:
+            targets = sorted(
+                os.path.join(sol_dir, f) for f in os.listdir(sol_dir) if f.endswith(".SOL")
+            )
+        else:
+            seen = set()
+            for sid in target_ids:
+                s = str(sid)
+                if s not in seen:
+                    seen.add(s)
+                    p = os.path.join(sol_dir, s + ".SOL")
+                    if os.path.isfile(p):
+                        targets.append(p)
+
+    log_dir = sol_dir if (sol_dir and os.path.isdir(sol_dir)) else (
+        os.path.dirname(combined_sol) if combined_sol else "."
+    )
+    repair_log = os.path.join(log_dir, "soil_repair.log")
+    repaired_files = 0
+    total_changes = 0
+    failed_files = 0
+
+    with tempfile.TemporaryDirectory() as tmp_dir, open(repair_log, "a", encoding="utf-8") as log_fh:
+        for src in targets:
+            out = os.path.join(tmp_dir, os.path.basename(src))
+            try:
+                res = repair_input_quality(src, "soil", output_path=out, policy=SOIL_REPAIR_POLICY, in_place=False)
+                n_changes = len(res.get("changes", []))
+                if n_changes > 0 and os.path.isfile(out):
+                    shutil.copyfile(out, src)
+                    repaired_files += 1
+                    total_changes += n_changes
+                    log_fh.write(f"{os.path.basename(src)}: {n_changes} change(s)\n")
+            except Exception as exc:
+                failed_files += 1
+                log_fh.write(f"{os.path.basename(src)}: ERROR {exc}\n")
+
+        if combined_sol:
+            if targets:
+                _combine_sol_files(sol_dir, combined_sol)
+            elif os.path.isfile(combined_sol):
+                out = os.path.join(tmp_dir, os.path.basename(combined_sol))
+                try:
+                    res = repair_input_quality(combined_sol, "soil", output_path=out, policy=SOIL_REPAIR_POLICY, in_place=False)
+                    n_changes = len(res.get("changes", []))
+                    if n_changes > 0 and os.path.isfile(out):
+                        shutil.copyfile(out, combined_sol)
+                        repaired_files += 1
+                        total_changes += n_changes
+                        log_fh.write(f"{os.path.basename(combined_sol)}: {n_changes} change(s)\n")
+                except Exception as exc:
+                    failed_files += 1
+                    log_fh.write(f"{os.path.basename(combined_sol)}: ERROR {exc}\n")
+
+    print(
+        f"Soil profile repair complete: {repaired_files} file(s) modified "
+        f"({total_changes} change(s)), {failed_files} failed. Log: {repair_log}"
+    )
 
 
 def clean_invalid_soils(directory, ids):
@@ -956,14 +1091,17 @@ def weather_file_is_valid(path, start_yr=None):
         stat = os.stat(path)
     except OSError:
         return False
+    repair_inversions = bool(globals().get("REPAIR_WEATHER_TEMPERATURE_INVERSIONS", False))
     key = (str(path), stat.st_size, stat.st_mtime_ns, start_yr, WEATHER_END_YEAR,
-           str(WEATHER_VALIDATION_END_DATE), tuple(weather_required_columns()))
+           str(WEATHER_VALIDATION_END_DATE), tuple(weather_required_columns()),
+           repair_inversions)
     cache = getattr(weather_file_is_valid, "_cache", None)
     if cache is None:
         cache = weather_file_is_valid._cache = {}
     if key not in cache:
         cache[key] = is_wth_valid(path, WEATHER_END_YEAR, start_year=start_yr,
-            end_date=WEATHER_VALIDATION_END_DATE, required_columns=weather_required_columns())
+            end_date=WEATHER_VALIDATION_END_DATE, required_columns=weather_required_columns(),
+            allow_temperature_inversion=not repair_inversions)
         if len(cache) % 100 == 0:
             print(f"Weather QA: {len(cache)} files checked", flush=True)
     return cache[key]
@@ -996,6 +1134,7 @@ from cropmodel_data.input_lock import acquire_input_lock, release_input_lock
 _fallback_repair_config = {k: cfg_get(k, None) for k in ("repair_weather_missing_values","repair_weather_date_gaps","repair_weather_temperature_inversions","weather_repair_max_gap_days","weather_repair_window_days","weather_repair_variables","weather_repair_inversion_method","weather_repair_max_inversion_c") if cfg_get(k, None) is not None}
 _fallback_options = dict(
     repair=lambda directory, ids: repair_fallback_weather(directory, ids, _fallback_repair_config),
+    allow_temperature_inversion=not bool(REPAIR_WEATHER_TEMPERATURE_INVERSIONS),
     enabled=bool(cfg_get("input_fallback_enabled", False)),
     mode=str(cfg_get("input_fallback_mode", "nearest_valid_land")),
     search_step_m=float(cfg_get("input_fallback_search_step_m", 50)),
@@ -1096,12 +1235,19 @@ if __name__ == '__main__':
             and ((USE_CROPLAND_MASK and REUSE_CROPLAND_GRID)
                  or (USE_MASTER_GRID and REUSE_MASTER_GRID))
             and os.path.exists(POINT_SHAPEFILE_PATH)
+            and (SAMPLING_STRATEGY is None or all(Path(POINT_SHAPEFILE_PATH).with_suffix(ext).exists()
+                 for ext in (".cells.gpkg", ".sampling.json")))
             and recorded_grid_provenance == grid_identity):
         print(f"Reusing existing derived grid: {POINT_SHAPEFILE_PATH}")
         gridfile = gpd.read_file(POINT_SHAPEFILE_PATH)
     elif USE_EXISTING_POINT_SHAPEFILE:
         print(f"Using existing point shapefile: {EXISTING_POINT_SHAPEFILE_PATH}")
         gridfile = load_existing_points(EXISTING_POINT_SHAPEFILE_PATH, POINT_SHAPEFILE_PATH)
+        if SAMPLING_STRATEGY is not None and ("samp_meth" not in gridfile or
+                not gridfile.samp_meth.eq(SAMPLING_STRATEGY).all() or
+                not all(Path(POINT_SHAPEFILE_PATH).with_suffix(ext).exists()
+                        for ext in (".cells.gpkg", ".sampling.json"))):
+            raise ValueError("Existing points must carry matching sampling_strategy and both sampling sidecars; set use_existing_point_shapefile=false to generate them")
     else:
         BOUNDARY_SHAPEFILE_PATH = os.path.join(SHAPEFILE_DIR, BOUNDARY_SHAPEFILE_NAME)
         if not os.path.exists(BOUNDARY_SHAPEFILE_PATH):
@@ -1157,12 +1303,26 @@ if __name__ == '__main__':
                 phase_col=MASTER_GRID_PHASE_COL,
                 grid_boundary_selection=GRID_BOUNDARY_SELECTION, boundary_shape=boundary_sf,
             )
+        elif SAMPLING_STRATEGY is not None:
+            # Generate the actual square lattice in the same CRS as its support,
+            # rather than mixing legacy UTM anchors with equal-area squares.
+            gridfile = create_master_grid_points(boundary_sf, GRID_SPACING_METERS,
+                raw_grid_path, grid_crs=SAMPLING_CELL_CRS,
+                origin_x=MASTER_GRID_ORIGIN_X, origin_y=MASTER_GRID_ORIGIN_Y,
+                grid_boundary_selection=GRID_BOUNDARY_SELECTION)
         else:
             print(f"Generating independent grid at {GRID_SPACING_METERS} m from: {BOUNDARY_SHAPEFILE_NAME}")
             gridfile = create_grid_points(boundary_sf, GRID_SPACING_METERS, raw_grid_path,
                 grid_boundary_selection=GRID_BOUNDARY_SELECTION, grid_crs=MASTER_GRID_CRS)
 
-    if USE_CROPLAND_MASK and "crop_pct" not in gridfile.columns:
+    if SAMPLING_STRATEGY is not None and not USE_EXISTING_POINT_SHAPEFILE and "samp_meth" not in gridfile.columns:
+        gridfile, _ = build_sampling_grid(gridfile,
+            resolve_config_path(CROPLAND_RASTER_FILE, CODE_ROOT_DIR), GRID_SPACING_METERS,
+            CROPLAND_CLASSES, strategy=SAMPLING_STRATEGY, strata=SAMPLING_STRATA,
+            min_fraction=CROPLAND_MIN_FRACTION, boundary=boundary_sf,
+            clip_to_boundary=CROPLAND_CLIP_TO_BOUNDARY, cell_crs=SAMPLING_CELL_CRS,
+            output_path=POINT_SHAPEFILE_PATH, mask_year=SAMPLING_MASK_YEAR)
+    elif USE_CROPLAND_MASK and "crop_pct" not in gridfile.columns:
         gridfile = apply_cropland_mask(
             gridfile,
             CROPLAND_RASTER_FILE,
@@ -1379,18 +1539,7 @@ if __name__ == '__main__':
                     save_unresolvable_point_ids(soil_unresolvable_file, list(missing_after), "failed_or_missing_profile")
                     unresolvable_soil_ids |= missing_after
 
-            sol_files = sorted([f for f in os.listdir(individual_sol_dir) if f.endswith(".SOL")])
-            with open(soilfile_DSSAT, "w", encoding="utf-8") as out_fh:
-                out_fh.write("*SOILS: Combined\n")
-                for sf in sol_files:
-                    with open(os.path.join(individual_sol_dir, sf), encoding="utf-8") as in_fh:
-                        data       = in_fh.read()
-                        first_star = data.find("\n*")
-                        if first_star == -1:
-                            first_star = 0 if data.startswith("*") else len(data)
-                        else:
-                            first_star += 1
-                        out_fh.write(data[first_star:])
+            _combine_sol_files(individual_sol_dir, soilfile_DSSAT)
 
         elif SOIL_SOURCE in ("SOILGRIDS_10K", "AGMIP"):
             if not os.path.exists(EXTERNAL_SOIL_FILE):
@@ -1568,6 +1717,13 @@ if __name__ == '__main__':
 
         else:
             sys.exit(f"Unknown SOIL_SOURCE: {SOIL_SOURCE}")
+
+        if REPAIR_SOIL_PROFILES:
+            apply_soil_repairs(
+                individual_sol_dir,
+                target_ids=gridfile[POINT_ID_COLUMN].astype(str).tolist(),
+                combined_sol=soilfile_DSSAT if (SOIL_SOURCE in _PER_POINT_SOIL or os.path.isfile(soilfile_DSSAT)) else None,
+            )
 
     # =============================================================================
     # STEP 2 - WEATHER DATA
@@ -1806,7 +1962,7 @@ if __name__ == '__main__':
                 from cropmodel_data.spatial_fallback import provider_outcomes
                 _outcomes = provider_outcomes(weather_dir)
                 _outside = [str(pid) for pid in points_to_process[POINT_ID_COLUMN]
-                            if _outcomes.get(str(pid), {}).get("status") == "outside_coverage"]
+                            if _outcomes.get(str(pid), {}).get("status") in ("outside_coverage", "no_data")]
                 if _outside:
                     save_unresolvable_point_ids(weather_unresolvable_file, _outside, "outside_coverage")
                     remove_unresolvable_point_ids(weather_retryable_file, _outside)
@@ -2174,6 +2330,17 @@ if __name__ == '__main__':
             s_lon = _fit_field(row.get(LONG_COLUMN), 9, 3)
             s_elev = _fit_field(_wth_elev_default(), 4, 0)
 
+            field_rows = False
+            lines = content.splitlines(keepends=True)
+            for index, line in enumerate(lines):
+                if line.startswith(("@", "*")):
+                    field_rows = line.startswith("@L") and "XCRD" in line and "YCRD" in line
+                elif field_rows and line[:2].strip().isdigit():
+                    if s_lat is None or s_lon is None:
+                        raise ValueError(f"Missing field coordinates for {ID}")
+                    lines[index] = line[:2] + "       LONGITUDE        LATITUDE" + line[34:]
+            content = "".join(lines)
+
             def _replace_field_coordinates(match):
                 line = match.group(0)
                 if s_lat is not None:
@@ -2437,6 +2604,8 @@ if __name__ == '__main__':
                 "MROW", "MCOL", "MSPACE_M", "SAMP_M", "NEST_F",
                 "crop_frac", "crop_pct", "crop_pt", "crop_ha", "cell_ha", "full_ha",
                 "orig_lat", "orig_lon", "anchor_mv", "anchor_km",
+                "cell_id", "samp_meth", "samp_ver", "stratum", "sample_n",
+                "weight_ha", "cell_crop", "known_frac",
             ] if c in gridfile.columns]
             if point_cols and POINT_ID_COLUMN in gridfile.columns:
                 point_attrs = gridfile[[POINT_ID_COLUMN] + point_cols].copy()

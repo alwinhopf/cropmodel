@@ -18,4 +18,4 @@ packages = ["cropmodel_cloud"]
 package-dir = {cropmodel_cloud = "."}
 
 [tool.setuptools.package-data]
-cropmodel_cloud = ["worker_startup.sh", "worker_shutdown.sh", "orchestrator_startup.sh", "orchestrator_shutdown.sh", "acceptance_cases.example.json"]
+cropmodel_cloud = ["worker_startup.sh", "worker_shutdown.sh", "orchestrator_startup.sh", "orchestrator_shutdown.sh", "oci_worker_startup.sh", "oci_worker_shutdown.sh", "oci_orchestrator_startup.sh", "oci_orchestrator_shutdown.sh", "acceptance_cases.example.json"]

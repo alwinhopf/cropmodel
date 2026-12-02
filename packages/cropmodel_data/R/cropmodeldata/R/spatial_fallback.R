@@ -65,10 +65,31 @@ nearest_land_candidates <- function(longitude, latitude, land_mask, land_values,
   box <- sf::st_buffer(sf::st_transform(origin, local_crs), max_distance_m * 1.01)
   box <- sf::st_transform(box, terra::crs(r))
   extent <- terra::ext(terra::vect(box))
+  if (!is.null(cell_size_m)) {
+    if (!is.finite(cell_size_m) || cell_size_m <= 0) stop("Fallback cell size must be positive and finite")
+    if (is.null(cell_center)) cell_center <- c(longitude, latitude)
+    centre_pt <- sf::st_as_sf(data.frame(x = cell_center[1], y = cell_center[2]), coords = c("x", "y"), crs = 4326)
+    cxy <- sf::st_coordinates(sf::st_transform(centre_pt, cell_crs))
+    cx0 <- as.numeric(cxy[1, 1])
+    cy0 <- as.numeric(cxy[1, 2])
+    half <- cell_size_m / 2
+    cell_poly <- sf::st_as_sfc(sf::st_bbox(c(xmin = cx0 - half, ymin = cy0 - half,
+                                             xmax = cx0 + half, ymax = cy0 + half),
+                                           crs = sf::st_crs(cell_crs)))
+    cell_box <- sf::st_transform(cell_poly, terra::crs(r))
+    extent <- terra::intersect(extent, terra::ext(terra::vect(cell_box)))
+    if (is.null(extent)) return(data.frame(longitude = numeric(), latitude = numeric(), distance_m = numeric()))
+  }
   clipped <- tryCatch(terra::crop(r, extent, snap = "out"), error = function(e) NULL)
   empty <- data.frame(longitude = numeric(), latitude = numeric(), distance_m = numeric())
   if (is.null(clipped)) return(empty)
-  if (terra::ncell(clipped) > 1000000) stop("Fallback mask window too large; use a coarser mask or smaller radius")
+  if (terra::ncell(clipped) > 1000000) {
+    if (is.null(cell_size_m)) stop("Fallback mask window too large; use a coarser mask or smaller radius")
+    fact <- ceiling(sqrt(terra::ncell(clipped) / 1000000))
+    target <- terra::rast(clipped)
+    terra::res(target) <- terra::res(clipped) * fact
+    clipped <- terra::resample(clipped, target, method = "near")
+  }
   cells <- which(terra::values(clipped, mat = FALSE) %in% land_values)
   if (!length(cells)) return(empty)
   xy <- terra::xyFromCell(clipped, cells)
@@ -157,10 +178,12 @@ spatial_fallback_provider <- function(processor, options = list()) {
     if(!is.character(output) || length(output)!=1L || is.na(output) || !nzchar(output)) stop("Provider output directory must be one non-empty path")
     id_col <- values$id_col; soil <- output_key != "output_dir"
     extension <- if (soil) ".SOL" else ".WTH"
+    allow_inv <- isTRUE(settings$allow_temperature_inversion)
     valid <- function(path) {
       if (soil) is.null(soil_file_issue(path)) else is_wth_valid(path,
         start_year = values$start_year, end_year = values$end_year,
-        required_columns = c("SRAD", "TMAX", "TMIN", "RAIN"))
+        required_columns = c("SRAD", "TMAX", "TMIN", "RAIN"),
+        allow_temperature_inversion = allow_inv)
     }
     cached_before <- setNames(vapply(as.character(grid[[id_col]]),function(id) valid(file.path(output,paste0(id,extension))),logical(1)),as.character(grid[[id_col]]))
     logs <- if (is.character(output) && length(output) == 1L && dir.exists(output)) list.files(output, pattern="\\.log$", full.names=TRUE) else character(0)
@@ -211,9 +234,18 @@ spatial_fallback_provider <- function(processor, options = list()) {
       resolution <- if(is.null(settings$resolution_m)) 0 else as.numeric(settings$resolution_m)
       if(!is.finite(fraction) || fraction<0 || fraction>0.5 || !is.finite(resolution) || resolution<0) stop("Invalid fallback resolution or fraction")
       radius <- if(fraction>0 && resolution>0) fraction*resolution else if(is.null(settings$max_distance_m)) 500 else settings$max_distance_m
+      within_cell <- isTRUE(if (is.null(settings$within_cell)) TRUE else settings$within_cell)
+      cell_size <- settings$cell_size_m
+      if (is.null(cell_size) && within_cell) {
+        if (resolution > 0) {
+          cell_size <- resolution
+        } else if ("SAMP_M" %in% names(wgs) && is.finite(suppressWarnings(as.numeric(wgs$SAMP_M[i]))) && as.numeric(wgs$SAMP_M[i]) > 0) {
+          cell_size <- as.numeric(wgs$SAMP_M[i])
+        }
+      }
       common <- list(longitude=xy[1],latitude=xy[2],
         max_distance_m=radius,
-        cell_size_m=settings$cell_size_m,cell_crs=if(is.null(settings$cell_crs)) "EPSG:5070" else settings$cell_crs,
+        cell_size_m=cell_size,cell_crs=if(is.null(settings$cell_crs)) "EPSG:5070" else settings$cell_crs,
         cell_center=centre,max_candidates=if(is.null(settings$max_candidates)) 10000L else settings$max_candidates)
       candidates <- if(mode=="nearest_valid_land") do.call(nearest_land_candidates,c(common,list(land_mask=settings$land_mask,land_values=settings$land_values))) else
         do.call(nearest_input_candidates,c(common,list(search_step_m=if(is.null(settings$search_step_m)) 50 else settings$search_step_m,adaptive=fraction>0)))
@@ -277,8 +309,12 @@ spatial_fallback_provider <- function(processor, options = list()) {
       }
       if(!valid(target)) {
         outcome<-provider_outcomes(output)[[pid]]
-        provenance(if(identical(outcome$status,"retryable")) "retryable" else "unresolved",
-          reason=if(is.null(outcome$reason)||!nzchar(outcome$reason)) "No tested eligible candidate produced a complete valid input" else outcome$reason)
+        status_out <- if(identical(outcome$status,"retryable")) "retryable" else "unresolved"
+        reason_out <- if(is.null(outcome$reason)||!nzchar(outcome$reason)) "No tested eligible candidate produced a complete valid input" else outcome$reason
+        if (identical(status_out, "unresolved") && isTRUE(outcome$status %in% c("no_data", "outside_coverage"))) {
+          record_provider_outcome(output, pid, "outside_coverage", reason_out)
+        }
+        provenance(status_out, reason=reason_out)
       }
     }
     invisible(result)

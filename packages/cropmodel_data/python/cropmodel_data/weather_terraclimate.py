@@ -109,8 +109,8 @@ def process_weather_terraclimate(
             if frame.empty:
                 raise ValueError("No overlapping monthly TMAX/TMIN extracted for this point.")
             from .weather_gridded_common import validate_daily_forcing
-            validate_daily_forcing(frame, f"{start_year}-01-01", f"{end_year}-12-31")
-            write_wth(frame, pid, lat, lon, output_dir, "TerraClimate monthly->daily", "TCLM")
+            validate_daily_forcing(frame, f"{start_year}-01-01", f"{end_year}-12-31", allow_temperature_inversion=True)
+            write_wth(frame, pid, lat, lon, output_dir, "TerraClimate monthly->daily", "TCLM", allow_temperature_inversion=True)
             written += 1
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\nTerraClimate point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"

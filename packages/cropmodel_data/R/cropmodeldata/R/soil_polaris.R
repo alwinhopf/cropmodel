@@ -1,3 +1,13 @@
+.polaris_conductivity_field <- function(value) {
+  if (!is.finite(value) || value == -99) return("  -99")
+  if (value < 0) stop("Negative conductivity")
+  for (digits in 4:0) {
+    token <- sub("^0[.]", ".", sprintf(paste0("%.", digits, "f"), value))
+    if (nchar(token) <= 5 && (value == 0 || as.numeric(token) > 0)) return(sprintf("%5s", token))
+  }
+  stop("Conductivity cannot be represented in the soil field")
+}
+
 # ==============================================================================
 #  SOIL HELPER: POLARIS (30 m probabilistic disaggregation of SSURGO, CONUS)
 #  Filename: soil_polaris.R
@@ -77,6 +87,7 @@ format_dssat_sol_file_polaris <- function(site_data, output_dir,
                                    as.matrix(site_data[,c("clay","silt")]) > 100))
     stop("Invalid POLARIS bulk density or texture; no profile published")
 
+  if (any(site_data$clay + site_data$silt > 100)) stop("POLARIS clay + silt exceeds 100 percent")
   hydraulic <- as.matrix(site_data[, c("SLLL", "SDUL", "SSAT"), drop = FALSE])
   if (!nrow(hydraulic) || any(!is.finite(hydraulic)) ||
       any(hydraulic[, 1] < 0 | hydraulic[, 1] >= hydraulic[, 2] |
@@ -91,7 +102,7 @@ format_dssat_sol_file_polaris <- function(site_data, output_dir,
   cat(sprintf("! Source: %s (statistic=%s)\n\n", source_name, source_tag), file = filename, append = TRUE)
   cat(sprintf("*%-10s  POLARIS       %9.3f %9.3f\n", substr(soil_id, 1, 10), site_data$latitude[1], site_data$longitude[1]), file = filename, append = TRUE)
   cat("@SITE        COUNTRY          LAT     LONG SCS FAMILY\n", file = filename, append = TRUE)
-  cat(sprintf(" %-11s USA           %9.3f %9.3f \n", substr(soil_id, 1, 11), site_data$latitude[1], site_data$longitude[1]), file = filename, append = TRUE)
+  cat(sprintf(" %-11s %-11s %8.3f %8.3f \n", substr(soil_id, 1, 11), "USA", site_data$latitude[1], site_data$longitude[1]), file = filename, append = TRUE)
   cat("@ SCOM  SALB  SLU1  SLDR  SLRO  SLNF  SLPF  SMHB  SMPX  SMKE\n", file = filename, append = TRUE)
   cat("    BN   .13     6    .6    73     1     1 IB001 IB001 IB001\n", file = filename, append = TRUE)
   cat("@  SLB  SLMH  SLLL  SDUL  SSAT  SRGF  SSKS  SBDM  SLOC  SLCL  SLSI  SLCF  SLNI  SLHW  SLHB  SCEC  SADC\n", file = filename, append = TRUE)
@@ -100,9 +111,9 @@ format_dssat_sol_file_polaris <- function(site_data, output_dir,
     layer <- site_data[i, ]
     srgf <- exp(-0.02 * layer$depth_center); if (srgf < 0.02) srgf <- 0
     slhw <- if (is.na(layer$ph)) -99 else layer$ph
-    cat(sprintf("%6d   -99 %5.3f %5.3f %5.3f %5.2f %5.1f %5.2f %5.2f %5.1f %5.1f   -99   -99 %5.1f   -99   -99   -99\n",
+    cat(sprintf("%6d   -99 %5.3f %5.3f %5.3f %5.2f %5s %5.2f %5.2f %5.1f %5.1f   -99   -99 %5.1f   -99   -99   -99\n",
                 as.integer(layer$depth_bottom), layer$SLLL, layer$SDUL, layer$SSAT,
-                srgf, layer$SSKS, layer$bd, layer$oc_pct, layer$clay, layer$silt, slhw),
+                srgf, .polaris_conductivity_field(layer$SSKS), layer$bd, layer$oc_pct, layer$clay, layer$silt, slhw),
         file = filename, append = TRUE)
   }
   cat("\n", file = filename, append = TRUE)
@@ -257,6 +268,50 @@ fetch_polaris <- function(gridfile, id_col, stat, cache_dir = NULL) {
     }
   }
   result <- do.call(rbind, out[seq_len(out_i)])
+  # Fallback (+1e-4 deg) for points within 1e-3 deg of an integer tile seam
+  # that returned all-NA values from the primary tile.
+  if (!is.null(result) && nrow(result) > 0L) {
+    seam_idxs <- which(abs(lons - round(lons)) <= 1e-3 | abs(lats - round(lats)) <= 1e-3)
+    if (length(seam_idxs) > 0L) {
+      retry_idxs <- Filter(function(i) {
+        rows_i <- result[result$ID == ids[i], , drop = FALSE]
+        nrow(rows_i) > 0L && all(is.na(rows_i$value))
+      }, seam_idxs)
+      if (length(retry_idxs) > 0L) {
+        fb_lats <- vapply(retry_idxs, function(i) lats[i] + if (abs(lats[i] - round(lats[i])) <= 1e-3) 1e-4 else 0, numeric(1))
+        fb_lons <- vapply(retry_idxs, function(i) lons[i] + if (abs(lons[i] - round(lons[i])) <= 1e-3) 1e-4 else 0, numeric(1))
+        fb_tile_key <- mapply(polaris_tile, fb_lats, fb_lons)
+        fb_out <- list()
+        for (tile in unique(fb_tile_key)) {
+          loc <- which(fb_tile_key == tile)
+          sel <- retry_idxs[loc]
+          pts <- cbind(fb_lons[loc], fb_lats[loc])
+          for (var in .polaris_vars) {
+            for (d in seq_along(.polaris_dlabel)) {
+              vals <- tryCatch({
+                src <- polaris_tile_source(var, stat, .polaris_dlabel[d], tile, cache_dir)
+                polaris_extract_values(src, pts, length(sel))
+              }, error = function(e) rep(NA_real_, length(sel)))
+              vals <- vapply(vals, function(v) polaris_backtransform(var, v), numeric(1))
+              fb_out[[length(fb_out) + 1L]] <- data.frame(
+                ID = ids[sel], prop = var,
+                depth_bottom = .polaris_dbot[d], depth_center = .polaris_dctr[d],
+                value = vals, stringsAsFactors = FALSE
+              )
+            }
+          }
+        }
+        if (length(fb_out) > 0L) {
+          fb_df <- do.call(rbind, fb_out)
+          filled_ids <- unique(fb_df$ID[is.finite(fb_df$value)])
+          if (length(filled_ids) > 0L) {
+            result <- rbind(result[!(result$ID %in% filled_ids), , drop = FALSE],
+                            fb_df[fb_df$ID %in% filled_ids, , drop = FALSE])
+          }
+        }
+      }
+    }
+  }
   attr(result,"retryable_ids") <- retryable_ids
   result
 }
@@ -282,8 +337,7 @@ process_soils_polaris <- function(gridfile, soilfile_csv_path, output_sol_dir,
       if(length(mappings)) {
         merged <- dplyr::bind_rows(mappings); merged <- merged[!duplicated(merged$ID,fromLast=TRUE),,drop=FALSE]
         stage <- tempfile(".mapping-",tmpdir=dirname(soilfile_csv_path))
-        write.csv(merged,stage,row.names=FALSE)
-        if(!file.rename(stage,soilfile_csv_path)) stop("Could not publish POLARIS mapping")
+        .polaris_publish_mapping(merged,soilfile_csv_path,output_sol_dir)
       }
     }
     return(invisible(NULL))
@@ -308,7 +362,7 @@ process_soils_polaris <- function(gridfile, soilfile_csv_path, output_sol_dir,
   wide$SSKS <- vapply(wide$ksat, ssks_cmhr, numeric(1))
   coords_df <- data.frame(ID = grid_wgs84[[id_col]], longitude = cc[, 1], latitude = cc[, 2], stringsAsFactors = FALSE)
   final_df <- merge(wide, coords_df, by = "ID")
-  utils::write.csv(data.frame(ID = grid_wgs84[[id_col]], SOIL_ID = grid_wgs84[[id_col]]), soilfile_csv_path, row.names = FALSE)
+  successful_ids <- character()
   if (!dir.exists(output_sol_dir)) dir.create(output_sol_dir, recursive = TRUE)
   log_path <- file.path(output_sol_dir, "soil_processing_errors.log")
   cat(sprintf("Log started: %s\n", Sys.time()), file = log_path, append=TRUE)
@@ -329,8 +383,18 @@ process_soils_polaris <- function(gridfile, soilfile_csv_path, output_sol_dir,
       TRUE
     },
                     error = function(e) { cat(sprintf("ID: %s | Error: %s\n", uid, conditionMessage(e)), file = log_path, append = TRUE); FALSE })
-    if (isTRUE(res)) success <- success + 1 else errors <- errors + 1
+    if (isTRUE(res)) { success <- success + 1; successful_ids <- c(successful_ids, as.character(uid)) } else errors <- errors + 1
   }
+  .polaris_publish_mapping(data.frame(ID=successful_ids, SOIL_ID=successful_ids), soilfile_csv_path, output_sol_dir)
   message(sprintf("POLARIS processing complete. Success: %d, Errors: %d", success, errors))
   invisible(NULL)
+}
+
+.polaris_publish_mapping <- function(frame, path, output_sol_dir) {
+  keep <- vapply(as.character(frame$SOIL_ID), function(uid)
+    is.null(soil_file_issue(file.path(output_sol_dir, paste0(uid, ".SOL")))), logical(1))
+  stage <- tempfile(".polaris-map-", tmpdir=dirname(path))
+  on.exit(unlink(stage), add=TRUE)
+  utils::write.csv(frame[keep,,drop=FALSE], stage, row.names=FALSE)
+  if (!file.rename(stage, path)) stop("Could not atomically publish POLARIS mapping")
 }

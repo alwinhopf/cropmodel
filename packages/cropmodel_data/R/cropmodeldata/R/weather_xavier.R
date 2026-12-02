@@ -30,15 +30,15 @@ XAVIER_VARS <- c(TMAX = "Tmax", TMIN = "Tmin", RAIN = "pr",
   weather_extract_netcdf_series(paths, ids, pts_vect, year_start, year_end, kinds[[dssat_var]], wind_height_m = 2)
 }
 
-.xavier_write_wth <- function(df, pid, lat, lon, output_dir) {
-  df <- weather_validate_daily_forcing(df)
+.xavier_write_wth <- function(df, pid, lat, lon, output_dir, allow_temperature_inversion = FALSE) {
+  df <- weather_validate_daily_forcing(df, allow_temperature_inversion = allow_temperature_inversion)
   tavg <- (df$TMAX + df$TMIN) / 2
   tav <- mean(tavg, na.rm = TRUE)
   mon <- tapply(tavg, list(df$YEAR, df$MM), mean, na.rm = TRUE)
   amps <- apply(mon, 1, function(r) { r <- r[is.finite(r)]; if (length(r)) max(r) - min(r) else NA })
   amp <- mean(amps, na.rm = TRUE)
   header <- sprintf(
-    "$WEATHER DATA: BR-DWGD/Xavier (Point ID: %s)\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  XAVR %8.4f %8.4f   -99 %5.1f %5.1f   2.0   2.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+    "$WEATHER DATA: BR-DWGD/Xavier (Point ID: %s)\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  XAVR %8.4f %9.4f   -99 %5.1f %5.1f   2.0   2.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
     pid, lat, lon, tav, amp)
 
   d <- df; for (c in c("SRAD","TMAX","TMIN","RAIN","TDEW","RH2M","WIND")) d[[c]][is.na(d[[c]])] <- -99
@@ -95,8 +95,8 @@ process_weather_xavier <- function(shapefile, start_year, end_year, output_dir,
       tmean <- (df$TMAX + df$TMIN) / 2
       df$TDEW <- if (all(is.na(df$RH2M))) -99 else .xavier_tdew_from_rh(tmean, df$RH2M)
       df <- df[!is.na(df$TMAX) & !is.na(df$TMIN), ]
-      weather_validate_daily_forcing(df, sprintf("%d-01-01", start_year), min(as.Date(sprintf("%d-12-31", end_year)), Sys.Date()))
-      .xavier_write_wth(df, pid, lat, lon, output_dir)
+      weather_validate_daily_forcing(df, sprintf("%d-01-01", start_year), min(as.Date(sprintf("%d-12-31", end_year)), Sys.Date()), allow_temperature_inversion = TRUE)
+      .xavier_write_wth(df, pid, lat, lon, output_dir, allow_temperature_inversion = TRUE)
       written <- written + 1
     }, error = function(e) {
       msg <- sprintf("\n--- ERROR ---\nXavier point %s (%.3f,%.3f): %s\n", pid, lat, lon, conditionMessage(e))

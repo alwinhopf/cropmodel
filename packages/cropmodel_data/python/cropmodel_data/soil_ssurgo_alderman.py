@@ -8,6 +8,7 @@ from .weather_format import format_wth_value
 
 import math
 import os
+import re
 import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -167,44 +168,49 @@ def _ptf_slu1(sat, pwp, depth) -> float:
     return float(val)
 
 
-def _ptf_nrcs_hsg(ksat, depth) -> int:
-    ksat_50 = 999.0
-    ksat_100 = 999.0
+def _ptf_nrcs_hsg(ksat, depth) -> float:
+    ksat = list(ksat or [])
+    depth = list(depth or [])
+    ksat_50 = float("nan")
+    ksat_100 = float("nan")
     sl_depth = 0.0
     for k, d in zip(ksat, depth):
-        if math.isnan(k):
+        if k is None or math.isnan(k):
             continue
         sl_depth = max(sl_depth, d)
 
     for idx, d in enumerate(depth):
         if d > 50.0:
-            ksat_50 = min(ksat[:idx+1])
+            vals = [k for k in ksat[: idx + 1] if k is not None and math.isfinite(k)]
+            if vals:
+                ksat_50 = min(vals)
             break
     else:
-        if ksat:
-            ksat_50 = min(ksat)
+        vals = [k for k in ksat if k is not None and math.isfinite(k)]
+        if vals:
+            ksat_50 = min(vals)
 
     for idx, d in enumerate(depth):
         if d > 100.0:
-            ksat_100 = min(ksat[:idx+1])
+            vals = [k for k in ksat[: idx + 1] if k is not None and math.isfinite(k)]
+            if vals:
+                ksat_100 = min(vals)
             break
     else:
-        if ksat:
-            ksat_100 = min(ksat)
+        vals = [k for k in ksat if k is not None and math.isfinite(k)]
+        if vals:
+            ksat_100 = min(vals)
 
-    hsg = 2
-    if ksat_50 == 999.0: ksat_50 = float('nan')
-    if ksat_100 == 999.0: ksat_100 = float('nan')
-
-    if not math.isnan(ksat_50) and not math.isnan(ksat_100) and sl_depth > 0:
+    hsg = float("nan")
+    if math.isfinite(ksat_50) and math.isfinite(ksat_100) and sl_depth > 0:
         if (ksat_50 > 40.0 * 0.36 and 50.0 <= sl_depth <= 100.0) or (ksat_100 > 10.0 * 0.36 and sl_depth > 100.0):
-            hsg = 1
+            hsg = 1.0
         elif (40.0 * 0.36 >= ksat_50 > 10.0 * 0.36 and 50.0 <= sl_depth <= 100.0) or (10.0 * 0.36 >= ksat_100 > 4.0 * 0.36 and sl_depth > 100.0):
-            hsg = 2
+            hsg = 2.0
         elif (10.0 * 0.36 >= ksat_50 > 1.0 * 0.36 and 50.0 <= sl_depth <= 100.0) or (4.0 * 0.36 >= ksat_100 > 0.4 * 0.36 and sl_depth > 100.0):
-            hsg = 3
+            hsg = 3.0
         elif (ksat_50 <= 1.0 * 0.36 and 50.0 <= sl_depth <= 100.0) or sl_depth < 50.0 or (ksat_100 <= 0.4 * 0.36 and sl_depth > 100.0):
-            hsg = 4
+            hsg = 4.0
     return hsg
 
 
@@ -381,7 +387,7 @@ def _build_dssat_profile_from_component(component_row, horizon_tbl: pd.DataFrame
     layers_list = []
     for idx, row in grouped.iterrows():
         hzname = str(row.get("hzname") or "")
-        bedrock = any(c in hzname for c in ["r", "R"])
+        bedrock = bool(re.search(r"(?:^|/|2|3)(?:R|Cr|B[a-z]*r)", hzname))
 
         fragvol_raw = row.get("fragvol_r")
         if fragvol_raw is not None and not math.isnan(fragvol_raw):
@@ -403,9 +409,16 @@ def _build_dssat_profile_from_component(component_row, horizon_tbl: pd.DataFrame
         om = predictor(row.get("om_r"), 0.0, "om_pct")
         soc = om / 1.724
 
-        clay = predictor(row.get("claytotal_r"), 0.0, "clay_pct")
-        silt = predictor(row.get("silttotal_r"), 0.0, "silt_pct")
-        sand = 100.0 - clay - silt
+        clay_raw = _coalesce_num(row.get("claytotal_r"))
+        silt_raw = _coalesce_num(row.get("silttotal_r"))
+        sand_raw = _coalesce_num(row.get("sandtotal_r"))
+        if clay_raw is None and sand_raw is not None and silt_raw is not None:
+            clay_raw = max(0.0, 100.0 - sand_raw - silt_raw)
+        if silt_raw is None and sand_raw is not None and clay_raw is not None:
+            silt_raw = max(0.0, 100.0 - sand_raw - clay_raw)
+        clay = min(max(predictor(clay_raw, 0.0, "clay_pct"), 0.0), 100.0)
+        silt = min(max(predictor(silt_raw, 0.0, "silt_pct"), 0.0), 100.0 - clay)
+        sand = max(0.0, 100.0 - clay - silt)
 
         if bedrock:
             SLLL_ptf = np.nan
@@ -482,10 +495,11 @@ def _build_dssat_profile_from_component(component_row, horizon_tbl: pd.DataFrame
 
         slb = int(round(row["hzdepb_r"]))
 
+        slmh_clean = re.sub(r"\s+", "", str(row["hzname"] or ""))[:5]
         processed_layers.append({
             "SLB": slb,
             "hydraulic_provenance": row["hydraulic_provenance"],
-            "SLMH": str(row["hzname"]) if row["hzname"] != "" and row["hzname"] is not None else "-99",
+            "SLMH": slmh_clean if slmh_clean else "-99",
             "SLLL": slll,
             "SDUL": sdul,
             "SSAT": ssat,
@@ -579,7 +593,14 @@ def _calculate_soil_properties_fallback(props_df: pd.DataFrame, top_depth: float
     if result is None:
         return None
     out = result.to_dict()
-    out["silt_pct"] = 100 - out["clay_pct"] - out["sand_pct"]
+    clay_v = out.get("clay_pct")
+    sand_v = out.get("sand_pct")
+    if pd.notna(clay_v) and pd.notna(sand_v) and math.isfinite(clay_v) and math.isfinite(sand_v):
+        clay_c = min(max(float(clay_v), 0.0), 100.0)
+        out["clay_pct"] = clay_c
+        out["silt_pct"] = min(max(100.0 - clay_c - float(sand_v), 0.0), 100.0 - clay_c)
+    else:
+        out["silt_pct"] = float("nan")
     out["depth_range"] = f"{top_depth}-{bottom_depth}cm"
     return out
 
@@ -799,7 +820,7 @@ def _write_dssat_soil_file(profile, output_dir):
 
     for _, lyr in profile["layers"].iterrows():
         slb = int(lyr["SLB"])
-        slmh = str(lyr["SLMH"])[:5]
+        slmh = re.sub(r"\s+", "", str(lyr["SLMH"] or ""))[:5] or "-99"
         slll = format_dssat_decimal(lyr["SLLL"], 3, 5)
         sdul = format_dssat_decimal(lyr["SDUL"], 3, 5)
         ssat = format_dssat_decimal(lyr["SSAT"], 3, 5)

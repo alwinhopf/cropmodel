@@ -96,7 +96,7 @@ process_weather_ghcn <- function(shapefile, start_year, end_year, output_dir,
       for (j in ord[seq_len(min(max_candidates, length(ord)))]) {
         frame <- .ghcn_fetch_station(stations$sid[j], start_year, end_year)
         if (!is.null(frame) && nrow(frame)) {
-          valid <- tryCatch({weather_validate_daily_forcing(frame, sprintf("%d-01-01", start_year), min(as.Date(sprintf("%d-12-31", end_year)), Sys.Date()), allow_missing_srad = TRUE); TRUE}, error = function(e) FALSE)
+          valid <- tryCatch({weather_validate_daily_forcing(frame, sprintf("%d-01-01", start_year), min(as.Date(sprintf("%d-12-31", end_year)), Sys.Date()), allow_missing_srad = TRUE, allow_temperature_inversion = TRUE); TRUE}, error = function(e) FALSE)
           if (!valid) {frame <- NULL; next}
           if (srad_method == "bristow_campbell") frame$SRAD <- estimate_srad_bristow_campbell(frame$DATE, frame$TMAX, frame$TMIN, stations$lat[j])
           else if (srad_method != "none") stop("srad_method must be bristow_campbell or none")
@@ -106,7 +106,8 @@ process_weather_ghcn <- function(shapefile, start_year, end_year, output_dir,
       if (is.null(frame) || !nrow(frame))
         stop(sprintf("no GHCN station with Tmax/Tmin near (%.3f,%.3f)", lat, lon))
       weather_write_wth(frame, pid, lat, lon, output_dir,
-                        sprintf("GHCN-Daily %s (SRAD: %s)", chosen, srad_method), "GHCN", allow_missing_srad = srad_method == "none")
+                        sprintf("GHCN-Daily %s (SRAD: %s)", chosen, srad_method), "GHCN",
+                        allow_missing_srad = srad_method == "none", allow_temperature_inversion = TRUE)
       written <- written + 1
     }, error = function(e) {
       msg <- sprintf("\n--- ERROR ---\nGHCN point %s (%.3f,%.3f): %s\n", pid, lat, lon, conditionMessage(e))

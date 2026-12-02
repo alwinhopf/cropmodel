@@ -89,3 +89,44 @@ testthat::test_that("mapped retention needs a declared basis and distinct suctio
   row$retention_basis <- NULL
   testthat::expect_error(soil_resolve_layer(row),"explicit retention_basis")
 })
+
+testthat::test_that("Alderman caps upper retention limits and keeps Oa or non-bedrock in R", {
+  capped <- soil_alderman_limits(list(SLLL=.95, SDUL=.99, SSAT=1.00), list(), policy="legacy")
+  testthat::expect_lte(capped$SLLL, .94)
+  testthat::expect_lte(capped$SDUL, .98)
+  testthat::expect_lte(capped$SSAT, 1.00)
+  testthat::expect_gte(capped$SSAT, capped$SDUL + .02 - 1e-12)
+
+  horizons <- data.frame(
+    hzdept_r = c(0, 20, 60),
+    hzdepb_r = c(20, 60, 100),
+    cokey = c("1", "1", "1"),
+    dbovendry_r = c(NA_real_, NA_real_, NA_real_),
+    dbtenthbar_r = c(NA_real_, NA_real_, NA_real_),
+    dbthirdbar_r = c(0.45, 1.40, 1.80),
+    dbfifteenbar_r = c(NA_real_, NA_real_, NA_real_),
+    wsatiated_r = c(100, 45, 10),
+    wtenthbar_r = c(NA_real_, NA_real_, NA_real_),
+    wthirdbar_r = c(99, 22, 5),
+    wfifteenbar_r = c(95, 10, 2),
+    partdensity = c(2.65, 2.65, 2.65),
+    ksat_r = c(15, 15, NA_real_),
+    sandtotal_r = c(5, 40, 90),
+    claytotal_r = c(80, 20, 5),
+    silttotal_r = c(40, 40, 5),
+    om_r = c(30, 1.5, 0.1),
+    hzname = c("Oa or", "Bt", "R"),
+    fragvol_r = c(NA_real_, 0, NA_real_),
+    stringsAsFactors = FALSE
+  )
+  component <- data.frame(
+    cokey = "1", mukey = "1", compname = "Peat", comppct_r = 100,
+    albedodry_r = .13, drainage = "Very poorly drained", slope_r = 1, hydgrp = "D",
+    stringsAsFactors = FALSE
+  )
+  layers <- build_dssat_profile_from_component(component, horizons, "TEST", 30, -88)$layers
+  testthat::expect_equal(layers$SLMH[1], "Oaor")
+  testthat::expect_equal(layers$SLCF[1], 0)
+  testthat::expect_lte(layers$SLCL[1] + layers$SLSI[1], 100.0 + 1e-6)
+  testthat::expect_equal(layers$SLCF[3], 99)
+})

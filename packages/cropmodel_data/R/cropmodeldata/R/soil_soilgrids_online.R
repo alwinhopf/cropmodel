@@ -81,8 +81,8 @@ format_dssat_sol_file <- function(site_data, output_dir,
       file = filename, append = TRUE)
   
   cat("@SITE        COUNTRY          LAT     LONG SCS FAMILY\n", file = filename, append = TRUE)
-  cat(sprintf(" %-11s World         %9.3f %9.3f \n",
-              substr(soil_id, 1, 11), site_data$latitude[1], site_data$longitude[1]),
+  cat(sprintf(" %-11s %-11s %8.3f %8.3f \n",
+              substr(soil_id, 1, 11), "World", site_data$latitude[1], site_data$longitude[1]),
       file = filename, append = TRUE)
   
   cat("@ SCOM  SALB  SLU1  SLDR  SLRO  SLNF  SLPF  SMHB  SMPX  SMKE\n", file = filename, append = TRUE)

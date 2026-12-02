@@ -160,16 +160,16 @@
   for (i in seq_len(nrow(shapefile))) {
     latitude  <- lats[i]; longitude <- lons[i]; point_id <- ids[i]
     output_file <- file.path(output_dir, sprintf("%s.WTH", point_id))
-    if (file.exists(output_file)) next
+    if (is_wth_valid(output_file, start_date=as.Date(start_date_str), end_date=as.Date(end_date_str), required_columns=c("SRAD", "TMAX", "TMIN", "RAIN"))) next
 
     tryCatch({
       weather_data <- .hybrid_cached_power(output_dir, point_id, latitude, longitude, start_date_str, end_date_str)
       cached_wind <- !is.null(weather_data)
       if (!cached_wind) {
-        power_data <- nasapower::get_power(
+        power_data <- .provider_retry(function() nasapower::get_power(
           community = "AG", lonlat = c(longitude, latitude),
           pars = nasa_params, dates = c(start_date_str, end_date_str),
-          temporal_api = "DAILY")
+          temporal_api = "DAILY"))
         if (nrow(power_data) == 0) stop("No data returned from NASA-POWER.")
 
         weather_data <- power_data %>%
@@ -204,7 +204,7 @@
         sprintf("CHIRPS(%s) where available, %d days; NASA-POWER otherwise", res, n_chirps)
       else "NASA-POWER (CHIRPS unavailable here)"
 
-      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str)
+      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str, allow_temperature_inversion = TRUE)
       weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
       tav <- mean(weather_data$TAVG, na.rm = TRUE)
       monthly_temps <- weather_data %>% dplyr::group_by(YEAR, MM) %>%
@@ -227,6 +227,7 @@
       weather_atomic_write(c(wth_header, weather_lines), output_file)
 
     }, error = function(e) {
+      if (inherits(e, "dssat_connectivity_error")) stop(e)
       error_message <- sprintf(
         "\n--- ERROR on task %d ---\nFailed point ID: %s\nCoords: Lat: %.3f, Lon: %.3f\nError: %s\n",
         i, point_id, latitude, longitude, conditionMessage(e))
@@ -276,7 +277,7 @@ process_weather_nasapower_chirps <- function(shapefile, start_year, end_year,
     dat <- dat[match(expected, dat$DATE), , drop = FALSE]
     if (any(!is.finite(as.matrix(dat[, .weather_repair_default_vars]))) ||
         any(dat$WIND < 0) || any(dat$RH2M < 0 | dat$RH2M > 100)) return(NULL)
-    weather_validate_daily_forcing(dat, start, end)
+    weather_validate_daily_forcing(dat, start, end, allow_temperature_inversion = TRUE)
     dates <- dat$..DATE_OBJ
     dat$YEAR <- as.integer(format(dates, "%Y")); dat$MM <- as.integer(format(dates, "%m"))
     dat

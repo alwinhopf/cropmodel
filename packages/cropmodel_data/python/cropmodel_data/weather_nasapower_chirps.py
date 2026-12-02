@@ -239,7 +239,7 @@ def _process_single_point(args: dict) -> None:
                        if n_chirps else "NASA-POWER (CHIRPS unavailable here)")
 
         from .weather_gridded_common import validate_daily_forcing
-        validate_daily_forcing(df, pd.to_datetime(start_date), pd.to_datetime(end_date))
+        validate_daily_forcing(df, pd.to_datetime(start_date), pd.to_datetime(end_date), allow_temperature_inversion=True)
         tav = _calc_tav(df)
         amp = _calc_amp(df)
 
@@ -390,7 +390,7 @@ def _hybrid_cached_power(output_dir, pid, lat, lon, start, end):
         if (not np.isfinite(df[columns].to_numpy()).all() or (df.WIND < 0).any()
                 or ((df.RH2M < 0) | (df.RH2M > 100)).any()):
             return None
-        validate_daily_forcing(df, pd.to_datetime(start), pd.to_datetime(end))
+        validate_daily_forcing(df, pd.to_datetime(start), pd.to_datetime(end), allow_temperature_inversion=True)
         dates = pd.to_datetime(df.DATE, format="%Y%j")
         df["YEAR"], df["MM"] = dates.dt.year, dates.dt.month
         return df

@@ -208,6 +208,81 @@ Live SSH/IAM, Spot capacity, Linux compilation and full multi-treatment numerica
 parity still require an explicitly launched cloud verification run. Passing
 offline tests is not evidence that a cloud job has run.
 
+## Oracle Cloud Infrastructure (OCI)
+
+All worker, sharded, orchestrator, workflow, and teardown commands also support
+Oracle Cloud Infrastructure via `--provider oci` (`oci_provider.py` and the
+`oci_*.sh` guest scripts). When `--provider oci` is selected:
+
+- **Defaults & shape accounting:** Workers default to
+  `VM.Standard.E5.Flex:8ocpu-32gb` (sharded default
+  `VM.Standard.E5.Flex:2ocpu-16gb`) and orchestrators default to
+  `VM.Standard.E5.Flex:1ocpu-8gb` (<= 4 vCPUs coordinator cap). On Flex shapes
+  (`E3.Flex`, `E4.Flex`, `E5.Flex`, `VM.Standard3.Flex`, `VM.Optimized3.Flex`,
+  `A2.Flex`), `1 OCPU = 2 vCPUs`; on `VM.Standard.A1.Flex`, `1 OCPU = 1 vCPU`.
+  All shapes are subject to the shared vCPU/worker quota (`resolve_quota`: 28
+  vCPUs / 7 worker VMs by default) and the ETag-checked admission lease
+  (`admission/<compartment_hash>.json` in OCI Object Storage via
+  `--no-overwrite` / `--if-match --force`).
+- **Minimum boot volume:** OCI Linux platform images require at least **50 GB**
+  boot volumes (`--boot-disk-gb 50`, default `50` when `--provider oci`).
+- **Local SSH transport & result storage:** Result collection uses OpenSSH
+  (`ssh` / `scp -O` with `HostKeyAlias=oci.<instance_ocid>`) to `/var/lib/cropmodel`
+  as user `ubuntu` (override with `CROPMODEL_SSH_USER`). Like GCP, cloud result
+  storage in OCI Object Storage is **off by default** and enabled only with
+  `--store-results-in-cloud`. Preemptible instances use
+  `--preemptible-instance-config` unless `--on-demand` is passed, and guest
+  watchdogs + `--preserve-boot-volume false` self-terminate after completion or
+  timeout.
+
+### OCI Prerequisites
+
+1. **Install & configure OCI CLI:** Install `oci` (`oci setup config`) so
+   `~/.oci/config` has `user`, `fingerprint`, `tenancy`, `region`, and `key_file`
+   (override via `--oci-config` / `--oci-profile` or `OCI_CLI_CONFIG_FILE`).
+   Root tenancy OCID is used as the default compartment when `--compartment-id` /
+   `--project` / `OCI_COMPARTMENT_ID` are omitted.
+2. **SSH keypair:** Ensure a keypair exists at `~/.ssh/id_ed25519` (and `.pub`),
+   or pass `--ssh-key-file` / `OCI_SSH_KEY_FILE`.
+3. **VCN public subnet:** Create an OCI VCN with an Internet Gateway, route table
+   (`0.0.0.0/0` -> IGW), security list allowing inbound TCP 22 (SSH), and a public
+   subnet (`--subnet-id` or `OCI_SUBNET_ID`, auto-selected if unambiguous in the
+   compartment).
+4. **Instance Principal IAM (for self-delete and `--orchestrate-in-cloud`):**
+   Create a Dynamic Group matching your compartment instances
+   (`Any {instance.compartment.id = 'ocid1.compartment.oc1..YOUR_COMPARTMENT'}`)
+   and an IAM Policy granting it `manage instance-family` and
+   `manage objects` in that compartment so guests authenticate with
+   `OCI_CLI_AUTH=instance_principal`.
+
+```sh
+# Check active instances in OCI compartment/tenancy
+python workflows/cloud/cloud_runner.py status --provider oci \
+  --compartment-id ocid1.tenancy.oc1..YOUR_TENANCY
+
+# Submit a single OCI preemptible worker job (direct SSH/SCP collection by default)
+python workflows/cloud/cloud_runner.py submit-job --provider oci \
+  --compartment-id ocid1.tenancy.oc1..YOUR_TENANCY \
+  --subnet-id ocid1.subnet.oc1..YOUR_SUBNET \
+  --machine-type VM.Standard.E5.Flex --ocpus 8 --memory-gb 32 \
+  --payload /absolute/path/payload.tar.gz \
+  --run-cmd "/usr/bin/python3 dssat_worker.py" \
+  --output-dir /absolute/path/results
+
+# Submit a multi-VM sharded job via a detached OCI Cloud Orchestrator VM
+python workflows/cloud/cloud_runner.py submit-sharded --provider oci \
+  --shards 4 --max-concurrent-vms 4 \
+  --machine-type VM.Standard.E5.Flex --ocpus 2 --memory-gb 16 \
+  --orchestrate-in-cloud --store-results-in-cloud \
+  --source-dir /absolute/path/dssat-csm-os \
+  --weather-dir /absolute/path/weather \
+  --soil-path /absolute/path/SOIL.SOL \
+  --spatial-meta /absolute/path/spatial_index.csv \
+  --template /absolute/path/EXPERIMENT.MZX \
+  --run-mode experiment --treatments 1,2 \
+  --output-dir /absolute/path/results
+```
+
 ## R/Python parity note
 
 Cloud provisioning and the Bioenergy cloud worker are shared Python operational

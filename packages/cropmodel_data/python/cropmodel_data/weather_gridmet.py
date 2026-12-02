@@ -379,7 +379,8 @@ def process_weather_gridmet(
                 rain_arr = chunk_data["RAIN"][ci]
                 srad_arr = chunk_data["SRAD"][ci] * 0.0864  # W/m² → MJ/m²/day
 
-                if np.isnan(tmin_arr).any():
+                if np.isnan(tmin_arr).any() or np.isnan(tmax_arr).any():
+                    record_provider_outcome(output_dir, pid, "no_data", "GridMET cell is masked")
                     continue
 
                 from .weather_gridded_common import write_wth
@@ -393,7 +394,7 @@ def process_weather_gridmet(
                 frame = pd.DataFrame({"DATE": chunk_dates.strftime("%Y%j"), "YEAR": chunk_dates.year, "MM": chunk_dates.month,
                     "TMAX": tmax_arr, "TMIN": tmin_arr, "RAIN": rain_arr, "SRAD": srad_arr,
                     "TDEW": tdew_arr, "RH2M": (rhmin+rhmax)/2, "WIND": chunk_data["WIND"][ci]})
-                write_wth(frame, pid, lat, lon, output_dir, "GridMET (RH: extrema mean; TDEW: derived)", "GMET", wndht=10.0)
+                write_wth(frame, pid, lat, lon, output_dir, "GridMET (RH: extrema mean; TDEW: derived)", "GMET", wndht=10.0, allow_temperature_inversion=True)
 
             except Exception as exc:
                 msg = f"Error on point {pid}: {exc}"

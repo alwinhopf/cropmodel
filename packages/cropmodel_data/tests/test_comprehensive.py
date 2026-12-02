@@ -467,7 +467,12 @@ class TestComprehensive(unittest.TestCase):
         )
 
         self.assertTrue(os.path.exists(out_csv))
-        self._assert_sol_valid(os.path.join(out_sol_dir, "TEST_1.SOL"))
+        sol_path = os.path.join(out_sol_dir, "TEST_1.SOL")
+        self._assert_sol_valid(sol_path)
+        sol_lines = open(sol_path, encoding="utf-8").read().splitlines()
+        site_idx = next(i for i, l in enumerate(sol_lines) if l.startswith("@SITE")) + 1
+        self.assertAlmostEqual(float(sol_lines[site_idx][25:33]), 40.0, places=3)
+        self.assertAlmostEqual(float(sol_lines[site_idx][34:42]), -90.0, places=3)
 
     @patch("cropmodel_data.soil_soilgrids_online.requests.get")
     def test_soil_soilgrids_online(self, mock_get):
@@ -542,7 +547,12 @@ class TestComprehensive(unittest.TestCase):
         )
 
         self.assertTrue(os.path.exists(out_csv))
-        self._assert_sol_valid(os.path.join(out_sol_dir, "TEST_1.SOL"))
+        sol_path = os.path.join(out_sol_dir, "TEST_1.SOL")
+        self._assert_sol_valid(sol_path)
+        sol_lines = open(sol_path, encoding="utf-8").read().splitlines()
+        site_idx = next(i for i, l in enumerate(sol_lines) if l.startswith("@SITE")) + 1
+        self.assertAlmostEqual(float(sol_lines[site_idx][25:33]), 40.0, places=3)
+        self.assertAlmostEqual(float(sol_lines[site_idx][34:42]), -90.0, places=3)
 
     @patch("cropmodel_data.soil_ssurgo.requests.post")
     @patch("cropmodel_data.soil_ssurgo._sda_spatial_mukeys")
@@ -702,7 +712,12 @@ class TestComprehensive(unittest.TestCase):
         )
 
         self.assertTrue(os.path.exists(out_csv))
-        self._assert_sol_valid(os.path.join(out_sol_dir, "TEST_1.SOL"))
+        sol_path = os.path.join(out_sol_dir, "TEST_1.SOL")
+        self._assert_sol_valid(sol_path)
+        sol_lines = open(sol_path, encoding="utf-8").read().splitlines()
+        site_idx = next(i for i, l in enumerate(sol_lines) if l.startswith("@SITE")) + 1
+        self.assertAlmostEqual(float(sol_lines[site_idx][25:33]), 40.0, places=3)
+        self.assertAlmostEqual(float(sol_lines[site_idx][34:42]), -90.0, places=3)
 
 
 if __name__ == "__main__":

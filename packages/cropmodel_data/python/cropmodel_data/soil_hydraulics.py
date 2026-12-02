@@ -317,7 +317,11 @@ def alderman_limits(raw, estimates, *, dul_kpa=33, policy=None):
     adjusted = selected.copy()
     if hydraulic_policy(policy) == "legacy":
         adjusted = {k: min(.95, max(.001, v)) if math.isfinite(v) else v for k,v in selected.items()}
-    adjusted = adjust_limits(adjusted, policy=policy, sat_gap=.01)
+        if math.isfinite(adjusted.get("SLLL", float("nan"))):
+            adjusted["SLLL"] = min(.94, adjusted["SLLL"])
+        if math.isfinite(adjusted.get("SDUL", float("nan"))):
+            adjusted["SDUL"] = min(.98, adjusted["SDUL"])
+    adjusted = adjust_limits(adjusted, policy=policy, sat_gap=.02)
     record = dict(schema=1, policy=hydraulic_policy(policy), coefficient="alderman_legacy",
                   clay_om_theta33=-.013, oc_to_om=1.72, raw_limits=selected,
                   adjusted_limits=adjusted.copy(), methods=methods,

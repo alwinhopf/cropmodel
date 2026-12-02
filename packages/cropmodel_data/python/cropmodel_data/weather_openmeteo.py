@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from .weather_format import format_wth_value, wind_run
 
+from .weather_validation import is_wth_valid
 import os
 import math
 import time
@@ -111,10 +112,15 @@ def _fetch_open_meteo(lat: float, lon: float, start: str, end: str,
             df["DATE"] = df["YEAR"].astype(str) + df["DOY"].astype(str).str.zfill(3)
             return df
         except Exception as exc:  # noqa: BLE001
+            from .provider_retry import ProviderConnectivityError
+            if isinstance(exc, ProviderConnectivityError):
+                raise
             if attempt < retries - 1:
                 time.sleep(backoff * (attempt + 1))
             else:
-                raise RuntimeError(f"Open-Meteo fetch failed: {exc}") from exc
+                from .provider_retry import provider_transient
+                error_type = ProviderConnectivityError if provider_transient(exc) else RuntimeError
+                raise error_type(f"Open-Meteo fetch failed: {exc}") from exc
 
 
 def _process_single_point(args: dict) -> None:
@@ -127,7 +133,7 @@ def _process_single_point(args: dict) -> None:
     log_file = args["log_file"]
 
     out_path = os.path.join(output_dir, f"{pid}.WTH")
-    if os.path.exists(out_path):
+    if is_wth_valid(out_path, start_date=start_date, end_date=end_date, required_columns=("SRAD","TMAX","TMIN","RAIN")):
         return
 
     try:
@@ -164,14 +170,14 @@ def _process_single_point(args: dict) -> None:
             df[col] = df[col].fillna(-99.0)
 
         from .weather_gridded_common import validate_daily_forcing
-        validate_daily_forcing(df, args["start_date"], args["end_date"])
+        validate_daily_forcing(df, args["start_date"], args["end_date"], allow_temperature_inversion=True)
         tav = _calc_tav(df)
         amp = _calc_amp(df)
 
         header = (
             f"$WEATHER DATA: OPEN-METEO ERA5-SEAMLESS (Point ID: {pid})\n"
             f"@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n"
-            f"  OMET {lat:8.4f} {lon:8.4f}   -99 {tav:5.1f} {amp:5.1f}   2.0   2.0\n"
+            f"  OMET {lat:8.4f} {lon:9.4f}   -99 {tav:5.1f} {amp:5.1f}   2.0   2.0\n"
             f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
         )
         lines = []
@@ -188,6 +194,12 @@ def _process_single_point(args: dict) -> None:
         atomic_write_weather(out_path, header + "\n" + "\n".join(lines) + "\n")
 
     except Exception as exc:  # noqa: BLE001
+
+        from .provider_retry import ProviderConnectivityError
+
+        if isinstance(exc, ProviderConnectivityError):
+
+            raise
         msg = (f"\n--- ERROR ---\nFailed: Point ID {pid} | "
                f"Lat {lat:.3f}, Lon {lon:.3f}\nError: {exc}\n")
         print(msg)
@@ -233,6 +245,9 @@ def process_weather_openmeteo(shapefile, start_year, end_year, output_dir,
             try:
                 fut.result()
             except Exception as exc:  # noqa: BLE001
+                from .provider_retry import ProviderConnectivityError
+                if isinstance(exc, ProviderConnectivityError):
+                    raise
                 print(f"ERROR (point {pid}): {exc}")
 
     print(f"\nOpen-Meteo processing complete. Check the '{output_dir}' directory.\n")

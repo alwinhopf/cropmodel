@@ -57,10 +57,13 @@ sys.meta_path.insert(0, RejectLegacy())
 assert all(pathlib.Path(importlib.import_module(n).__file__).is_relative_to(root) for n in {PACKAGES!r})
 assert (root / "cropmodel_runtime" / "templates" / "UFGA8201.MZX").is_file()
 assert (root / "cropmodel_data" / "soil_euptf_runner.R").is_file()
-for module in ('study_workflow', 'cloud_io', 'job_controller', 'payload_builder', 'artifact_contract'):
+for module in ('study_workflow', 'cloud_io', 'job_controller', 'payload_builder', 'artifact_contract', 'oci_provider'):
     loaded = importlib.import_module('cropmodel_cloud.' + module)
     assert pathlib.Path(loaded.__file__).is_relative_to(root)
-for name in ('worker_startup.sh', 'worker_shutdown.sh', 'orchestrator_startup.sh', 'orchestrator_shutdown.sh'):
+for name in (
+    'worker_startup.sh', 'worker_shutdown.sh', 'orchestrator_startup.sh', 'orchestrator_shutdown.sh',
+    'oci_worker_startup.sh', 'oci_worker_shutdown.sh', 'oci_orchestrator_startup.sh', 'oci_orchestrator_shutdown.sh',
+):
     assert (root / 'cropmodel_cloud' / name).is_file(), name
 exec(open({checker!r}).read())
 assert not any(n.split('.')[0] in blocked for n in sys.modules)

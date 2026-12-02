@@ -239,8 +239,12 @@ soil_alderman_limits <- function(raw, estimates, dul_kpa = 33, policy = NULL) {
     methods[[field]] <- if (is.finite(observed)) "source_retention_or_density" else "saxton_rawls_alderman_legacy"
   }
   adjusted <- selected
-  if (soil_hydraulic_policy(policy) == "legacy") adjusted <- lapply(adjusted, function(v) if (is.finite(v)) min(.95,max(.001,v)) else v)
-  adjusted <- soil_adjust_limits(adjusted,policy,sat_gap=.01)
+  if (soil_hydraulic_policy(policy) == "legacy") {
+    adjusted <- lapply(adjusted, function(v) if (is.finite(v)) min(.95, max(.001, v)) else v)
+    if (is.finite(adjusted$SLLL)) adjusted$SLLL <- min(.94, adjusted$SLLL)
+    if (is.finite(adjusted$SDUL)) adjusted$SDUL <- min(.98, adjusted$SDUL)
+  }
+  adjusted <- soil_adjust_limits(adjusted, policy, sat_gap = .02)
   record <- list(schema=1,policy=soil_hydraulic_policy(policy),coefficient="alderman_legacy",clay_om_theta33=-.013,
     oc_to_om=1.72,raw_limits=selected,adjusted_limits=adjusted,methods=methods,dul_kpa=dul_kpa,ll_kpa=1500,basis="whole_soil",
     assumptions=list("nonporous coarse fragments","mineral particle density 2.65 g/cm3 when absent"))

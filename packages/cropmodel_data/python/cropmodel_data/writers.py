@@ -15,7 +15,7 @@ def _climate(df):
 
 
 def _metadata(path, df):
-    Path(str(path) + '.provenance.json').write_text(json.dumps(df.attrs.get('provenance', {}), indent=2))
+    Path(str(path) + '.provenance.json').write_text(json.dumps(df.attrs.get('provenance', {}), indent=2, allow_nan=False), encoding='utf-8')
 
 
 def write_met(df, path, latitude, longitude, *, tav=None, amp=None):
@@ -39,10 +39,10 @@ def write_wth(df, path, latitude, longitude, *, station='CM01', elevation=-99, t
         tav, amp = _climate(df)
     lines = ['$WEATHER DATA : neutral cropmodel_data', '@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT',
              f'  {station:4} {latitude:8.3f} {longitude:8.3f}{elevation:6.0f}{tav:6.1f}{amp:6.1f}{-99:6.1f}{-99:6.1f}',
-             '@  DATE  SRAD  TMAX  TMIN  RAIN']
+             '@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND']
     for r in df.itertuples():
         d = pd.Timestamp(r.date)
-        values = [r.radiation_mj_m2, r.tmax_c, r.tmin_c, r.rain_mm]
+        values = [r.radiation_mj_m2, r.tmax_c, r.tmin_c, r.rain_mm, -99, -99, -99]
         fields = [format_wth_value(v) for v in values]
         if any(len(f) != 6 for f in fields):
             raise ValueError('Weather value exceeds DSSAT field width')

@@ -83,6 +83,15 @@ cropland_filter_basis:  "cell_fraction" # cell_fraction (legacy) or point (stric
 cropland_clip_to_boundary: true      # clip square cells to the selected study boundary before area/fraction
 cropland_relocate_anchor: false      # optionally move retained points to the nearest in-cell cropland pixel
 
+# Explicit shared sampling; null preserves legacy mask/relocation behavior.
+# Requires use_cropland_mask=true and cropland_filter_basis=cell_fraction.
+# Choices: grid_anchor, nearest_cropland, cropland_centroid_snap, cropland_stratified.
+# Generate automatically with use_existing_point_shapefile=false. No manual grid needed.
+sampling_strategy: null
+sampling_strata: 5                   # deterministic strata representatives, NOT random draws
+sampling_cell_crs: null              # defaults to master_grid_crs; metric equal-area projection
+sampling_mask_year: 2024             # provenance label; must match your supplied raster
+
 # --- Weather ---
 # DAYMET (N.Am) | NASA_POWER (global) | GRIDMET (US) | OPEN_METEO (global ERA5, keyless)
 # | NASA_POWER_CHIRPS (global, NASA POWER + CHIRPS v2 rainfall, 50S-50N)

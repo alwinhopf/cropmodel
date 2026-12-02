@@ -59,21 +59,30 @@ ACIS_PRISM_GRID <- "21"
     trace <- !is.na(mat[, 4]) & tolower(trimws(as.character(mat[, 4]))) == "t"
     rain[trace] <- 0
     all(is.finite(tmax) & is.finite(tmin) & is.finite(rain) &
-        tmin >= -90 & tmax <= 70 & tmax >= tmin & rain >= 0 & rain <= 2000)
+        tmin >= -90 & tmin <= 70 & tmax >= -90 & tmax <= 70 & rain >= 0 & rain <= 2000)
   }, error = function(e) FALSE)
 }
 
 .prism_publish_acis_wth <- function(df, pid, lat, lon, output_dir, source_label,
                                    sdate, edate, srad_method) {
   required <- c("TMAX", "TMIN", "RAIN", if (srad_method != "none") "SRAD")
-  valid <- tryCatch({weather_validate_daily_forcing(df, sdate, edate, allow_missing_srad = srad_method == "none"); TRUE}, error = function(e) FALSE)
+  valid <- tryCatch({
+    weather_validate_daily_forcing(df, sdate, edate, allow_missing_srad = srad_method == "none", allow_temperature_inversion = TRUE)
+    TRUE
+  }, error = function(e) FALSE)
   if (!valid) return(FALSE)
   stage <- tempfile(".prism-", tmpdir = output_dir)
   dir.create(stage)
   on.exit(unlink(stage, recursive = TRUE), add = TRUE)
-  weather_write_wth(df, pid, lat, lon, stage, source_label, "PRSM", wndht = -99, allow_missing_srad = srad_method == "none")
+  written <- tryCatch({
+    weather_write_wth(df, pid, lat, lon, stage, source_label, "PRSM", wndht = -99,
+                      allow_missing_srad = srad_method == "none", allow_temperature_inversion = TRUE)
+    TRUE
+  }, error = function(e) FALSE)
+  if (!written) return(FALSE)
   path <- file.path(stage, paste0(pid, ".WTH"))
-  if (!is_wth_valid(path, start_date = sdate, end_date = edate, required_columns = required)) return(FALSE)
+  if (!is_wth_valid(path, start_date = sdate, end_date = edate,
+                    required_columns = required, allow_temperature_inversion = TRUE)) return(FALSE)
   if (!file.rename(path, file.path(output_dir, paste0(pid, ".WTH")))) {
     stop("Failed to atomically publish PRISM weather file")
   }

@@ -150,8 +150,8 @@ DWD_STATION_DESC <- "KL_Tageswerte_Beschreibung_Stationen.txt"
 
 
 # --- .WTH writer (shared format with the other weather modules) ---------------
-.dwd_write_wth <- function(df, pid, lat, lon, elev, output_dir) {
-  df <- weather_validate_daily_forcing(df)
+.dwd_write_wth <- function(df, pid, lat, lon, elev, output_dir, allow_temperature_inversion = FALSE) {
+  df <- weather_validate_daily_forcing(df, allow_temperature_inversion = allow_temperature_inversion)
   tavg <- (df$TMAX + df$TMIN) / 2
   tav <- mean(tavg, na.rm = TRUE)
   mon <- tapply(tavg, list(df$YEAR, df$MM), mean, na.rm = TRUE)
@@ -159,7 +159,7 @@ DWD_STATION_DESC <- "KL_Tageswerte_Beschreibung_Stationen.txt"
   amp <- mean(amps, na.rm = TRUE)
   elev_str <- if (!is.null(elev) && is.finite(elev)) sprintf("%5.0f", elev) else "  -99"
   header <- sprintf(
-    "$WEATHER DATA: DWD (Point ID: %s)\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  DWD  %8.4f %8.4f %s %5.1f %5.1f   2.0  10.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+    "$WEATHER DATA: DWD (Point ID: %s)\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  DWD  %8.4f %9.4f %s %5.1f %5.1f   2.0  10.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
     pid, lat, lon, elev_str, tav, amp)
 
   d <- df; for (c in c("SRAD","TMAX","TMIN","RAIN","TDEW","RH2M","WIND")) d[[c]][is.na(d[[c]])] <- -99
@@ -217,14 +217,14 @@ process_weather_dwd <- function(shapefile, start_year, end_year, output_dir,
         daily <- get_daily(sid)
         if (!is.data.frame(daily) || nrow(daily) == 0) next
         f <- .dwd_build_frame(daily, stations$lat[j], start_year, end_year)
-        valid <- tryCatch({weather_validate_daily_forcing(f, sprintf("%d-01-01", start_year), min(as.Date(sprintf("%d-12-31", end_year)), Sys.Date())); TRUE}, error = function(e) FALSE)
+        valid <- tryCatch({weather_validate_daily_forcing(f, sprintf("%d-01-01", start_year), min(as.Date(sprintf("%d-12-31", end_year)), Sys.Date()), allow_temperature_inversion = TRUE); TRUE}, error = function(e) FALSE)
         if (valid) {
           frame <- f; used <- stations[j, ]; break
         }
       }
       if (is.null(frame))
         stop(sprintf("no DWD station within %.0f km with data for %d-%d", max_station_km, start_year, end_year))
-      .dwd_write_wth(frame, pid, used$lat, used$lon, used$elev, output_dir)
+      .dwd_write_wth(frame, pid, used$lat, used$lon, used$elev, output_dir, allow_temperature_inversion = TRUE)
       written <- written + 1
     }, error = function(e) {
       msg <- sprintf("\n--- ERROR ---\nDWD point %s (%.3f,%.3f): %s\n", pid, lat, lon, conditionMessage(e))

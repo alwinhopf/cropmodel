@@ -434,6 +434,18 @@ def simulate_point(task):
                     _stage_file(source, point_dir / source.name)
 
         filex, adapted = _resolve_template_and_filex(work, point, meta)
+        # Write the grid location even when a staged template has legacy
+        # placeholders or numeric coordinates from its source experiment.
+        field_rows = False
+        lines = adapted.splitlines(keepends=True)
+        for index, line in enumerate(lines):
+            if line.startswith(("@", "*")):
+                field_rows = line.startswith("@L") and "XCRD" in line and "YCRD" in line
+            elif field_rows and line[:2].strip().isdigit():
+                site = spatial[point]
+                lines[index] = (f"{line[:2]}{float(site['longitude']):16.3f}"
+                                f"{float(site['latitude']):16.3f}{line[34:]}")
+        adapted = "".join(lines)
         (point_dir / filex).write_text(adapted, encoding="utf-8", newline="\n")
         # Each treatment runs in its own isolated process/directory.
         # A combined sequence treatment batch can silently stop after one sequence.

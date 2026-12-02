@@ -79,8 +79,60 @@ printf '%s\\n' "$*" >> "$TEST_CALLS"
         assert not calls.exists()
 
 
+@pytest.mark.parametrize('opt_in', ['false', '', 'true'])
+def test_oci_shutdown_results_storage_is_opt_in(tmp_path, opt_in):
+    binary = bash_binary()
+    mocks = tmp_path / 'bin'
+    mocks.mkdir()
+    curl = mocks / 'curl'
+    curl.write_text('''#!/bin/bash
+url="${@: -1}"
+case "$url" in
+  */metadata/store-results-in-cloud) printf '%s' "$TEST_OPT_IN" ;;
+  */metadata/oci-namespace) printf 'myns' ;;
+  */metadata/oci-bucket) printf 'mybkt' ;;
+  */metadata/run-id) printf 'run' ;;
+esac
+''', newline='\n')
+    oci = mocks / 'oci'
+    oci.write_text('''#!/bin/bash
+printf '%s\\n' "$*" >> "$TEST_CALLS"
+''', newline='\n')
+    curl.chmod(0o755)
+    oci.chmod(0o755)
+    calls = tmp_path / 'calls.txt'
+    env = {**os.environ, 'TEST_OPT_IN': opt_in, 'TEST_CALLS': bash_path(calls)}
+    script_copy = tmp_path / 'oci_worker_shutdown.sh'
+    script_copy.write_bytes((CLOUD / 'oci_worker_shutdown.sh').read_bytes().replace(b'\r\n', b'\n'))
+    command = f'export PATH="{bash_path(mocks)}:/usr/bin:/bin:$PATH"; "{bash_path(binary)}" "{bash_path(script_copy)}"'
+    completed = subprocess.run([binary, '-c', command], env=env, capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stderr
+    if opt_in == 'true':
+        assert 'os object sync --namespace-name myns --bucket-name mybkt --prefix runs/run/results/ --src-dir /dev/shm/dssat_work/results' in calls.read_text()
+    else:
+        assert not calls.exists()
+
+
 def test_guest_scripts_have_valid_bash_syntax():
     binary = bash_binary()
-    for name in ['worker_startup.sh', 'worker_shutdown.sh', 'orchestrator_startup.sh', 'orchestrator_shutdown.sh']:
+    for name in [
+        'worker_startup.sh', 'worker_shutdown.sh', 'orchestrator_startup.sh', 'orchestrator_shutdown.sh',
+        'oci_worker_startup.sh', 'oci_worker_shutdown.sh', 'oci_orchestrator_startup.sh', 'oci_orchestrator_shutdown.sh',
+    ]:
         assert b'\r\n' not in (CLOUD / name).read_bytes(), f'{name} must use LF line endings'
         subprocess.run([binary, '-n', bash_path(CLOUD / name)], check=True, capture_output=True, text=True)
+
+
+def test_oci_startup_scripts_initialize_home_before_path():
+    for name in ('oci_worker_startup.sh', 'oci_orchestrator_startup.sh'):
+        text = (CLOUD / name).read_text(encoding='utf-8')
+        assert 'HOME=' in text, f'{name} must initialize HOME before $HOME under set -u'
+        assert text.index('HOME=') < text.index('$HOME/bin'), f'{name} must define HOME before expanding $HOME'
+
+
+def test_oci_startup_scripts_use_isolated_oci_cli_venv():
+    for name in ('oci_worker_startup.sh', 'oci_orchestrator_startup.sh'):
+        text = (CLOUD / name).read_text(encoding='utf-8')
+        assert 'python3-venv' in text
+        assert '/opt/oci-cli' in text
+        assert '--break-system-packages -q oci-cli' not in text

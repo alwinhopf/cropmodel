@@ -247,9 +247,12 @@ adapt_template <- function(meta, out_path) {
     ln[di] <- paste0(" ", paste(tk, collapse = " "))
   }
   if (!is.na(coord_hdr)) {
-    di <- next_data(coord_hdr); tk <- strsplit(trimws(ln[di]), "\\s+")[[1]]
-    tk[2] <- "LATITUDE"; tk[3] <- "LONGITUDE"
-    ln[di] <- paste0(" ", paste(tk, collapse = " "))
+    di <- coord_hdr + 1L
+    while (di <= length(ln) && grepl("^\\s*[0-9]", ln[di])) {
+      ln[di] <- paste0(substr(ln[di], 1, 2), sprintf("%16s%16s", "LONGITUDE", "LATITUDE"),
+                       substring(ln[di], 35))
+      di <- di + 1L
+    }
   }
   writeLines(ln, out_path)
 }

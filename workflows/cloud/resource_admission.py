@@ -7,6 +7,7 @@ admission. VM lifetimes still independently bound abandoned workers.
 import json
 import os
 import tempfile
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -16,57 +17,94 @@ try:
 except ImportError:
     import cloud_runner as cli
 
+_LOCAL_ADMISSION_LOCK = threading.Lock()
+
+
+def resolve_quota(max_cpus=None, max_workers=None):
+    default_cpus = int(os.environ.get('CROPMODEL_QUOTA_CPUS', '28'))
+    default_workers = int(os.environ.get('CROPMODEL_QUOTA_WORKERS', '7'))
+    budget_cpus = int(max_cpus) if max_cpus is not None else default_cpus
+    budget_workers = int(max_workers) if max_workers is not None else default_workers
+    resolved_cpus = min(budget_cpus, int(os.environ.get('CROPMODEL_MAX_CPUS', budget_cpus)))
+    resolved_workers = min(budget_workers, int(os.environ.get('CROPMODEL_MAX_WORKERS', budget_workers)))
+    return resolved_cpus, resolved_workers
+
 
 @contextmanager
-def admit(gcloud, project, region, cpus, max_cpus=28, max_workers=7):
-    max_cpus=min(max_cpus,int(os.environ.get('CROPMODEL_MAX_CPUS',max_cpus)))
-    max_workers=min(max_workers,int(os.environ.get('CROPMODEL_MAX_WORKERS',max_workers)))
+def admit(gcloud, project, region, cpus, max_cpus=None, max_workers=None, lease_wait_seconds=None,
+          provider="gcp", **oci_kwargs):
+    if provider == "oci":
+        try:
+            from .oci_provider import oci_admit
+        except ImportError:
+            from oci_provider import oci_admit
+        with oci_admit(
+            gcloud, project, cpus,
+            max_cpus=max_cpus, max_workers=max_workers,
+            lease_wait_seconds=lease_wait_seconds, **oci_kwargs,
+        ):
+            yield
+        return
+    max_cpus, max_workers = resolve_quota(max_cpus=max_cpus, max_workers=max_workers)
+    wait_seconds = int(lease_wait_seconds if lease_wait_seconds is not None else os.environ.get('CROPMODEL_LEASE_WAIT_SECONDS', '600'))
     bucket=os.environ.get('CROPMODEL_ADMISSION_BUCKET',f'dssat-bioenergy-{project}')
     cli.ensure_gcs_bucket(gcloud,bucket,region,project)
     uri=f'gs://{bucket}/admission/{project}.json'
     token=uuid.uuid4().hex
     generation=None
-    with tempfile.TemporaryDirectory() as tmp:
-        lease=Path(tmp)/'lease.json'
-        deadline=time.monotonic()+120
-        while True:
-            lease.write_text(json.dumps(dict(token=token,expires=time.time()+1800)))
-            expected='0'
-            created=cli.run_command([gcloud,'storage','cp',str(lease),uri,'--if-generation-match='+expected],check=False)
-            if created.returncode:
-                description=cli.run_command([gcloud,'storage','objects','describe',uri,'--format=json'])
-                info=json.loads(description.stdout)
-                old=cli.run_command([gcloud,'storage','cat',uri+'#'+str(info['generation'])])
-                if json.loads(old.stdout)['expires']<time.time():
-                    created=cli.run_command([gcloud,'storage','cp',str(lease),uri,
-                        '--if-generation-match='+str(info['generation'])],check=False)
-            if not created.returncode: break
-            if time.monotonic()>=deadline: raise RuntimeError('Cloud admission lease busy; retry later')
-            time.sleep(2)
-        info=json.loads(cli.run_command([gcloud,'storage','objects','describe',uri,'--format=json']).stdout)
-        generation=str(info['generation'])
-        try:
-            response=cli.run_command([gcloud,'compute','instances','list',f'--project={project}',
-                '--format=json(name,status,machineType)'])
-            if response.returncode: raise RuntimeError('Cannot inspect project capacity')
-            instances=json.loads(response.stdout)
+    with _LOCAL_ADMISSION_LOCK:
+        with tempfile.TemporaryDirectory() as tmp:
+            lease=Path(tmp)/'lease.json'
+            deadline=time.monotonic()+wait_seconds
+            while True:
+                lease.write_text(json.dumps(dict(token=token,expires=time.time()+1800)))
+                expected='0'
+                created=cli.run_command([gcloud,'storage','cp',str(lease),uri,'--if-generation-match='+expected],check=False)
+                if created.returncode:
+                    description=cli.run_command([gcloud,'storage','objects','describe',uri,'--format=json'],check=False)
+                    if description.returncode==0 and description.stdout.strip():
+                        try:
+                            info=json.loads(description.stdout)
+                            gen=info.get('generation')
+                            if gen is not None:
+                                old=cli.run_command([gcloud,'storage','cat',uri+'#'+str(gen)],check=False)
+                                if old.returncode==0 and old.stdout.strip():
+                                    old_doc=json.loads(old.stdout)
+                                    if float(old_doc.get('expires',0))<time.time():
+                                        created=cli.run_command([gcloud,'storage','cp',str(lease),uri,
+                                            '--if-generation-match='+str(gen)],check=False)
+                        except (ValueError,TypeError,KeyError):
+                            pass
+                if not created.returncode: break
+                if time.monotonic()>=deadline: raise RuntimeError('Cloud admission lease busy; retry later')
+                time.sleep(2)
+            described=cli.run_command([gcloud,'storage','objects','describe',uri,'--format=json'],check=False)
+            if described.returncode or not described.stdout.strip():
+                raise RuntimeError('Cannot confirm cloud admission lease generation')
+            info=json.loads(described.stdout)
+            generation=str(info['generation'])
             try:
-                from .job_controller import machine_cpus
-            except ImportError:
-                from job_controller import machine_cpus
-            active=[v for v in instances if v.get('status') not in ('TERMINATED','SUSPENDED')]
-            used=0
-            for vm in active:
-                machine=vm['machineType'].rsplit('/',1)[-1]
-                # Account for lightweight coordinator VMs too.
-                used += 2 if machine in ('e2-micro','e2-small','e2-medium') else machine_cpus(machine)
-            workers=sum(not v['name'].startswith('cropmodel-orch-') for v in active)
-            if used+cpus>max_cpus or workers+1>max_workers:
-                raise RuntimeError(f'Project admission denied: {used}+{cpus} vCPUs, {workers}+1 workers')
-            yield
-        finally:
-            if generation:
-                cli.run_command([gcloud,'storage','rm',uri,'--if-generation-match='+generation])
+                response=cli.run_command([gcloud,'compute','instances','list',f'--project={project}',
+                    '--format=json(name,status,machineType)'],check=False)
+                if response.returncode: raise RuntimeError('Cannot inspect project capacity')
+                instances=json.loads(response.stdout)
+                try:
+                    from .job_controller import machine_cpus
+                except ImportError:
+                    from job_controller import machine_cpus
+                active=[v for v in instances if v.get('status') not in ('TERMINATED','SUSPENDED')]
+                used=0
+                for vm in active:
+                    machine=vm['machineType'].rsplit('/',1)[-1]
+                    # Account for lightweight coordinator VMs too.
+                    used += 2 if machine in ('e2-micro','e2-small','e2-medium') else machine_cpus(machine, enforce_budget=False)
+                workers=sum(not v['name'].startswith('cropmodel-orch-') for v in active)
+                if used+cpus>max_cpus or workers+1>max_workers:
+                    raise RuntimeError(f'Project admission denied: {used}+{cpus} vCPUs, {workers}+1 workers')
+                yield
+            finally:
+                if generation:
+                    cli.run_command([gcloud,'storage','rm',uri,'--if-generation-match='+generation],check=False)
 
 
 def storage_preflight(payload, memory_mb, disk_gb, weather_on_disk=False, results_on_disk=False):
@@ -100,7 +138,18 @@ def storage_preflight(payload, memory_mb, disk_gb, weather_on_disk=False, result
     return dict(payload_ram_bytes=ram,payload_disk_bytes=disk,results_on_disk=results_on_disk)
 
 
-def preflight_vm(gcloud, zone, machine, payload, disk_gb, weather_on_disk=False, results_on_disk=False):
+def preflight_vm(gcloud, zone, machine, payload, disk_gb, weather_on_disk=False, results_on_disk=False,
+                 provider="gcp", ocpus=None, memory_gb=None):
+    if provider == "oci":
+        try:
+            from .oci_provider import oci_preflight_vm
+        except ImportError:
+            from oci_provider import oci_preflight_vm
+        return oci_preflight_vm(
+            machine, payload, disk_gb,
+            weather_on_disk=weather_on_disk, results_on_disk=results_on_disk,
+            ocpus=ocpus, memory_gb=memory_gb,
+        )
     response=cli.run_command([gcloud,'compute','machine-types','describe',machine,f'--zone={zone}','--format=json'])
     if response.returncode: raise RuntimeError('Cannot inspect VM memory capacity')
     capacity=json.loads(response.stdout)

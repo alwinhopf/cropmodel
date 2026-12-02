@@ -9,6 +9,11 @@ The matching Python and native R functions implement the same behavior. Zero
 rainfall and valid zero temperatures are preserved. Imputed radiation is an
 estimate, not an observation.
 
+Both PRISM writers retain two temperature decimals when one decimal would
+produce a zero maximum and minimum. For an ordered pair still zero at two
+decimals, the DSSAT export writes TMAX as 0.1 °C and warns with station and
+dates. This compatibility adjustment applies only to the serialized weather.
+
 Independent weather and soil providers, validation, fixed-width DSSAT inputs, neutral data conversion and APSIM input staging. This package owns its implementation and regression tests;
 it requires no `dssatcalibrator`, `dssatengine`, `dssatutils`, or
 `cropmodelcalibrator` repository or installed package.
@@ -554,3 +559,97 @@ HTTP transfers, and tile downloads have a time budget. Both languages accept
 tiles remain reusable. Timeout settings bound individual transfers, not the
 entire multi-point campaign. Whole-tile POLARIS downloads and multi-year daily
 COG reads can legitimately exceed a five-minute campaign limit.
+
+## Input review corrections (November 2026)
+
+Neutral weather conversion emits the shared eight-column weather contract.
+AgMIP dewpoint recovery fills missing cells without overwriting observations.
+POLARIS mappings include successfully written profiles; impossible clay/silt
+sums are rejected and small positive conductivity retains field precision.
+RPC responses carry empty-frame column/type metadata and use explicit UTF-8.
+Windows sourced soil providers export their helper environment to fresh workers;
+installed providers continue resolving helpers through their package namespace.
+Zero-radiation quality policy and separate incomplete repair candidates are unchanged.
+
+Resume checks validate SSURGO/gNATSGO profiles and requested Open-Meteo/ERA5-Land
+weather coverage before reuse. Soil layer CSV publication atomically replaces
+all layers of regenerated IDs while preserving all layers of other profiles.
+POLARIS mapping publication filters missing or structurally invalid profiles
+and leaves the previous mapping intact if replacement fails.
+
+## Optional deterministic input repair
+
+`repair_input_quality` retains its conservative candidate-file behavior by default.
+An explicit `policy` enables the user-selected Phase 1 model-compatibility rules:
+
+```python
+from cropmodel_data import repair_input_quality
+policy = dict(zero_temperature_pair=True, radiation_floor=True, dewpoint_cap=True)
+preview = repair_input_quality("point.WTH", "weather", policy=policy,
+                               in_place=True, dry_run=True)
+result = repair_input_quality("point.WTH", "weather", policy=policy, in_place=True)
+```
+
+The R API takes the same options, with `policy=list(...)`. Both use the shared
+Python policy through the documented R bridge. Repairs are offline and opt-in.
+Changed files retain a SHA-256-named original and a per-value repair journal.
+Candidates with unresolved validation errors are not published. Reruns preserve
+unchanged bytes and do not repeat corrections. This is numerical compatibility
+repair, not recovery of measured observations or proof of model accuracy.
+
+Policy switches (all disabled unless explicitly set):
+
+- `zero_temperature_pair`: change an exact TMAX=TMIN=0 pair to TMAX=0.1.
+- `radiation_floor`: change observed 0 <= SRAD < 0.1 to 0.1 MJ/m2/day; missing,
+  negative, and nonfinite values remain errors rather than fabricated radiation.
+- `dewpoint_cap`: cap finite, nonmissing TDEW at finite, nonmissing TMAX.
+- `interpolate_single_missing`: fill only isolated missing days with valid,
+  calendar-adjacent donors; includes rainfall only when this switch is enabled.
+- `daymet_calendar`: explicitly convert Daymet's 365-day leap-year series by
+  duplicating December 30 into December 31; use only with verified Daymet data.
+  Other calendar gaps remain errors.
+- `temperature_statistics`: recompute TAV from daily mean temperatures and AMP
+  from the mean annual range of monthly mean temperatures, requiring 12 months
+  in each year. Intended for the requested Daymet repair.
+- `truncate_bedrock`: truncate each profile from its first SLCF >=90 or -99
+  hydraulic layer; refuse removal of an entire profile. This is a user-selected
+  assumption; missing hydraulics alone are not independent bedrock evidence.
+- `normalize_texture`: proportionally normalize clay+silt totals above 100.
+- `saturation_gap`: raise SSAT to SDUL+0.02 where needed, refusing values >1.
+- `bulk_density_floor`: floor positive mineral SBDM at 0.80 when SLOC<5 and
+  positive organic SBDM at 0.40 otherwise. Missing values are not invented.
+- `site_spacing`: repair the fixed-column SITE record without reformatting
+  layer tables.
+
+The density and hydraulic thresholds above are explicitly requested study/model
+compatibility assumptions, not universal scientific validity thresholds. Soil
+repairs preserve available original hydraulic provenance, mark its absence when
+unavailable, and bind the repaired sidecar to the resulting file hash.
+
+`repair_input_dataset(manifest, dry_run=True)` provides reusable local operations.
+A manifest is a list of dictionaries, in dependency order. Supported operations:
+
+- `repair`: `path`, `kind`, `policy`; calls the same optional repair function.
+- `extract_local_chirps`: explicit local NetCDF `sources` and `points` containing
+  `id`, `latitude`, `longitude`, `target` rainfall CSV. No downloader is invoked.
+- `weather_copy_or_overlay`: `source`, `target`, optional repair `policy`, and
+  optional `rain_source` WTH or `rain_csv` (DATE, RAIN). Rain is matched by exact
+  date; incomplete/invalid donors reject publication. Sources and hashes are logged.
+- `soil_transfer`: combined SOL `source`, `target`, and explicit profile `ids`.
+  Existing differing profiles require `replace=True`; original source labels
+  remain in transferred blocks. Cross-source transfers are recorded as such.
+- `soil_summary`: explicit canonical SOL `sources`, expected grid `ids`, `target`,
+  and `schema="mapping"` or `"layers"`. Only validated profiles belonging to the
+  grid are included. Layer summaries derive their properties from serialized SOL
+  values, not stale provider CSV values; unknown provider-only metadata is not
+  fabricated. Empty replacements are rejected; omissions are reported.
+
+Dry runs do not publish task outputs. For dependent manifests, dry-run a stage
+only after its prerequisite inputs exist. Apply sequentially and inspect each
+result; `valid=False` or an `error` indicates incomplete work. No network failure
+is reclassified as a permanent coverage exclusion by these offline operations.
+
+Acceptance policy `physical-inputs-v2` uses `MAX_RAIN_MM=1000.0`. Existing flatline
+checks remain informational and are not rejection criteria; the physical audit
+has no mineral-particle-density porosity rejection to relax for organic/clay soils.
+The unrelated legacy recovery script is not the reusable entry point.

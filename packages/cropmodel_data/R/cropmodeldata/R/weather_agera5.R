@@ -558,6 +558,7 @@ AGERA5_CDS_REQUEST_CAP <- 4L
       tryCatch({
         ps <- point_series[[pid]]
         if (is.null(ps) || !length(ps$TMAX)) {
+          record_provider_outcome(output_dir, pid, "no_data", "No AgERA5 time-series data extracted for point.")
           stop("No AgERA5 time-series data extracted for point.")
         }
         extracted_dates <- names(ps$TMAX)
@@ -728,7 +729,10 @@ process_weather_agera5 <- function(shapefile, start_year, end_year, output_dir,
     pid <- ids[i]
     tryCatch({
       ps <- point_series[[pid]]
-      if (is.null(ps$TMAX) || length(ps$TMAX) == 0) stop("No AgERA5 data for point.")
+      if (is.null(ps$TMAX) || length(ps$TMAX) == 0) {
+        record_provider_outcome(output_dir, pid, "no_data", "No AgERA5 data for point.")
+        stop("No AgERA5 data for point.")
+      }
       dates <- names(ps$TMAX)
       get <- function(var) as.numeric(ps[[var]][dates])
       wd <- data.frame(DATE = dates, SRAD = get("SRAD"), TMAX = get("TMAX"),

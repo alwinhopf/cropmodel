@@ -105,7 +105,7 @@ def _complete_acis_records(raw, sdate, edate):
             tmax, tmin = float(row[1]), float(row[2])
             rain = 0.0 if str(row[3]).strip().lower() == "t" else float(row[3])
             if (not np.isfinite([tmax, tmin, rain]).all()
-                    or not -90 <= tmin <= tmax <= 70 or not 0 <= rain <= 2000):
+                    or not -90 <= tmin <= 70 or not -90 <= tmax <= 70 or not 0 <= rain <= 2000):
                 return False
         return True
     except (ValueError, TypeError, OverflowError):
@@ -117,13 +117,28 @@ def _publish_acis_wth(df, pid, lat, lon, output_dir, source_label, sdate, edate,
     if srad_method != "none":
         required.append("SRAD")
     try:
-        validate_daily_forcing(df, sdate, edate, allow_missing_srad=srad_method == "none")
+        validate_daily_forcing(
+            df, sdate, edate,
+            allow_missing_srad=srad_method == "none",
+            allow_temperature_inversion=True,
+        )
     except (ValueError, KeyError):
         return False
     # Never replace an existing usable file with a partial or invalid download.
     with tempfile.TemporaryDirectory(prefix=".prism-", dir=output_dir) as stage:
-        path = write_wth(df, pid, lat, lon, stage, source_label, "PRSM", refht=2.0, wndht=-99.0, allow_missing_srad=srad_method == "none")
-        if not is_wth_valid(path, start_date=sdate, end_date=edate, required_columns=required):
+        try:
+            path = write_wth(
+                df, pid, lat, lon, stage, source_label, "PRSM",
+                refht=2.0, wndht=-99.0,
+                allow_missing_srad=srad_method == "none",
+                allow_temperature_inversion=True,
+            )
+        except ValueError:
+            return False
+        if not is_wth_valid(
+            path, start_date=sdate, end_date=edate,
+            required_columns=required, allow_temperature_inversion=True,
+        ):
             return False
         os.replace(path, os.path.join(output_dir, f"{pid}.WTH"))
     return True

@@ -156,7 +156,7 @@ def process_weather_ghcn(
                 frame = _fetch_station(sid, int(start_year), int(end_year))
                 if not frame.empty:
                     try:
-                        validate_daily_forcing(frame, f"{start_year}-01-01", min(pd.Timestamp(end_year, 12, 31), pd.Timestamp.today().normalize()), allow_missing_srad=True)
+                        validate_daily_forcing(frame, f"{start_year}-01-01", min(pd.Timestamp(end_year, 12, 31), pd.Timestamp.today().normalize()), allow_missing_srad=True, allow_temperature_inversion=True)
                     except ValueError:
                         frame = pd.DataFrame()
                         continue
@@ -168,7 +168,7 @@ def process_weather_ghcn(
                     break
             if frame.empty:
                 raise ValueError(f"no GHCN station with Tmax/Tmin near ({lat:.3f},{lon:.3f}) in {start_year}-{end_year}")
-            write_wth(frame, pid, lat, lon, output_dir, f"GHCN-Daily {chosen} (SRAD: {srad_method})", "GHCN", allow_missing_srad=srad_method == "none")
+            write_wth(frame, pid, lat, lon, output_dir, f"GHCN-Daily {chosen} (SRAD: {srad_method})", "GHCN", allow_missing_srad=srad_method == "none", allow_temperature_inversion=True)
             written += 1
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\nGHCN point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"

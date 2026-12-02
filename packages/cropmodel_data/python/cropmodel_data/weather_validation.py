@@ -46,7 +46,8 @@ def is_wth_valid(path: str | Path, end_year: int | None = None,
                  required_columns: tuple[str, ...] | list[str] | None = None,
                  start_year: int | None = None,
                  start_date: str | date | None = None,
-                 end_date: str | date | None = None) -> bool:
+                 end_date: str | date | None = None,
+                 allow_temperature_inversion: bool = False) -> bool:
     """Return whether *path* is a complete, parseable DSSAT weather file.
 
     Year bounds require January 1 / December 31; explicit start_date/end_date
@@ -71,10 +72,11 @@ def is_wth_valid(path: str | Path, end_year: int | None = None,
             observed = [value for value in values if not math.isclose(value, -99.0)]
             if any(value < lower or value > upper for value in observed):
                 return False
-        for tmax, tmin in zip(columns[1], columns[2]):
-            if (not math.isclose(tmax, -99.0) and not math.isclose(tmin, -99.0)
-                    and tmax < tmin):
-                return False
+        if not allow_temperature_inversion:
+            for tmax, tmin in zip(columns[1], columns[2]):
+                if (not math.isclose(tmax, -99.0) and not math.isclose(tmin, -99.0)
+                        and tmax < tmin):
+                    return False
         column_names = ("SRAD", "TMAX", "TMIN", "RAIN", "TDEW", "RH2M", "WIND")
         required = {str(name).upper() for name in (required_columns or ())}
         for name, values in zip(column_names, columns):
