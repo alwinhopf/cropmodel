@@ -2,6 +2,12 @@
 __version__ = "0.1.0"
 from .sampling import sampling_strategy, select_cropland_samples, build_sampling_grid
 from .sampling import sampling_grid_identity
+from .env_sampling import (
+    select_env_stratified_samples,
+    build_env_stratified_grid,
+    build_domain_env_stratified_grid,
+    stratified_mean_and_se,
+)
 from .grid_boundary import grid_boundary_key
 from .cell_geometry import audit_cells, cell_intersections
 

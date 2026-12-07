@@ -471,8 +471,11 @@ def process_soils_polaris(
         # finished points while later remote tiles are still being fetched.
         import tempfile
         mapping_frames = []
-        if os.path.exists(soilfile_csv_path):
-            mapping_frames.append(pd.read_csv(soilfile_csv_path, dtype=str))
+        if os.path.exists(soilfile_csv_path) and os.path.getsize(soilfile_csv_path) > 0:
+            try:
+                mapping_frames.append(pd.read_csv(soilfile_csv_path, dtype=str))
+            except pd.errors.EmptyDataError:
+                pass
         for tile in dict.fromkeys(tile_keys):
             subset = gridfile.iloc[[i for i, key in enumerate(tile_keys) if key == tile]].copy()
             fd, mapping = tempfile.mkstemp(prefix=".polaris-map-", dir=os.path.dirname(os.path.abspath(soilfile_csv_path)))
@@ -486,7 +489,12 @@ def process_soils_polaris(
                 warnings.warn(f"POLARIS tile {tile} failed; preserving completed tiles: {exc}")
             finally:
                 if os.path.exists(mapping):
-                    mapping_frames.append(pd.read_csv(mapping, dtype=str)); os.unlink(mapping)
+                    if os.path.getsize(mapping) > 0:
+                        try:
+                            mapping_frames.append(pd.read_csv(mapping, dtype=str))
+                        except pd.errors.EmptyDataError:
+                            pass
+                    os.unlink(mapping)
             if mapping_frames:
                 merged = pd.concat(mapping_frames, ignore_index=True).drop_duplicates(id_col, keep="last")
                 _publish_mapping(merged, soilfile_csv_path, output_sol_dir)
