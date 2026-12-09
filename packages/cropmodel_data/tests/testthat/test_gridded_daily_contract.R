@@ -58,6 +58,8 @@ test_that("weather_convert_units parity and edge cases", {
   # Temp: 'degK', 'kelvin', 'K' should trigger subtraction
   expect_equal(weather_convert_units(298.15, "degk", "temp"), 25.0, tolerance = 1e-4)
   expect_equal(weather_convert_units(298.15, "kelvin", "temp"), 25.0, tolerance = 1e-4)
+  # Celsius declared with a degree sign (common NetCDF units attribute); Python twin accepts it too.
+  expect_equal(weather_convert_units(25.0, "°C", "temp"), 25.0)
 
   # Missing radiation units fail explicitly
   expect_error(weather_convert_units(15000000, "", "srad"), "units")

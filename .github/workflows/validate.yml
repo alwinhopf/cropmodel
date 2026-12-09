@@ -105,6 +105,7 @@ jobs:
             any::processx
             any::R.utils
             any::zoo
+            any::DSSAT
           dependencies: 'TRUE'
           install-pandoc: false
       - name: Verify R dependency loading

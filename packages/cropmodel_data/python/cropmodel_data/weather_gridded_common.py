@@ -138,7 +138,7 @@ def convert_units(values, units: str, kind: str, wind_height_m=None):
     if kind == "temp":
         if u in {"k", "kelvin", "degk", "degreek", "degreeskelvin"}:
             return arr - 273.15
-        if u in {"c", "degc", "celsius", "degreecelsius", "degreescelsius", "Ã‚Â°c"}:
+        if u in {"c", "degc", "celsius", "degreecelsius", "degreescelsius", "°c"}:
             return arr
         unsupported()
     if kind == "rain":

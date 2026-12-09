@@ -9,7 +9,7 @@ Shared **weather** and **soil** download utilities for DSSAT gridded / spatial
 crop-model pipelines. One versioned home for the download logic that was
 previously duplicated between:
 
-- **DSSAT_Gridded_Run_Tutorial** (source of truth â€” R + Python)
+- **DSSAT_Gridded_Run_Tutorial** (source of truth — R + Python)
 - **DSSAT_ML_Phenology_Prediction** (R)
 
 Each function fetches data from a public source and writes DSSAT-format
@@ -47,7 +47,7 @@ yearly v3 daily files are roughly 23.5 GiB/product-year, while a typical monthly
 file is a few hundred MiB. POLARIS is a 30 m probabilistic
 disaggregation of SSURGO (Chaney et al. 2019); `process_soils_polaris` builds
 water limits from its van Genuchten curve and takes a `stat` argument (default
-`"p50"`, the deterministic median â€” p5/p95 percentile layers are reserved for a
+`"p50"`, the deterministic median — p5/p95 percentile layers are reserved for a
 future uncertainty-ensemble layer).
 
 Live CHIRPS validation is available but skipped by default because it downloads
@@ -240,9 +240,12 @@ the current R session does not automatically reload edited package source.
   `era5_seamless` model combines ERA5-Land temperature/humidity with ERA5
   forcing fields so radiation, precipitation, and wind remain complete. The R
   adapter runs its rate-limited request stream sequentially in-process.
-- **TAV/AMP** is computed via `DSSAT::calc_TAV/calc_AMP` for GridMET but hand-rolled
-  (monthly-mean amplitude) for the other sources â€” values are close but not
-  identical. Consolidating into one shared helper is a planned cleanup.
+- **TAV/AMP** use one convention for every source: TAV is the mean daily mean
+  temperature, AMP the mean annual range of monthly mean temperatures (see the
+  GridMET AMP note below; `DSSAT::calc_AMP` is no longer used). The code is still
+  per adapter (`.gridmet_calc_amp`, `weather_calc_tav/amp` for the local gridded
+  sources, `_calc_tav/_calc_amp` in the Python modules); consolidating it into one
+  shared helper is a planned cleanup.
 - **SoilGrids Online** defaults are controlled in `config.yml`
   (`soil.soilgrids_online.use_rest_api`; `false` = VRT, `true` = REST). The
   gridded tutorial exposes this through its `soilgrids_mode` key.
@@ -332,7 +335,7 @@ generated files require explicit header repair or regeneration.
 
 The five active comparison adapters (Daymet, GridMET, NASA POWER, NASA POWER
 + CHIRPS v2, and AgERA5) reserve nine columns for station longitude in both
-languages. This accommodates longitudes west of 100Â°W without shifting ELEV,
+languages. This accommodates longitudes west of 100°W without shifting ELEV,
 TAV or AMP across DSSAT's header boundaries. Regression fixtures include
 three-digit negative longitudes; historical files require an explicit audit.
 AgERA5 also retains two temperature decimals when both values would round to

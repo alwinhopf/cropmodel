@@ -65,6 +65,8 @@ def test_convert_units_edge_cases():
     # Temp: 'degK', 'kelvin', 'K' should trigger subtraction
     assert convert_units([298.15], "degK", "temp")[0] == pytest.approx(25.0)
     assert convert_units([298.15], "kelvin", "temp")[0] == pytest.approx(25.0)
+    # Celsius declared with a degree sign (common NetCDF units attribute); R twin accepts it too.
+    assert convert_units([25.0], "°C", "temp")[0] == pytest.approx(25.0)
 
     with pytest.raises(ValueError, match="units"):
         convert_units([15_000_000.0], "", "srad")

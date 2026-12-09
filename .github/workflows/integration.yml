@@ -62,6 +62,7 @@ jobs:
             any::DBI
             any::RSQLite
             any::processx
+            any::DSSAT
           dependencies: 'TRUE'
           install-pandoc: false
       - name: Verify R dependency loading

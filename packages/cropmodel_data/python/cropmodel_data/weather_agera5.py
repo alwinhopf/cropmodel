@@ -2,13 +2,13 @@
 # ---------------------------------------------------------------------------
 # Weather source: AgERA5 (ECMWF agrometeorological reanalysis) -> DSSAT .WTH.
 #
-# WHY: AgERA5 is ERA5 reprocessed *specifically for agriculture* â€” global,
-# 0.1Â° (~10 km), daily, 1979â€“present, with the exact daily statistics crop
+# WHY: AgERA5 is ERA5 reprocessed *specifically for agriculture* — global,
+# 0.1° (~10 km), daily, 1979–present, with the exact daily statistics crop
 # models need (24 h max/min/mean temperature, daily solar radiation flux,
 # precipitation flux, RH, wind, dewpoint). It covers the poles (unlike CHIRPS)
 # and is higher-resolution than NASA POWER.
 #
-# ACCESS (requires a free key â€” NOT keyless like the other global sources):
+# ACCESS (requires a free key — NOT keyless like the other global sources):
 #   1. Register at the Copernicus Climate Data Store: https://cds.climate.copernicus.eu/
 #   2. Put your key in ~/.cdsapirc  (see https://cds.climate.copernicus.eu/how-to-api):
 #        url: https://cds.climate.copernicus.eu/api
@@ -760,7 +760,7 @@ def process_weather_agera5(
 
     Requires a configured CDS API key (~/.cdsapirc) plus cdsapi + xarray. Data
     is downloaded once per variable-year (subset to the grid bbox) into
-    *agera5_cache_dir* and reused. Unit conversions: temperature Kâ†’Â°C (âˆ’273.15),
+    *agera5_cache_dir* and reused. Unit conversions: temperature K→°C (−273.15),
     solar radiation J/mÂ²/day â†’ MJ/mÂ²/day (Ã—1e-6).
     """
     from .provider_cache import prepare_provider_output
@@ -792,14 +792,14 @@ def process_weather_agera5(
     lats = np.array([float(r[lat_col]) for _, r in shapefile.iterrows()])
     lons = np.array([float(r[lon_col]) for _, r in shapefile.iterrows()])
 
-    # Bounding box (pad by ~0.2Â° so nearest-cell sampling always has coverage).
+    # Bounding box (pad by ~0.2° so nearest-cell sampling always has coverage).
     pad = 0.2
     today = date.today()
     end_year = min(end_year, today.year)
     area = [float(lats.max() + pad), float(lons.min() - pad),
             float(lats.min() - pad), float(lons.max() + pad)]  # N, W, S, E
 
-    print(f"--- Starting AgERA5 Download (Years: {start_year}â€“{end_year}) ---")
+    print(f"--- Starting AgERA5 Download (Years: {start_year}–{end_year}) ---")
     print("  NOTE: AgERA5 requires a Copernicus CDS API key (~/.cdsapirc) and "
           "queues requests server-side; first run can be slow.")
 

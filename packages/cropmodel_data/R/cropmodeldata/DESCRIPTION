@@ -42,7 +42,6 @@ Imports:
     foreach,
     doParallel,
     pbapply,
-    DSSAT,
     parallel,
     stats,
     tools,
