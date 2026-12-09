@@ -678,7 +678,7 @@ def cleanup_folder_files(folder_path, point_id, config):
         for file_path in glob.glob(os.path.join(folder_path, pattern)):
             if os.path.basename(file_path) == results_file_to_keep: continue
             try: os.remove(file_path)
-            except: pass
+            except OSError: pass
 
 def run_dssat_simulation_orchestrator(sim_folder_path, point_id, treatment, config):
     original_cwd = os.getcwd()
@@ -703,7 +703,7 @@ def run_dssat_simulation_orchestrator(sim_folder_path, point_id, treatment, conf
         write_dssbatch_file(sim_folder_path, input_file_name, config, treatment)
         if os.path.exists('LUN.LST'):
             try: os.remove('LUN.LST')
-            except: pass
+            except OSError: pass
 
         # Prevent stale outputs from being parsed if cleanup is disabled or a previous run left files behind
         for stale_name in ('summary.csv', 'soilorg.csv', 'soilni.csv', 'soilwat.csv'):

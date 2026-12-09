@@ -294,7 +294,7 @@ run_pipeline_sweep <- function(meta, srcs) {
                    variance_csv = file.path(OUT_DIR, paste0(meta$exp, "_pipeline_variance.csv"))))
   yml_path <- file.path(OUT_DIR, paste0("experiment_val_", meta$exp, ".yml"))
   yaml::write_yaml(yml, yml_path)
-  status <- system2("Rscript", args = c(shQuote("run_experiment.R"), shQuote(yml_path)),
+  status <- system2(cropmodeldata::find_rscript(), args = c(shQuote("run_experiment.R"), shQuote(yml_path)),
                     stdout = file.path(OUT_DIR, paste0(meta$exp, "_pipeline.log")),
                     stderr = file.path(OUT_DIR, paste0(meta$exp, "_pipeline.log")))
   if (!file.exists(combined)) { message("  [pipeline] no combined output — see ", meta$exp, "_pipeline.log"); return(NULL) }

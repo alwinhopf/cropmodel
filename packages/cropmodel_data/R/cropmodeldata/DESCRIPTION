@@ -42,7 +42,11 @@ Imports:
     foreach,
     doParallel,
     pbapply,
-    DSSAT
+    DSSAT,
+    parallel,
+    stats,
+    tools,
+    utils
 Suggests:
     ecmwfr,
     xml2,

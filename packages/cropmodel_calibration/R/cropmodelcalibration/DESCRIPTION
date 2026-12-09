@@ -25,6 +25,7 @@ Imports:
     posterior,
     filelock,
     stats,
+    tools,
     utils
 Suggests:
     ggplot2,
@@ -36,10 +37,8 @@ Suggests:
     mco,
     DiceKriging,
     ranger,
-    cropmodelruntime,
-    cropmodeldata,
     parallel,
-    testthat (>= 3.0.0),
-    jsonlite
+    sf,
+    testthat (>= 3.0.0)
 Config/testthat/edition: 3
 RoxygenNote: 7.3.1

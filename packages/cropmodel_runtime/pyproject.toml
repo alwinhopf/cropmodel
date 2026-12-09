@@ -13,6 +13,8 @@ authors = [{ name = "Alwin Hopf" }]
 dependencies = [
     "cropmodel-data>=0.1.0",
     "numpy>=1.26",
+    "scipy>=1.10",         # env_sampling: cKDTree medoid lookup
+    "scikit-learn>=1.2",   # env_sampling: feature-space KMeans strata
     "pandas>=2.2",
     "geopandas>=0.14",
     "shapely>=2.0",

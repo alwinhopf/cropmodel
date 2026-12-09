@@ -10,8 +10,9 @@ import json
 from pathlib import Path
 
 import numpy as np
-from scipy.spatial import cKDTree
-from sklearn.cluster import KMeans
+
+# scipy (cKDTree) and scikit-learn (KMeans) are imported inside
+# select_env_stratified_samples so `import cropmodel_runtime` stays light.
 
 
 def _canonical_pca(z_fit: np.ndarray, pca_variance: float, max_pcs: int = 6):
@@ -129,7 +130,7 @@ def select_env_stratified_samples(
     features : array-like, shape (N, P)
         Environmental covariates aligned to ``xy``.
     strata : int
-        Target number of environmental strata (1..32).
+        Target number of environmental strata (1..256, same bound as the R twin).
     mode : {"medoid", "stratified_random"}
         ``medoid`` selects the pixel closest to each stratum centroid in PC space.
         ``stratified_random`` draws ``n_h`` points without replacement per stratum.
@@ -177,6 +178,9 @@ def select_env_stratified_samples(
             raise ValueError("block_weights must be non-negative finite weights of length P with positive sum")
     else:
         bw = None
+
+    from scipy.spatial import cKDTree
+    from sklearn.cluster import KMeans
 
     # Sort canonically by (x, y) for strict input-order invariance.
     canon_order = np.lexsort((xy[:, 1], xy[:, 0]))

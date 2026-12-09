@@ -88,7 +88,7 @@ def _append_log_line(log_file, level="INFO", context="SSURGO", msg="", point_id=
     try:
         with open(log_file, "a") as fh:
             fh.write(line)
-    except:
+    except OSError:
         pass
 
 

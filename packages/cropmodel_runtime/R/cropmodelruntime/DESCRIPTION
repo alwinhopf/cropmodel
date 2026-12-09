@@ -23,5 +23,8 @@ Imports:
     pbapply,
     DSSAT,
     readr,
-    cropmodeldata
+    cropmodeldata,
+    stats,
+    tools,
+    utils
 RoxygenNote: 7.3.1

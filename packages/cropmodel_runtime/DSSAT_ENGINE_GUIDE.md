@@ -3,7 +3,7 @@ instructions in README.md take precedence over historical examples below.
 
 # cropmodel_runtime
 
-> **AI agents & maintainers:** read [`../AGENTS.md`](../AGENTS.md) before editing this repo.
+> **AI agents & maintainers:** read [`../../AGENTS.md`](../../AGENTS.md) before editing this repo.
 
 The **canonical gridded DSSAT-CSM execution engine**, shipped as a dual-language package
 (R + Python) with matching function names. It is the extracted, version-pinned home for the
@@ -17,8 +17,10 @@ Consumers use this package through their selected gridded-engine environment:
 fix lands once and reaches consumers when their pinned/shared engine environment is
 bumped.
 
-> For how this package fits the wider workspace, see the canonical
-> [`ARCHITECTURE.md`](../DSSAT_Gridded_Run_Tutorial/ARCHITECTURE.md), the pins in
+> For how this package fits the wider workspace, see the monorepo
+> [`README.md`](../../README.md) and the gridded pipeline twins in
+> [`workflows/gridded/README.md`](../../workflows/gridded/README.md) (the former
+> `DSSAT_Gridded_Run_Tutorial/ARCHITECTURE.md` was not carried into this repo), the pins in
 > [`DEPENDENCIES.md`](DEPENDENCIES.md), and the shared rules in [`CONVENTIONS.md`](CONVENTIONS.md).
 
 ## What's inside

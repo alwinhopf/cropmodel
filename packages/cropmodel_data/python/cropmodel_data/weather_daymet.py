@@ -1,3 +1,5 @@
+from __future__ import annotations  # `X | None` annotations on Python 3.9 (requires-python >=3.9)
+
 from .weather_format import format_wth_value, wind_run
 
 from .provider_retry import ProviderConnectivityError, provider_transient, bounded_map

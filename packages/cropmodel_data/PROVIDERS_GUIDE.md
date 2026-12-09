@@ -3,7 +3,7 @@ instructions in README.md take precedence over historical examples below.
 
 # cropmodel_data
 
-> **AI agents & maintainers:** read [`../AGENTS.md`](../AGENTS.md) before editing this repo.
+> **AI agents & maintainers:** read [`../../AGENTS.md`](../../AGENTS.md) before editing this repo.
 
 Shared **weather** and **soil** download utilities for DSSAT gridded / spatial
 crop-model pipelines. One versioned home for the download logic that was

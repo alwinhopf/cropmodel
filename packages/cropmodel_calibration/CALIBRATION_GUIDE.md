@@ -3,7 +3,7 @@ instructions in README.md take precedence over historical examples below.
 
 # cropmodel_calibration
 
-> **AI agents & maintainers:** Read [`../AGENTS.md`](../AGENTS.md) before editing this repo.
+> **AI agents & maintainers:** Read [`../../AGENTS.md`](../../AGENTS.md) before editing this repo.
 
 `cropmodel_calibration` is a Monte-Carlo and Bayesian calibration framework for the DSSAT-CSM crop model. It calibrates cultivar (and optionally management / soil / weather) parameters against observed crop data — fitting **LAI, biomass, grain yield, and phenology** jointly, across one or many experiments.
 
@@ -88,20 +88,16 @@ the top-level `experiments` field in both languages.
 
 Calibration outputs (`design.csv`, `best_theta.json`, `objective_breakdown.csv`, `manifest.csv`/`.json`, and summary tables) are written to `results/<calibrator_name>/` or custom directory paths; figures go under `figures/<calibrator_name>/` by default. The impact atlas additionally writes `run_manifest.json`, `failed_runs.csv`, per-group plots under `plots/`, and broad DSSAT output effect summaries.
 
-## Cloud runs (SageMaker / EKS)
+## Cloud runs
 
-Large calibrations can run from the same YAML config in AWS. See
-[`../dssatdocker/README.md`](../dssatdocker/README.md) for the end-to-end workflow:
-
-- build/push a DSSAT calibrator image to ECR,
-- stage `config.yaml`, `DSSAT48/`, and optional `dssat_templates/` in S3,
-- run directly on a SageMaker compute instance,
-- submit one large SageMaker Processing job, or
-- render an EKS Indexed Job for many independent calibration shards.
-
-The container entrypoint patches only path-like config fields for the cloud
-mounts, then delegates to `run_calibration.py` or `run_calibration.R`, so local
-and cloud runs use the same calibrator implementation and output schema.
+The AWS container workflow (ECR image, S3 staging, SageMaker Processing jobs, EKS
+Indexed Jobs) lived in the former `dssatdocker` repository and was **not carried
+into this monorepo**; there is no SageMaker/EKS launcher here. The in-repo cloud
+controller is [`workflows/cloud/`](../../workflows/cloud/README.md), which runs
+explicit DSSAT workloads on bounded Google Cloud Spot VMs. Calibration runs use the
+same `run_calibration.py` / `run_calibration.R` front ends wherever they execute, so
+the calibrator implementation and output schema do not change between local and
+remote hosts.
 
 ## Testing
 
@@ -177,11 +173,6 @@ surrogate) are validated statistically, since RNG streams cannot match bit-for-b
 across languages.
 
 ## R/Python parity note
-
-The SageMaker/EKS files under `../dssatdocker/` are orchestration wrappers. The staging
-launcher is Python because it handles AWS/S3 plumbing, but the container can run
-either `run_calibration.py` or `run_calibration.R` via `--language python|r`.
-This does not add a new calibration algorithm or output schema.
 
 The R impact-atlas entry point is intentionally a wrapper around
 `run_impact_atlas.py`, so both front ends use one real-DSSAT discovery/catalog

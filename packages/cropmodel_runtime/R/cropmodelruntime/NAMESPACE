@@ -10,5 +10,3 @@ import(pbapply)
 import(DSSAT, except = write_wth)
 import(cropmodeldata)
 importFrom(utils, head, read.table, tail)
-
-exportPattern("^[[:alpha:]]")
