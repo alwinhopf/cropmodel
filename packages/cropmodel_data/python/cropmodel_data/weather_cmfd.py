@@ -21,7 +21,7 @@
 # Data Center (data.tpdc.ac.cn) to DOWNLOAD the NetCDF files. Point *cmfd_nc_dir*
 # at the downloaded folder. Coverage: China.
 
-from .weather_format import format_wth_value, wind_run
+from .weather_format import format_wth_station, format_wth_value, wind_run
 
 import glob
 import os
@@ -139,8 +139,7 @@ def _write_wth(df, pid, lat, lon, output_dir, allow_temperature_inversion: bool 
     amp = _calc_amp(df)
     header = (
         f"$WEATHER DATA: CMFD (Point ID: {pid})\n"
-        f"@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n"
-        f"  CMFD {lat:8.4f} {lon:9.4f}   -99 {tav:5.1f} {amp:5.1f}   2.0  10.0\n"
+        f"{format_wth_station('CMFD', lat, lon, None, tav, amp, 2.0, 10.0)}\n"
         f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
     )
     lines = []

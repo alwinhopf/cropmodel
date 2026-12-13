@@ -7,6 +7,17 @@ assert_wth_valid <- function(path) {
   content <- readLines(path)
   expect_true(any(grepl("\\$WEATHER DATA", content)))
   expect_true(any(grepl("@  DATE", content)))
+  # DSSAT reads each station field from the columns its header label spans,
+  # so every value must be read back exactly as it was printed.
+  i <- grep("^@\\s*INSI\\b", content)[1]
+  tokens <- strsplit(trimws(content[i + 1]), "\\s+")[[1]]
+  labels <- c("INSI", "LAT", "LONG", "ELEV", "TAV", "AMP", "REFHT", "WNDHT")
+  expect_length(tokens, length(labels))
+  read <- cropmodeldata:::.dssat_station_fields(content[i], content[i + 1])
+  expect_identical(read$INSI, tokens[1])
+  for (k in 2:length(labels)) {
+    expect_equal(read[[labels[k]]], as.numeric(tokens[k]), info = paste(labels[k], content[i + 1]))
+  }
 }
 
 # Helper: assert a .SOL file is valid

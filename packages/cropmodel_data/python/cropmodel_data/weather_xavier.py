@@ -20,7 +20,7 @@
 # The NetCDF extraction (_extract_points) and .WTH writer (_write_wth) are
 # isolated from any download so they are unit-testable with synthetic data.
 
-from .weather_format import format_wth_value, wind_run
+from .weather_format import format_wth_station, format_wth_value, wind_run
 
 import glob
 import os
@@ -79,8 +79,7 @@ def _write_wth(df, pid, lat, lon, output_dir, allow_temperature_inversion: bool 
     amp = _calc_amp(df)
     header = (
         f"$WEATHER DATA: BR-DWGD/Xavier (Point ID: {pid})\n"
-        f"@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n"
-        f"  XAVR {lat:8.4f} {lon:9.4f}   -99 {tav:5.1f} {amp:5.1f}   2.0   2.0\n"
+        f"{format_wth_station('XAVR', lat, lon, None, tav, amp, 2.0, 2.0)}\n"
         f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
     )
     lines = []

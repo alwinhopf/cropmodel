@@ -1,6 +1,6 @@
 # Internal helpers for local/cache-backed gridded weather sources.
 
-from .weather_format import format_wth_value, wind_run
+from .weather_format import format_wth_station, format_wth_value, wind_run
 
 import glob
 import os
@@ -49,9 +49,7 @@ def write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
     amp = calc_amp(df)
     header = (
         f"$WEATHER DATA: {source_label} (Point ID: {pid})\n"
-        f"@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n"
-        f"  {insi:<4s} {lat:8.4f} {lon:9.4f}   -99 {tav:5.1f} {amp:5.1f}"
-        f" {refht:5.1f} {wndht:5.1f}\n"
+        f"{format_wth_station(insi, lat, lon, None, tav, amp, refht, wndht)}\n"
         f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
     )
     lines = []
