@@ -333,11 +333,22 @@ although whitespace-based validation saw the intended coordinate. Both
 entry-point tests check the actual fixed-column coordinate fields. Previously
 generated files require explicit header repair or regeneration.
 
-The five active comparison adapters (Daymet, GridMET, NASA POWER, NASA POWER
-+ CHIRPS v2, and AgERA5) reserve nine columns for station longitude in both
-languages. This accommodates longitudes west of 100°W without shifting ELEV,
-TAV or AMP across DSSAT's header boundaries. Regression fixtures include
-three-digit negative longitudes; historical files require an explicit audit.
+Every weather adapter reserves nine columns for station longitude in both
+languages, so longitudes west of 100°W fit without shifting ELEV, TAV or AMP
+across DSSAT's header boundaries. Daymet, NASA POWER, NASA POWER + CHIRPS v2
+and AgERA5 write that layout themselves. The shared gridded writer (GridMET,
+PRISM, MSWEP, TAMSAT, TerraClimate, GHCN, APHRODITE, E-OBS and the repair
+tools), ERA5-Land, DWD, CMFD, Open-Meteo, Xavier and NASA POWER + CHIRPS v3
+build the station line with `format_wth_station()` (Python) or
+`.format_wth_station()` (R). Before that change they printed a nine-column
+longitude under the classic header, whose LONG label ends one column earlier,
+so DSSAT read ELEV -99 as -9, dropped the decimals of TAV and AMP, read DWD's
+450 m as 45 m, and read ERA5-Land as TAV 9 and AMP 3. `.WTH` files written by
+those adapters before the fix keep the bad station line and need regenerating.
+`tests/test_wth_station_header.py` and `tests/testthat/test_wth_station_header.R`
+read each writer's station line through a port of DSSAT's `PARSE_HEADERS`
+(`dssat_station_fields()` / `.dssat_station_fields()`); regression fixtures
+include three-digit negative longitudes.
 AgERA5 also retains two temperature decimals when both values would round to
 zero at one decimal. This prevents rounding alone from creating a zero pair
 that DSSAT rejects; true source zeros are preserved, not artificially perturbed.

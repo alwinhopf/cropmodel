@@ -38,8 +38,8 @@ XAVIER_VARS <- c(TMAX = "Tmax", TMIN = "Tmin", RAIN = "pr",
   amps <- apply(mon, 1, function(r) { r <- r[is.finite(r)]; if (length(r)) max(r) - min(r) else NA })
   amp <- mean(amps, na.rm = TRUE)
   header <- sprintf(
-    "$WEATHER DATA: BR-DWGD/Xavier (Point ID: %s)\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  XAVR %8.4f %9.4f   -99 %5.1f %5.1f   2.0   2.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
-    pid, lat, lon, tav, amp)
+    "$WEATHER DATA: BR-DWGD/Xavier (Point ID: %s)\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+    pid, .format_wth_station("XAVR", lat, lon, NULL, tav, amp, 2.0, 2.0))
 
   d <- df; for (c in c("SRAD","TMAX","TMIN","RAIN","TDEW","RH2M","WIND")) d[[c]][is.na(d[[c]])] <- -99
   lines <- sprintf("%7s%s%s%s%s%s%s%s",

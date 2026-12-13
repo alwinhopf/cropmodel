@@ -50,6 +50,18 @@ class TestComprehensive(unittest.TestCase):
         self.assertIn("@  DATE", content)
         lines = content.strip().split("\n")
         self.assertGreater(len(lines), 4, "WTH file has too few lines")
+        # DSSAT reads each station field from the columns its header label
+        # spans, so every value must be read back exactly as it was printed.
+        from cropmodel_data.weather_format import dssat_station_fields
+        i = next(k for k, line in enumerate(lines) if line.split()[:2] == ["@", "INSI"])
+        tokens = lines[i + 1].split()
+        read = dssat_station_fields(lines[i], lines[i + 1])
+        labels = ["INSI", "LAT", "LONG", "ELEV", "TAV", "AMP", "REFHT", "WNDHT"]
+        self.assertEqual(len(tokens), len(labels), lines[i + 1])
+        self.assertEqual(read["INSI"], tokens[0])
+        for label, token in zip(labels[1:], tokens[1:]):
+            self.assertAlmostEqual(read[label], float(token), places=6,
+                                   msg=f"{label} misaligned in {path}: {lines[i + 1]!r}")
 
     # ------------------------------------------------------------------
     # Helper: verify a .SOL file exists and has basic structure

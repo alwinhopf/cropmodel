@@ -197,8 +197,8 @@ process_weather_openmeteo <- function(shapefile, start_year, end_year, output_di
       amp <- mean(annual$AMP_YR, na.rm = TRUE)
 
       wth_header <- sprintf(
-        "$WEATHER DATA: OPEN-METEO ERA5-SEAMLESS (Point ID: %s)\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  OMET %8.4f %9.4f   -99 %5.1f %5.1f   2.0   2.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
-        point_id, latitude, longitude, tav, amp)
+        "$WEATHER DATA: OPEN-METEO ERA5-SEAMLESS (Point ID: %s)\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+        point_id, .format_wth_station("OMET", latitude, longitude, NULL, tav, amp, 2.0, 2.0))
 
       # Shared formatting preserves the DSSAT separator and checks width.
 

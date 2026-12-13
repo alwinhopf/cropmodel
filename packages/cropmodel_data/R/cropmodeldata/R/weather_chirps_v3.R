@@ -578,8 +578,8 @@ process_weather_nasapower_chirps_v3 <- function(shapefile, start_year, end_year,
       amp <- mean(annual_amps$AMP_YR, na.rm = TRUE)
 
       wth_header <- sprintf(
-        "$WEATHER DATA: NASA-POWER + CHIRPS-v3 rain (Point ID: %s) [%s]\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  NCV3 %8.4f %9.4f   -99 %5.1f %5.1f   2.0   2.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
-        point_id, rain_src, latitude, longitude, tav, amp)
+        "$WEATHER DATA: NASA-POWER + CHIRPS-v3 rain (Point ID: %s) [%s]\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+        point_id, rain_src, .format_wth_station("NCV3", latitude, longitude, NULL, tav, amp, 2.0, 2.0))
 
       weather_lines <- with(weather_data, sprintf(
         "%7s%s%s%s%s%s%s%s",

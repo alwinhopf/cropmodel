@@ -71,8 +71,8 @@ weather_write_wth <- function(df, pid, lat, lon, output_dir, source_label,
                                        allow_temperature_inversion = allow_temperature_inversion)
   tav <- weather_calc_tav(df); amp <- weather_calc_amp(df)
   header <- sprintf(
-    "$WEATHER DATA: %s (Point ID: %s)\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  %-4s %8.4f %9.4f   -99 %5.1f %5.1f %5.1f %5.1f\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
-    source_label, pid, insi, lat, lon, tav, amp, refht, wndht)
+    "$WEATHER DATA: %s (Point ID: %s)\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+    source_label, pid, .format_wth_station(insi, lat, lon, NULL, tav, amp, refht, wndht))
   d <- df
   for (nm in c("SRAD", "TMAX", "TMIN", "RAIN", "TDEW", "RH2M", "WIND")) d[[nm]][is.na(d[[nm]])] <- -99
   tmax <- .format_wth_value(d$TMAX)

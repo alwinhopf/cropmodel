@@ -6,7 +6,7 @@
 #
 # CDS dataset: "reanalysis-era5-land-timeseries"
 
-from .weather_format import format_wth_value, wind_run
+from .weather_format import format_wth_station, format_wth_value, wind_run
 
 from .weather_validation import is_wth_valid
 import os
@@ -272,8 +272,7 @@ def _write_dssat_weather_file(weather_data, latitude, longitude, output_file, po
 
     lines = [
         f"$WEATHER DATA: ERA5-LAND  (Point ID: {point_id})",
-        "@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT",
-        f"E5LD    {latitude:8.4f} {longitude:9.4f}   -99 {tav:5.1f} {amp:5.1f}   2.0  10.0",
+        format_wth_station("E5LD", latitude, longitude, None, tav, amp, 2.0, 10.0),
         "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
     ]
 

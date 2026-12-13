@@ -24,7 +24,7 @@
 # isolated from the .WTH formatting (_write_wth) so the latter is unit-testable
 # with synthetic data, exactly like the AgERA5 module.
 
-from .weather_format import format_wth_value, wind_run
+from .weather_format import format_wth_station, format_wth_value, wind_run
 from .weather_solar import extraterrestrial_radiation
 
 import io
@@ -218,11 +218,9 @@ def _write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
     df = validate_daily_forcing(df, allow_temperature_inversion=allow_temperature_inversion)
     tav = _calc_tav(df)
     amp = _calc_amp(df)
-    elev_str = f"{elev:5.0f}" if (elev is not None and np.isfinite(elev)) else "  -99"
     header = (
         f"$WEATHER DATA: DWD (Point ID: {pid})\n"
-        f"@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n"
-        f"  DWD  {lat:8.4f} {lon:9.4f} {elev_str} {tav:5.1f} {amp:5.1f}   2.0  10.0\n"
+        f"{format_wth_station('DWD', lat, lon, elev, tav, amp, 2.0, 10.0)}\n"
         f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
     )
     lines = []

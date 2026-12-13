@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from .weather_format import format_wth_value, wind_run
+from .weather_format import format_wth_station, format_wth_value, wind_run
 
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -686,8 +686,7 @@ def _process_single_nasapower_chirps_v3(args: dict) -> None:
         header = (
             f"$WEATHER DATA: NASA-POWER + CHIRPS-v3 rain (Point ID: {pid}) "
             f"[{rain_source}]\n"
-            f"@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n"
-            f"  NCV3 {lat:8.4f} {lon:9.4f}   -99 {tav:5.1f} {amp:5.1f}   2.0   2.0\n"
+            f"{format_wth_station('NCV3', lat, lon, None, tav, amp, 2.0, 2.0)}\n"
             f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
         )
         lines = []

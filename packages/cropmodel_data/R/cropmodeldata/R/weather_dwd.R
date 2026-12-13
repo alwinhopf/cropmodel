@@ -157,10 +157,9 @@ DWD_STATION_DESC <- "KL_Tageswerte_Beschreibung_Stationen.txt"
   mon <- tapply(tavg, list(df$YEAR, df$MM), mean, na.rm = TRUE)
   amps <- apply(mon, 1, function(r) { r <- r[is.finite(r)]; if (length(r)) max(r) - min(r) else NA })
   amp <- mean(amps, na.rm = TRUE)
-  elev_str <- if (!is.null(elev) && is.finite(elev)) sprintf("%5.0f", elev) else "  -99"
   header <- sprintf(
-    "$WEATHER DATA: DWD (Point ID: %s)\n@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT\n  DWD  %8.4f %9.4f %s %5.1f %5.1f   2.0  10.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
-    pid, lat, lon, elev_str, tav, amp)
+    "$WEATHER DATA: DWD (Point ID: %s)\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+    pid, .format_wth_station("DWD", lat, lon, elev, tav, amp, 2.0, 10.0))
 
   d <- df; for (c in c("SRAD","TMAX","TMIN","RAIN","TDEW","RH2M","WIND")) d[[c]][is.na(d[[c]])] <- -99
   lines <- sprintf("%7s%s%s%s%s%s%s%s",

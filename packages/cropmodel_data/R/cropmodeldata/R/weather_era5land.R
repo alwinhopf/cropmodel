@@ -326,8 +326,7 @@
 
   lines <- c(
     sprintf("$WEATHER DATA: ERA5-LAND  (Point ID: %s)", point_id),
-    "@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT",
-    sprintf("E5LD    %8.4f %9.4f   -99 %5.1f %5.1f   2.0  10.0", latitude, longitude, tav, amp),
+    .format_wth_station("E5LD", latitude, longitude, NULL, tav, amp, 2.0, 10.0),
     "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
   )
 
@@ -463,7 +462,8 @@ process_weather_era5_land <- function(shapefile,
         ".find_first_matching_column", ".ensure_numeric",
         ".aggregate_era5_land_to_daily", ".fill_na_with_neighbor_mean",
         ".calc_rh_from_temp_dew", ".write_dssat_weather_file",
-        ".format_wth_value", ".weather_wind_run",
+        ".format_wth_value", ".weather_wind_run", ".format_wth_station",
+        ".wth_station_token", ".WTH_STATION_HEADER",
         ".log_worker_message", ".cropmodeldata_cds_default_url",
         ".cropmodeldata_cds_rc_candidates", ".cropmodeldata_read_cdsapirc",
         ".cropmodeldata_prompt_secret", "setup_cds_credentials",
