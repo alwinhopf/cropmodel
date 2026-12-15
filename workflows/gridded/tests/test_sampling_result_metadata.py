@@ -6,6 +6,7 @@ import subprocess
 import pandas as pd
 import pytest
 from cropmodel_data.discovery import find_rscript
+from tests.helpers.discovery import require_r_packages
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -26,6 +27,7 @@ def test_results_preserve_sample_area_and_do_not_expand_missing_support(tmp_path
     else:
         exe=find_rscript()
         if not exe:pytest.skip('Rscript unavailable')
+        require_r_packages(exe,['sf','dplyr'])
         grid.to_csv(tmp_path/'grid.csv',index=False);result.to_csv(tmp_path/'result.csv',index=False)
         source=(ROOT/'dssat_main_pipeline.R').read_text()
         block=source.split('    point_attrs <- st_drop_geometry(gridfile)',1)[1].split('    .result_stage <-',1)[0]

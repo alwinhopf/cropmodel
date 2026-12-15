@@ -80,3 +80,29 @@ def find_rscript() -> Optional[str]:
         return str(valid_candidates[0].resolve())
 
     return None
+
+
+def require_r_packages(rscript: str, packages) -> None:
+    """Skip (or fail under CROPMODEL_REQUIRE_R_PARITY=1) unless every R package loads.
+
+    Hosted runners can ship an Rscript without the geospatial stack (the
+    windows-latest image has R but not ``sf``), so finding Rscript alone does
+    not mean an R-language test can run.
+    """
+    import os
+    import subprocess
+
+    import pytest
+
+    names = ", ".join(f"'{p}'" for p in packages)
+    probe = (
+        f"p <- c({names}); m <- p[!vapply(p, requireNamespace, logical(1), quietly=TRUE)]; "
+        "if (length(m)) { cat(paste(m, collapse=', ')); quit(status=42L) }"
+    )
+    res = subprocess.run([rscript, "--vanilla", "-e", probe], capture_output=True, text=True, timeout=60)
+    if res.returncode == 42:
+        message = f"R packages unavailable: {res.stdout.strip()}"
+        if os.environ.get("CROPMODEL_REQUIRE_R_PARITY") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
+    assert res.returncode == 0, res.stdout + res.stderr

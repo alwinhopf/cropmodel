@@ -11,6 +11,7 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import box
 from cropmodel_data.discovery import find_rscript
+from tests.helpers.discovery import require_r_packages
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,6 +21,8 @@ def test_sampling_generation_reuse_and_method_isolation(tmp_path, language):
     executable = sys.executable if language == 'python' else find_rscript()
     if not executable:
         pytest.skip('Rscript unavailable')
+    if language == 'R':
+        require_r_packages(executable, ['cropmodeldata', 'cropmodelruntime', 'sf', 'terra', 'dplyr'])
     shapes = tmp_path/'shapes'; shapes.mkdir()
     gpd.GeoDataFrame({'NAME': ['test']}, geometry=[box(0, 0, 1000, 1000)], crs=5070).to_file(shapes/'boundary.shp')
     data = np.zeros((10, 10), dtype='uint8')
