@@ -21,6 +21,7 @@
 # Data Center (data.tpdc.ac.cn) to DOWNLOAD the NetCDF files. Point *cmfd_nc_dir*
 # at the downloaded folder. Coverage: China.
 
+from .weather_format import tav_amp_from_frame
 from .weather_format import format_wth_station, format_wth_value, wind_run
 
 import glob
@@ -35,16 +36,14 @@ _CMFD_TOKENS = {"temp": "temp", "prec": "prec", "srad": "srad",
                 "shum": "shum", "pres": "pres", "wind": "wind"}
 
 
-def _calc_tav(df):
-    return float(((df["TMAX"] + df["TMIN"]) / 2.0).mean())
+def _calc_tav(df) -> float:
+    """Annual mean temperature (shared definition, see weather_format.tav_amp)."""
+    return tav_amp_from_frame(df)[0]
 
 
-def _calc_amp(df):
-    d = df.copy()
-    d["TAVG"] = (d["TMAX"] + d["TMIN"]) / 2.0
-    monthly = d.groupby(["YEAR", "MM"])["TAVG"].mean().reset_index()
-    annual = monthly.groupby("YEAR")["TAVG"].agg(lambda x: x.max() - x.min())
-    return float(annual.mean())
+def _calc_amp(df) -> float:
+    """Annual temperature amplitude (shared definition, see weather_format.tav_amp)."""
+    return tav_amp_from_frame(df)[1]
 
 
 def _rh_tdew_from_shum(shum, temp_c, pres_pa):

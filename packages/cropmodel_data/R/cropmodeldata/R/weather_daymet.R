@@ -62,12 +62,9 @@ process_weather_daymet <- function(shapefile, start_year, end_year, output_dir,
       
       # Calculate TAV and AMP
       weather_data$t_avg <- (weather_data$`tmax..deg.c.` + weather_data$`tmin..deg.c.`) / 2
-      tav <- mean(weather_data$t_avg)
-      
       weather_data$month <- lubridate::month(as.Date(weather_data$yday - 1, origin = paste0(weather_data$year, "-01-01")))
-      monthly_temps <- aggregate(t_avg ~ year + month, data = weather_data, FUN = mean)
-      annual_amps <- aggregate(t_avg ~ year, data = monthly_temps, FUN = function(x) max(x) - min(x))
-      amp <- mean(annual_amps$t_avg)
+      ta <- .wth_tav_amp(weather_data$year, weather_data$month, weather_data$t_avg)
+      tav <- ta[["tav"]]; amp <- ta[["amp"]]
       
       # Calculate other weather variables
       weather_data$srad_mj <- (weather_data$`srad..W.m.2.` * weather_data$`dayl..s.`) / 1000000
@@ -107,8 +104,8 @@ process_weather_daymet <- function(shapefile, start_year, end_year, output_dir,
       weather_validate_daily_forcing(check, sprintf("%d-01-01", start_year), sprintf("%d-12-31", end_year), allow_temperature_inversion = TRUE)
       # Format and write the .WTH file
       wth_header <- sprintf(
-        "$WEATHER DATA: DayMet Data (Point ID: %s)\n@ INSI      LAT      LONG  ELEV   TAV   AMP REFHT WNDHT\n DMET  %8.4f %9.4f   -99 %5.1f %5.1f   -99   -99\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
-        point_id, latitude, longitude, tav, amp
+        "$WEATHER DATA: DayMet Data (Point ID: %s)\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+        point_id, .format_wth_station("DMET", latitude, longitude, NULL, tav, amp)
       )
 
       # Shared formatting preserves the DSSAT separator and checks width.

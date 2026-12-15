@@ -26,6 +26,7 @@
 # isolated from any network/credential dependency, so they are unit-testable with
 # a synthetic E-OBS-structured dataset (see tests/).
 
+from .weather_format import tav_amp_from_frame
 from .weather_format import format_wth_value, wind_run
 
 import glob
@@ -58,16 +59,14 @@ _CDS_DATASET = "insitu-gridded-observations-europe"
 # Climatology helpers (shared convention with the other weather modules)
 # ---------------------------------------------------------------------------
 
-def _calc_tav(df: pd.DataFrame) -> float:
-    return float(((df["TMAX"] + df["TMIN"]) / 2.0).mean())
+def _calc_tav(df) -> float:
+    """Annual mean temperature (shared definition, see weather_format.tav_amp)."""
+    return tav_amp_from_frame(df)[0]
 
 
-def _calc_amp(df: pd.DataFrame) -> float:
-    d = df.copy()
-    d["TAVG"] = (d["TMAX"] + d["TMIN"]) / 2.0
-    monthly = d.groupby(["YEAR", "MM"])["TAVG"].mean().reset_index()
-    annual = monthly.groupby("YEAR")["TAVG"].agg(lambda x: x.max() - x.min())
-    return float(annual.mean())
+def _calc_amp(df) -> float:
+    """Annual temperature amplitude (shared definition, see weather_format.tav_amp)."""
+    return tav_amp_from_frame(df)[1]
 
 
 def _tdew_from_rh(tmean_c, rh_pct):

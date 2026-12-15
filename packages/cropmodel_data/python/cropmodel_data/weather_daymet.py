@@ -1,6 +1,7 @@
 from __future__ import annotations  # `X | None` annotations on Python 3.9 (requires-python >=3.9)
 
-from .weather_format import format_wth_value, wind_run
+from .weather_format import tav_amp_from_frame
+from .weather_format import format_wth_station, format_wth_value, wind_run
 
 from .provider_retry import ProviderConnectivityError, provider_transient, bounded_map
 # File: weather_daymet.py
@@ -32,19 +33,13 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 def _calc_tav(df: pd.DataFrame) -> float:
-    """Mean of daily mean temperature across the full period."""
-    return float(df["t_avg"].mean())
+    """Annual mean temperature (shared definition, see weather_format.tav_amp)."""
+    return tav_amp_from_frame(df, year="year", month="month", tavg="t_avg")[0]
 
 
 def _calc_amp(df: pd.DataFrame) -> float:
-    """
-    Mean annual temperature amplitude:
-      for each year → max(monthly mean) − min(monthly mean).
-    Average those annual amplitudes.
-    """
-    monthly = df.groupby(["year", "month"])["t_avg"].mean().reset_index()
-    annual = monthly.groupby("year")["t_avg"].agg(lambda x: x.max() - x.min())
-    return float(annual.mean())
+    """Annual temperature amplitude (shared definition, see weather_format.tav_amp)."""
+    return tav_amp_from_frame(df, year="year", month="month", tavg="t_avg")[1]
 
 
 def _daymet_parse_csv(text: str) -> pd.DataFrame:
@@ -225,8 +220,7 @@ def _process_single_point(args: dict) -> None:
         # Match header boundaries: LAT ends at column 15, LONG at column 25.
         header = (
             f"$WEATHER DATA: DayMet Data (Point ID: {pid})\n"
-            f"@ INSI      LAT      LONG  ELEV   TAV   AMP REFHT WNDHT\n"
-            f" DMET  {lat:8.4f} {lon:9.4f}   -99 {tav:5.1f} {amp:5.1f}   -99   -99\n"
+            f"{format_wth_station('DMET', lat, lon, None, tav, amp)}\n"
             f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
         )
 

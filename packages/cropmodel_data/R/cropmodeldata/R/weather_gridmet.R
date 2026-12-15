@@ -1,11 +1,7 @@
 .gridmet_calc_amp <- function(wth) {
   # DSSAT STEMP divides TAMP by two internally: write the full annual range.
-  d <- data.frame(year = as.integer(format(wth$DATE, "%Y")),
-                  month = as.integer(format(wth$DATE, "%m")),
-                  tavg = (wth$TMAX + wth$TMIN) / 2)
-  monthly <- aggregate(tavg ~ year + month, d, mean)
-  annual <- aggregate(tavg ~ year, monthly, function(x) max(x) - min(x))
-  mean(annual$tavg)
+  .wth_tav_amp(as.integer(format(wth$DATE, "%Y")), as.integer(format(wth$DATE, "%m")),
+               (wth$TMAX + wth$TMIN) / 2)[["amp"]]
 }
 
 # File: weather_gridmet_serial.R

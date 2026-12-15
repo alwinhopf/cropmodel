@@ -1,4 +1,5 @@
-from .weather_format import format_wth_value, wind_run
+from .weather_format import tav_amp_from_frame
+from .weather_format import format_wth_station, format_wth_value, wind_run
 
 from .provider_retry import ProviderConnectivityError, provider_transient, bounded_map, provider_retry
 # File: weather_nasapower.py
@@ -37,17 +38,14 @@ _NASA_PARAMS = [
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-def _calc_tav(df: pd.DataFrame) -> float:
-    tavg = (df["TMAX"] + df["TMIN"]) / 2.0
-    return float(tavg.mean())
+def _calc_tav(df) -> float:
+    """Annual mean temperature (shared definition, see weather_format.tav_amp)."""
+    return tav_amp_from_frame(df)[0]
 
 
-def _calc_amp(df: pd.DataFrame) -> float:
-    df = df.copy()
-    df["TAVG"] = (df["TMAX"] + df["TMIN"]) / 2.0
-    monthly = df.groupby(["YEAR", "MM"])["TAVG"].mean().reset_index()
-    annual = monthly.groupby("YEAR")["TAVG"].agg(lambda x: x.max() - x.min())
-    return float(annual.mean())
+def _calc_amp(df) -> float:
+    """Annual temperature amplitude (shared definition, see weather_format.tav_amp)."""
+    return tav_amp_from_frame(df)[1]
 
 
 def _fetch_nasa_power(lat: float, lon: float, start: str, end: str,
@@ -134,8 +132,7 @@ def _process_single_point(args: dict) -> None:
         # --- Write WTH file ---
         header = (
             f"$WEATHER DATA: NASA-POWER (Point ID: {pid})\n"
-            f"@ INSI      LAT      LONG  ELEV   TAV   AMP REFHT WNDHT\n"
-            f"  NASA {lat:8.4f} {lon:9.4f}   -99 {tav:5.1f} {amp:5.1f}   2.0   2.0\n"
+            f"{format_wth_station('NASA', lat, lon, None, tav, amp, 2.0, 2.0)}\n"
             f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
         )
 

@@ -30,6 +30,55 @@ def wind_run(value):
 
 
 # ---------------------------------------------------------------------------
+# TAV / AMP climate summaries
+# ---------------------------------------------------------------------------
+# DSSAT reads TAV (annual mean temperature) and AMP (annual amplitude: the
+# range between the warmest and coldest monthly mean, which STEMP halves
+# internally). Every provider writer uses this one definition.
+MIN_DAYS_PER_MONTH = 20
+
+
+def tav_amp(year, month, tavg, *, min_days_per_month: int = MIN_DAYS_PER_MONTH):
+    """Return ``(TAV, AMP)`` from daily mean temperatures.
+
+    Only complete years (12 months, each with at least ``min_days_per_month``
+    valid days) are used, so a partial first or last year cannot bias AMP low
+    (a one-month year has a range near zero). Without a complete year the 12
+    climatological monthly means are used; with fewer than 12 calendar
+    months the mean per-year range of the available months is the last
+    resort. Returns ``(nan, nan)`` when there is no valid temperature.
+    """
+    import numpy as np
+    import pandas as pd
+
+    frame = pd.DataFrame({"year": np.asarray(year), "month": np.asarray(month),
+                          "tavg": pd.to_numeric(pd.Series(np.asarray(tavg, dtype=float)),
+                                                errors="coerce")})
+    frame = frame[np.isfinite(frame["tavg"])]
+    if frame.empty:
+        return float("nan"), float("nan")
+    monthly = frame.groupby(["year", "month"])["tavg"].agg(["mean", "count"]).reset_index()
+    valid = monthly[monthly["count"] >= int(min_days_per_month)]
+    full_years = valid.groupby("year")["month"].nunique()
+    full_years = full_years[full_years == 12].index
+    if len(full_years):
+        days = frame[frame["year"].isin(full_years)]
+        ranges = valid[valid["year"].isin(full_years)].groupby("year")["mean"].agg(lambda x: x.max() - x.min())
+        return float(days["tavg"].mean()), float(ranges.mean())
+    climatology = valid.groupby("month")["mean"].mean()
+    if len(climatology) == 12:
+        return float(climatology.mean()), float(climatology.max() - climatology.min())
+    ranges = monthly.groupby("year")["mean"].agg(lambda x: x.max() - x.min())
+    return float(frame["tavg"].mean()), float(ranges.mean())
+
+
+def tav_amp_from_frame(df, *, year="YEAR", month="MM", tmax="TMAX", tmin="TMIN", tavg=None):
+    """Convenience wrapper for provider frames with year/month columns."""
+    mean = df[tavg] if tavg is not None else (df[tmax] + df[tmin]) / 2.0
+    return tav_amp(df[year], df[month], mean)
+
+
+# ---------------------------------------------------------------------------
 # Station header line
 # ---------------------------------------------------------------------------
 # DSSAT does not split the station line on whitespace. PARSE_HEADERS

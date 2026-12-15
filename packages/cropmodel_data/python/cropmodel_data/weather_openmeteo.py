@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from .weather_format import tav_amp_from_frame
 from .weather_format import format_wth_station, format_wth_value, wind_run
 
 from .weather_validation import is_wth_valid
@@ -61,16 +62,14 @@ _DAILY_VARS = [
 _WIND_10M_TO_2M = 0.748
 
 
-def _calc_tav(df: pd.DataFrame) -> float:
-    return float(((df["TMAX"] + df["TMIN"]) / 2.0).mean())
+def _calc_tav(df) -> float:
+    """Annual mean temperature (shared definition, see weather_format.tav_amp)."""
+    return tav_amp_from_frame(df)[0]
 
 
-def _calc_amp(df: pd.DataFrame) -> float:
-    df = df.copy()
-    df["TAVG"] = (df["TMAX"] + df["TMIN"]) / 2.0
-    monthly = df.groupby(["YEAR", "MM"])["TAVG"].mean().reset_index()
-    annual = monthly.groupby("YEAR")["TAVG"].agg(lambda x: x.max() - x.min())
-    return float(annual.mean())
+def _calc_amp(df) -> float:
+    """Annual temperature amplitude (shared definition, see weather_format.tav_amp)."""
+    return tav_amp_from_frame(df)[1]
 
 
 def _fetch_open_meteo(lat: float, lon: float, start: str, end: str,

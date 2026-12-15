@@ -111,23 +111,13 @@ process_weather_nasapower <- function(shapefile, start_year, end_year, output_di
       # Calculate TAV and AMP
       weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
       weather_validate_daily_forcing(weather_data, start_date_str, end_date_str, allow_temperature_inversion = TRUE)
-      tav <- mean(weather_data$TAVG, na.rm = TRUE)
-      
-      monthly_temps <- weather_data %>%
-        dplyr::group_by(YEAR, MM) %>%
-        dplyr::summarise(TAVG_MON = mean(TAVG, na.rm = TRUE), .groups = "drop")
-      
-      annual_amps <- monthly_temps %>%
-        dplyr::group_by(YEAR) %>%
-        dplyr::summarise(AMP_YR = max(TAVG_MON) - min(TAVG_MON), .groups = "drop")
-      
-      amp <- mean(annual_amps$AMP_YR, na.rm = TRUE)
+      ta <- .wth_tav_amp(weather_data$YEAR, weather_data$MM, weather_data$TAVG)
+      tav <- ta[["tav"]]; amp <- ta[["amp"]]
       
       # Format and write the .WTH file
       wth_header <- sprintf(
-        #"$WEATHER DATA: NASA-POWER (Point ID: %s)\n@ INSI      LAT     LONG  ELEV  TAV  AMP REFHT WNDHT\n  NASA %8.4f %9.4f  -99 %5.1f %5.1f   2.0   2.0\n@ DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
-        "$WEATHER DATA: NASA-POWER (Point ID: %s)\n@ INSI      LAT      LONG  ELEV   TAV   AMP REFHT WNDHT\n  NASA %8.4f %9.4f   -99 %5.1f %5.1f   2.0   2.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
-        point_id, latitude, longitude, tav, amp
+        "$WEATHER DATA: NASA-POWER (Point ID: %s)\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+        point_id, .format_wth_station("NASA", latitude, longitude, NULL, tav, amp, 2.0, 2.0)
       )
 
       # Shared formatting preserves the DSSAT separator and checks width.

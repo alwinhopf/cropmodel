@@ -263,12 +263,8 @@ def _write_dssat_weather_file(weather_data, latitude, longitude, output_file, po
     check = weather_data.copy()
     check["DATE"] = check["YEAR"].astype(int).astype(str) + check["DOY"].astype(int).astype(str).str.zfill(3)
     validate_daily_forcing(check, allow_temperature_inversion=True)
-    weather_data["TAVG"] = (weather_data["TMAX"] + weather_data["TMIN"]) / 2.0
-    tav = float(weather_data["TAVG"].mean())
-
-    monthly_temps = weather_data.groupby(["YEAR", "MM"])["TAVG"].mean().reset_index()
-    annual_amps = monthly_temps.groupby("YEAR")["TAVG"].agg(lambda x: x.max() - x.min()).reset_index()
-    amp = float(annual_amps["TAVG"].mean())
+    from .weather_format import tav_amp_from_frame
+    tav, amp = tav_amp_from_frame(weather_data)
 
     lines = [
         f"$WEATHER DATA: ERA5-LAND  (Point ID: {point_id})",

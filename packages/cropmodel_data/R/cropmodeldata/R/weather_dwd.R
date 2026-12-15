@@ -152,11 +152,8 @@ DWD_STATION_DESC <- "KL_Tageswerte_Beschreibung_Stationen.txt"
 # --- .WTH writer (shared format with the other weather modules) ---------------
 .dwd_write_wth <- function(df, pid, lat, lon, elev, output_dir, allow_temperature_inversion = FALSE) {
   df <- weather_validate_daily_forcing(df, allow_temperature_inversion = allow_temperature_inversion)
-  tavg <- (df$TMAX + df$TMIN) / 2
-  tav <- mean(tavg, na.rm = TRUE)
-  mon <- tapply(tavg, list(df$YEAR, df$MM), mean, na.rm = TRUE)
-  amps <- apply(mon, 1, function(r) { r <- r[is.finite(r)]; if (length(r)) max(r) - min(r) else NA })
-  amp <- mean(amps, na.rm = TRUE)
+  ta <- .wth_tav_amp(df$YEAR, df$MM, (df$TMAX + df$TMIN) / 2)
+  tav <- ta[["tav"]]; amp <- ta[["amp"]]
   header <- sprintf(
     "$WEATHER DATA: DWD (Point ID: %s)\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
     pid, .format_wth_station("DWD", lat, lon, elev, tav, amp, 2.0, 10.0))

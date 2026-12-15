@@ -9,6 +9,7 @@
 # GridMET docs: https://www.climatologylab.org/gridmet.html
 # Data URL base: http://www.northwestknowledge.net/metdata/data/
 
+from .weather_format import tav_amp
 from .weather_format import format_wth_value, wind_run
 
 import gc
@@ -63,20 +64,19 @@ _GRIDMET_NETCDF_LOCK = threading.RLock()
 
 def _calc_tav(tmax_arr: np.ndarray, tmin_arr: np.ndarray,
               dates: pd.DatetimeIndex) -> float:
-    """Mean of daily mean temperature across the full period."""
-    return float(((tmax_arr + tmin_arr) / 2.0).mean())
+    """Annual mean temperature (shared definition, see weather_format.tav_amp)."""
+    dates = pd.DatetimeIndex(dates)
+    return tav_amp(dates.year, dates.month, (np.asarray(tmax_arr) + np.asarray(tmin_arr)) / 2.0)[0]
 
 
 def _calc_amp(tmax_arr: np.ndarray, tmin_arr: np.ndarray,
               dates: pd.DatetimeIndex) -> float:
-    """Mean annual range of monthly temperatures, in degrees C.
+    """Annual temperature amplitude in degrees C (see weather_format.tav_amp).
 
-    DSSAT STEMP divides TAMP by two internally. Match the Daymet, POWER,
-    and AgERA5 writers; do not halve the range again at serialization.
+    DSSAT STEMP divides TAMP by two internally; do not halve the range here.
     """
-    df = pd.DataFrame({"tavg": (tmax_arr + tmin_arr) / 2.0}, index=dates)
-    monthly = df.groupby([df.index.year, df.index.month])["tavg"].mean()
-    return float(monthly.groupby(level=0).agg(lambda x: x.max() - x.min()).mean())
+    dates = pd.DatetimeIndex(dates)
+    return tav_amp(dates.year, dates.month, (np.asarray(tmax_arr) + np.asarray(tmin_arr)) / 2.0)[1]
 
 
 def _validate_gridmet_nc(path: str, abbrev: str) -> bool:

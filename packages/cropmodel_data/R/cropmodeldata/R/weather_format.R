@@ -104,3 +104,31 @@
   }
   out
 }
+
+# TAV / AMP climate summaries -------------------------------------------------
+# Mirrors weather_format.py:tav_amp. DSSAT reads TAV (annual mean temperature)
+# and AMP (range between the warmest and coldest monthly mean; STEMP halves it
+# internally). Only complete years (12 months with >= min_days_per_month valid
+# days) are used so partial first/last years cannot bias AMP low; without one
+# the 12 climatological monthly means are used, and with fewer than 12
+# calendar months the mean per-year range of the available months.
+.wth_tav_amp <- function(year, month, tavg, min_days_per_month = 20L) {
+  ok <- is.finite(tavg)
+  year <- as.integer(year[ok]); month <- as.integer(month[ok]); tavg <- as.numeric(tavg[ok])
+  if (!length(tavg)) return(c(tav = NA_real_, amp = NA_real_))
+  key <- paste(year, month)
+  mon <- data.frame(year = tapply(year, key, `[`, 1), month = tapply(month, key, `[`, 1),
+                    mean = tapply(tavg, key, mean), count = tapply(tavg, key, length))
+  valid <- mon[mon$count >= min_days_per_month, , drop = FALSE]
+  months_per_year <- tapply(valid$month, valid$year, function(m) length(unique(m)))
+  full <- as.integer(names(months_per_year)[months_per_year == 12])
+  if (length(full)) {
+    v <- valid[valid$year %in% full, , drop = FALSE]
+    ranges <- tapply(v$mean, v$year, function(x) max(x) - min(x))
+    return(c(tav = mean(tavg[year %in% full]), amp = mean(ranges)))
+  }
+  clim <- tapply(valid$mean, valid$month, mean)
+  if (length(clim) == 12) return(c(tav = mean(clim), amp = max(clim) - min(clim)))
+  ranges <- tapply(mon$mean, mon$year, function(x) max(x) - min(x))
+  c(tav = mean(tavg), amp = mean(ranges))
+}
