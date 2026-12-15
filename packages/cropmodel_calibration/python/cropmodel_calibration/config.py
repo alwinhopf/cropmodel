@@ -229,6 +229,12 @@ def validate_config(cfg: dict) -> dict:
             f"'{late_series_policy}' is not one of ['carry_forward', 'missing']."
         )
 
+    try:
+        from .objective import _autocorr_settings
+        _autocorr_settings(cfg)
+    except ValueError as exc:
+        errors.append(str(exc))
+
     backend = str((cfg.get("execution", {}) or {}).get("backend", "native")).lower()
     if backend not in EXECUTION_BACKENDS:
         errors.append(f"execution.backend '{backend}' is not one of {sorted(EXECUTION_BACKENDS)}.")

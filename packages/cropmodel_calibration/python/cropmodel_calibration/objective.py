@@ -85,13 +85,29 @@ def metrics(obs, sim) -> dict:
 
 
 def _sigma(user_var: str, obs_value: float, cfg: dict) -> float:
-    spec = (cfg.get("objective", {}).get("error_model", {}) or {}).get(user_var)
+    ocfg = cfg.get("objective", {}) or {}
+    spec = (ocfg.get("error_model", {}) or {}).get(user_var)
     if spec is None:
         sigma = max(abs(0.10 * obs_value), 1e-6)          # default: 10% relative
     elif str(spec.get("type", "relative")) == "relative":
         sigma = max(abs(float(spec["value"]) * obs_value), 1e-6)
     else:
         sigma = float(spec["value"])
+
+    # Optional absolute floor (error_model.<var>.floor or objective.sigma_floor).
+    # A purely relative error collapses near zero, e.g. early-season LAI 0.01
+    # gets sigma 0.001 and can dominate the fit; a floor in the observation's
+    # units states the smallest uncertainty the measurement method supports.
+    floor = None
+    if isinstance(spec, dict):
+        floor = spec.get("floor", spec.get("min"))
+    floors = ocfg.get("sigma_floor")
+    if floor is None and isinstance(floors, dict):
+        floor = floors.get(user_var, floors.get("default"))
+    elif floor is None and floors is not None and not isinstance(floors, dict):
+        floor = floors
+    if floor is not None:
+        sigma = max(sigma, float(floor))
 
     # Optional model discrepancy: observations can be precise while the selected
     # DSSAT module is still structurally imperfect, especially for new species.
@@ -485,39 +501,91 @@ def build_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.Dat
         df["weight"] = df["user_var"].map(lambda v: float(wts.get(v, 1.0)))
 
     df["resid"] = df["sim"] - df["obs"]
-    if cfg.get("objective", {}).get("obs_autocorr", False):
-        df = _downweight_autocorr(df)
+    if _autocorr_settings(cfg) is not None:
+        df = _downweight_autocorr(df, cfg)
     return df
 
 
-def _downweight_autocorr(df: pd.DataFrame) -> pd.DataFrame:
-    """Down-weight dense time-series for serial correlation (``obs_autocorr: true``).
+DEFAULT_AUTOCORR_DAYS = 14.0   # VERIFY: study-specific decorrelation time
 
-    Consecutive daily LAI/biomass points are *not* independent measurements: if the
-    model is too high on day 50 it is almost certainly too high on day 51. Treating
-    every day as a fresh observation makes a long time-series dominate one-off
-    scalars like grain yield. For each ``(experiment, variable, treatment)`` series
-    we estimate a lag-1 autocorrelation ``rho`` and shrink every point's weight by
-    the AR(1) effective-sample-size factor ``(1 - rho) / (1 + rho)`` — so a strongly
-    correlated 100-point series counts for only a handful of *effective* points.
+
+def _autocorr_settings(cfg: dict) -> dict | None:
+    """Parse ``objective.obs_autocorr`` (``true``, ``{rho: …}`` or ``{correlation_days: …}``)."""
+    raw = (cfg.get("objective", {}) or {}).get("obs_autocorr", False)
+    if raw is True:
+        return {"correlation_days": DEFAULT_AUTOCORR_DAYS}
+    if not raw:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("objective.obs_autocorr must be true/false or a mapping")
+    if raw.get("enabled", True) is False:
+        return None
+    if "rho" in raw:
+        rho = float(raw["rho"])
+        if not 0.0 <= rho < 1.0:
+            raise ValueError("objective.obs_autocorr.rho must be in [0, 1)")
+        return {"rho": rho}
+    days = float(raw.get("correlation_days", DEFAULT_AUTOCORR_DAYS))
+    if not np.isfinite(days) or days <= 0:
+        raise ValueError("objective.obs_autocorr.correlation_days must be positive")
+    return {"correlation_days": days}
+
+
+def _series_rho(dates: pd.Series, settings: dict) -> float:
+    if "rho" in settings:
+        return float(settings["rho"])
+    days = pd.to_datetime(dates, errors="coerce").dropna().sort_values()
+    gaps = days.diff().dt.total_seconds().dropna().to_numpy() / 86400.0
+    gaps = gaps[gaps > 0]
+    if gaps.size == 0:
+        return 0.0
+    return float(np.exp(-float(np.median(gaps)) / settings["correlation_days"]))
+
+
+def _downweight_autocorr(df: pd.DataFrame, cfg: dict | None = None) -> pd.DataFrame:
+    """Down-weight dense time-series for serial correlation (``obs_autocorr``).
+
+    Consecutive LAI/biomass observations are not independent: if the model is
+    too high on day 50 it is almost certainly too high on day 51. Each
+    ``(experiment, variable, treatment)`` series is shrunk by the AR(1)
+    effective-sample-size factor ``(1 - rho) / (1 + rho)``.
+
+    ``rho`` depends only on the observation dates and configuration, never on
+    the candidate's residuals: ``rho = exp(-median gap / correlation_days)``,
+    or a fixed ``obs_autocorr.rho``. Estimating it from each candidate's own
+    residuals made weights parameter-dependent and rewarded smooth,
+    systematic errors (e.g. a lagged phenology curve) over smaller random
+    ones, so it is no longer done.
     """
+    settings = _autocorr_settings(cfg or {"objective": {"obs_autocorr": True}})
+    if settings is None:
+        return df
     df = df.copy()
     ts = df[df["kind"] == "timeseries"]
     for (_exp, _uv, _trt), g in ts.groupby(["exp_id", "user_var", "treatment"]):
         if len(g) < 3:
             continue
-        # Estimate serial dependence from model residuals, not from the crop's
-        # naturally monotonic observed trajectory.
-        x = g.sort_values("date")["resid"].to_numpy(dtype=float)
-        x = x - x.mean()
-        denom = float(np.sum(x * x))
-        if denom <= 0:
-            continue
-        rho = float(np.sum(x[:-1] * x[1:]) / denom)
-        rho = min(max(rho, 0.0), 0.99)          # only down-weight positive correlation
+        rho = min(max(_series_rho(g["date"], settings), 0.0), 0.99)
         factor = (1.0 - rho) / (1.0 + rho)
         df.loc[g.index, "weight"] = df.loc[g.index, "weight"] * factor
     return df
+
+
+def _metrics_by(resid: pd.DataFrame, by):
+    """Goodness-of-fit metrics on real simulations only.
+
+    Rows whose simulation was missing carry a synthetic penalty value in
+    ``sim``; they drive the score but would corrupt RMSE/EF/d/R², so they are
+    excluded here and reported as ``n_missing`` instead.
+    """
+    missing = resid.get("missing_simulation", pd.Series(False, index=resid.index)).astype(bool)
+    out = {}
+    for key, g in resid.groupby(by):
+        real = g[~missing.loc[g.index]]
+        m = metrics(real["obs"], real["sim"])
+        m["n_missing"] = int(missing.loc[g.index].sum())
+        out[key] = m
+    return out
 
 
 @dataclass
@@ -556,7 +624,7 @@ def score(results: dict, obs_table: pd.DataFrame, cfg: dict) -> ObjectiveResult:
             score=float("inf"),
             loglik=float("-inf"),
             residuals=resid,
-            per_var={uv: metrics(g["obs"], g["sim"]) for uv, g in resid.groupby("user_var")},
+            per_var=_metrics_by(resid, "user_var"),
             per_exp_var=pd.DataFrame(),
         )
     if missing_mask.any():
@@ -606,6 +674,9 @@ def score(results: dict, obs_table: pd.DataFrame, cfg: dict) -> ObjectiveResult:
         for uv, g in resid.groupby("user_var"):
             sc += float(wts.get(uv, 1.0)) * _group_loss(g, cfg)
 
+    # max_bias_penalty shapes the optimiser SCORE only. It is deliberately not
+    # added to ``loglik``: a hand-tuned penalty is not part of the error model,
+    # so Bayesian engines (mcmc, dream, smc_pf, abc_smc, ...) ignore it.
     penalty_cfg = (cfg.get("objective", {}) or {}).get("max_bias_penalty", {}) or {}
     if penalty_cfg:
         variable = str(penalty_cfg.get("variable", "anthesis"))
@@ -620,14 +691,10 @@ def score(results: dict, obs_table: pd.DataFrame, cfg: dict) -> ObjectiveResult:
                 power = float(penalty_cfg.get("power", 2.0))
                 sc += lam * float((excess / max(sigma, 1e-12)) ** power)
 
-    per_var = {uv: metrics(g["obs"], g["sim"]) for uv, g in resid.groupby("user_var")}
-    try:
-        pev = (resid.groupby(["exp_id", "user_var"])
-               .apply(lambda g: pd.Series(metrics(g["obs"], g["sim"])), include_groups=False)
-               .reset_index())
-    except TypeError:
-        pev = (resid.groupby(["exp_id", "user_var"])
-               .apply(lambda g: pd.Series(metrics(g["obs"], g["sim"])))
-               .reset_index())
+    per_var = _metrics_by(resid, "user_var")
+    pev = pd.DataFrame(
+        [{"exp_id": exp, "user_var": uv, **m}
+         for (exp, uv), m in _metrics_by(resid, ["exp_id", "user_var"]).items()]
+    )
     return ObjectiveResult(score=float(sc), loglik=loglik, residuals=resid,
                            per_var=per_var, per_exp_var=pev)

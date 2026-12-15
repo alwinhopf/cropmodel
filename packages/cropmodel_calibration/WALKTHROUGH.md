@@ -304,7 +304,20 @@ Extra options:
 
 - `weights: { LAI: 1.0, grain_yield: 2.0 }` — make some variables count more.
 - `obs_autocorr: true` — down-weights dense daily time-series so they don't unfairly
-  dominate one-off measurements like final yield.
+  dominate one-off measurements like final yield. Each series is shrunk by the
+  AR(1) factor `(1 - rho) / (1 + rho)` with `rho = exp(-median sampling gap /
+  correlation_days)` (default 14 days, a placeholder to set per study), or a fixed
+  `obs_autocorr: {rho: 0.5}`. The weights depend only on observation dates, so every
+  candidate is scored with the same weights. Before December 2026, Python estimated
+  `rho` from each candidate's residuals, which rewarded smooth systematic errors such
+  as a lagged phenology curve, and R estimated it from the observed trajectory.
+  Re-run calibrations that used this option.
+- `sigma_floor: {LAI: 0.2}` (or `error_model.<var>.floor`) — an absolute lower bound
+  on sigma, in the variable's units, so relative errors do not collapse near zero.
+- `max_bias_penalty` changes the optimiser score only; Bayesian engines use `loglik`
+  and ignore it.
+- Missing simulations are penalised in the score, but reported RMSE/EF/d/R² use real
+  simulations only; `n_missing` counts the excluded rows.
 
 The reported metrics per variable are the standard set: **RMSE, nRMSE%, bias (MBE),
 Willmott's d, modelling efficiency (EF), R²**.
