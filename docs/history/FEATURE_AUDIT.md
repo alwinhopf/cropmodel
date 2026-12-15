@@ -70,5 +70,5 @@ These corrections are local and require a commit/push before GitHub uses them.
 Local real-MPI execution now passes eight scenarios. New EnKF/forcing checks
 found and fixed numerical/validation defects in both languages. The expanded
 Python gate passes 592 tests; native R calibration passes 637 assertions.
-See [MPI_ASSIMILATION_VALIDATION.md](MPI_ASSIMILATION_VALIDATION.md) for results
+See [MPI_ASSIMILATION_VALIDATION.md](../validation/MPI_ASSIMILATION_VALIDATION.md) for results
 and the remaining multi-node and model-state coupling limits.
