@@ -347,16 +347,22 @@ load_existing_points <- function(input_path, output_path,
   if (!(id_col %in% names(pts_ll))) {
     pts_ll[[id_col]] <- sprintf("%08d", seq_len(nrow(pts_ll)))
   } else {
-    ids <- as.character(pts_ll[[id_col]])
+    ids <- .point_id_strings(pts_ll[[id_col]])
     bad <- is.na(ids) | ids == "" | duplicated(ids)
     if (any(bad)) {
       message("ID column exists but has NA/blank/duplicates; regenerating sequential IDs.")
-      pts_ll[[id_col]] <- sprintf("%08d", seq_len(nrow(pts_ll)))
+      new_ids <- sprintf("%08d", seq_len(nrow(pts_ll)))
     } else if (all(grepl("^\\d{1,8}$", ids))) {
-      pts_ll[[id_col]] <- sprintf("%08d", as.integer(ids))
+      new_ids <- sprintf("%08d", as.integer(ids))
     } else {
-      pts_ll[[id_col]] <- sprintf("%08d", match(ids, unique(ids)))
+      new_ids <- sprintf("%08d", match(ids, unique(ids)))
     }
+    # Keep user-supplied identifiers so results can be joined back to the
+    # source fields after IDs are padded, remapped or regenerated.
+    if (!("ORIG_ID" %in% names(pts_ll)) && !identical(new_ids, ids)) {
+      pts_ll[["ORIG_ID"]] <- ids
+    }
+    pts_ll[[id_col]] <- new_ids
   }
   
   dir.create(dirname(output_path), recursive = TRUE, showWarnings = FALSE)
@@ -372,6 +378,24 @@ load_existing_points <- function(input_path, output_path,
 
 #' Extend a .WTH file to target_end_year by repeating a historic reference block
 #'
+
+# User point IDs as text; integral numbers are written without a decimal or
+# exponent (105.0 -> "105", 1e5 -> "100000"), matching the Python loader.
+.point_id_strings <- function(values) {
+  if (is.factor(values)) values <- as.character(values)
+  if (is.numeric(values)) {
+    out <- rep(NA_character_, length(values))
+    finite <- is.finite(values)
+    integral <- finite & values == round(values)
+    out[integral] <- sprintf("%.0f", values[integral])
+    out[finite & !integral] <- as.character(values[finite & !integral])
+    return(out)
+  }
+  out <- trimws(as.character(values))
+  out[out %in% c("", "NA", "NaN", "nan", "None", "<NA>")] <- NA_character_
+  out
+}
+
 #' @export
 extend_weather_repeat_single_ignore_partial <- function(f,
                                                         ref_start_year,

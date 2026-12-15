@@ -14,3 +14,23 @@ test_that("sampling identity and support survive existing-point loading", {
   unlink(file.path(tmp,"samples.sampling.json"))
   expect_error(load_existing_points(source,dest),"both cell support")
 })
+
+test_that("user point IDs are kept in ORIG_ID when padded or remapped", {
+  tmp <- tempfile(); dir.create(tmp)
+  on.exit(unlink(tmp, recursive=TRUE), add=TRUE)
+  load_ids <- function(ids, name) {
+    source <- file.path(tmp, paste0(name, ".gpkg"))
+    pts <- sf::st_as_sf(data.frame(ID=ids, x=-93 - seq_along(ids)/10, y=42),
+                        coords=c("x","y"), crs=4326)
+    sf::st_write(pts, source, quiet=TRUE)
+    load_existing_points(source, file.path(tmp, paste0(name, "_out.gpkg")))
+  }
+  got <- load_ids(c(105, 7, 1e5), "numeric")
+  expect_identical(got$ID, c("00000105", "00000007", "00100000"))
+  expect_identical(got$ORIG_ID, c("105", "7", "100000"))
+  got <- load_ids(c("F-12", "F-3", "F-7"), "text")
+  expect_identical(got$ID, c("00000001", "00000002", "00000003"))
+  expect_identical(got$ORIG_ID, c("F-12", "F-3", "F-7"))
+  got <- load_ids(c("00000001", "00000002"), "canonical")
+  expect_false("ORIG_ID" %in% names(got))
+})

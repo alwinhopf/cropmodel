@@ -13,6 +13,22 @@ import time
 from pathlib import Path
 
 
+# Set for a worker that must create its own session because the interpreter
+# cannot pass POSIX_SPAWN_SETSID (e.g. python-build-standalone/uv builds that
+# were compiled against an old glibc). The worker removes it before exec.
+WORKER_SETSID_ENV = "CROPMODEL_WORKER_SETSID"
+
+
+def _spawn_worker(argv, env, actions):
+    """Start the fresh worker interpreter in a new session without forking."""
+    env.pop(WORKER_SETSID_ENV, None)
+    try:
+        return os.posix_spawn(sys.executable, argv, env, file_actions=actions, setsid=True)
+    except NotImplementedError:
+        env[WORKER_SETSID_ENV] = "1"
+        return os.posix_spawn(sys.executable, argv, env, file_actions=actions)
+
+
 def execute(command, directory, timeout, env=None, lock_stream=None):
     log = Path(directory) / 'execution.log'
     with log.open('w', encoding='utf-8') as stream:
@@ -31,9 +47,9 @@ def execute(command, directory, timeout, env=None, lock_stream=None):
             worker = Path(__file__).with_name('_posix_worker.py')
             argv = [sys.executable, str(worker), str(Path(directory).resolve()),
                     str(descriptor if descriptor is not None else -1), *map(str, command)]
+            spawn_env = dict(os.environ) if env is None else dict(env)
             try:
-                pid = os.posix_spawn(sys.executable, argv, dict(os.environ) if env is None else env,
-                                     file_actions=actions, setsid=True)
+                pid = _spawn_worker(argv, spawn_env, actions)
             finally:
                 if descriptor is not None:
                     os.close(descriptor)
@@ -45,6 +61,10 @@ def execute(command, directory, timeout, env=None, lock_stream=None):
                     break
                 if time.monotonic() >= deadline:
                     try: os.killpg(pid, signal.SIGKILL)
+                    except ProcessLookupError: pass
+                    # A worker started without POSIX_SPAWN_SETSID may not have
+                    # created its own session yet; kill it directly as well.
+                    try: os.kill(pid, signal.SIGKILL)
                     except ProcessLookupError: pass
                     os.waitpid(pid, 0)
                     raise TimeoutError(f'Model timeout after {timeout}s; see {log}')
