@@ -8,6 +8,7 @@
 # Run: python -m pytest tests/test_comprehensive.py -v
 # ---------------------------------------------------------------------------
 
+import pathlib
 import os
 import sys
 import tempfile
@@ -481,7 +482,7 @@ class TestComprehensive(unittest.TestCase):
         self.assertTrue(os.path.exists(out_csv))
         sol_path = os.path.join(out_sol_dir, "TEST_1.SOL")
         self._assert_sol_valid(sol_path)
-        sol_lines = open(sol_path, encoding="utf-8").read().splitlines()
+        sol_lines = pathlib.Path(sol_path).read_text(encoding="utf-8").splitlines()
         site_idx = next(i for i, l in enumerate(sol_lines) if l.startswith("@SITE")) + 1
         self.assertAlmostEqual(float(sol_lines[site_idx][25:33]), 40.0, places=3)
         self.assertAlmostEqual(float(sol_lines[site_idx][34:42]), -90.0, places=3)
@@ -561,7 +562,7 @@ class TestComprehensive(unittest.TestCase):
         self.assertTrue(os.path.exists(out_csv))
         sol_path = os.path.join(out_sol_dir, "TEST_1.SOL")
         self._assert_sol_valid(sol_path)
-        sol_lines = open(sol_path, encoding="utf-8").read().splitlines()
+        sol_lines = pathlib.Path(sol_path).read_text(encoding="utf-8").splitlines()
         site_idx = next(i for i, l in enumerate(sol_lines) if l.startswith("@SITE")) + 1
         self.assertAlmostEqual(float(sol_lines[site_idx][25:33]), 40.0, places=3)
         self.assertAlmostEqual(float(sol_lines[site_idx][34:42]), -90.0, places=3)
@@ -726,7 +727,7 @@ class TestComprehensive(unittest.TestCase):
         self.assertTrue(os.path.exists(out_csv))
         sol_path = os.path.join(out_sol_dir, "TEST_1.SOL")
         self._assert_sol_valid(sol_path)
-        sol_lines = open(sol_path, encoding="utf-8").read().splitlines()
+        sol_lines = pathlib.Path(sol_path).read_text(encoding="utf-8").splitlines()
         site_idx = next(i for i, l in enumerate(sol_lines) if l.startswith("@SITE")) + 1
         self.assertAlmostEqual(float(sol_lines[site_idx][25:33]), 40.0, places=3)
         self.assertAlmostEqual(float(sol_lines[site_idx][34:42]), -90.0, places=3)

@@ -18,6 +18,9 @@ from .weather_format import format_wth_station, format_wth_value, wind_run
 
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 # Preserve the established local name while using threads for network-bound
 # point requests. This also makes injected offline transports deterministic.
@@ -191,8 +194,8 @@ def _point_arrays(shapefile, id_col: str, lat_col: str, lon_col: str):
             lons = g.geometry.x.values.astype(float)
             lats = g.geometry.y.values.astype(float)
             return ids, lats, lons
-        except Exception:
-            pass
+        except (ValueError, TypeError, AttributeError) as exc:
+            _LOG.warning("Point geometry unusable (%s); falling back to %s/%s columns", exc, lat_col, lon_col)
     lats = np.array([float(r[lat_col]) for _, r in shapefile.iterrows()])
     lons = np.array([float(r[lon_col]) for _, r in shapefile.iterrows()])
     return ids, lats, lons
@@ -252,7 +255,7 @@ def _extract_chirps_v3_rain(nc_paths: list[str], ids: list[str],
                 raise ValueError("Invalid CHIRPS calendar during COG recovery")
             if vals.shape[0] != len(times):
                 vals = vals.T
-            date_codes = np.asarray([f"{t.year}{t.dayofyear:03d}" for t in times])
+            date_codes = np.asarray([f"{t.year}{t.day_of_year:03d}" for t in times])
             vals = np.where(vals <= _CHIRPS_V3_NODATA, np.nan, vals)
             for j, pid in enumerate(ids):
                 col = vals[:, j]
@@ -458,7 +461,7 @@ def _extract_point_gee(pid: str, lat: float, lon: float, year: int, product: str
 
     df_pt = pd.DataFrame(info[1:], columns=info[0])
     times = pd.to_datetime(df_pt['time'], unit='ms')
-    date_codes = [f"{t.year}{t.dayofyear:03d}" for t in times]
+    date_codes = [f"{t.year}{t.day_of_year:03d}" for t in times]
     precip = df_pt['precipitation'].astype(float).values
     precip = np.where(precip <= _CHIRPS_V3_NODATA, np.nan, precip)
 

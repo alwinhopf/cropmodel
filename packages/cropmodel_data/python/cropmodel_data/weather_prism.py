@@ -19,6 +19,9 @@ import requests
 from .weather_gridded_common import write_wth, validate_daily_forcing
 from .weather_solar import estimate_srad_bristow_campbell
 from .weather_validation import is_wth_valid
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 _PRISM_URL = "https://services.nacse.org/prism/data/get/us/4km/{var}/{yyyymmdd}"
 _VARS = {"ppt": "RAIN", "tmax": "TMAX", "tmin": "TMIN", "tdmean": "TDEW"}
@@ -172,8 +175,8 @@ def _fetch_acis_point(
                 if (isinstance(data, dict) and data.get("request") == request
                         and _complete_acis_records(data.get("data"), sdate, edate)):
                     return data["data"]
-        except Exception:
-            pass
+        except (OSError, ValueError) as exc:
+            _LOG.warning("Ignoring unreadable PRISM cache %s: %s", cache_file, exc)
 
     payload = {
         "loc": f"{lon:.4f},{lat:.4f}",
@@ -187,9 +190,12 @@ def _fetch_acis_point(
         ],
     }
 
+    last_problem = "no response"
     for attempt in range(1, max_retries + 1):
         try:
             resp = requests.post(_ACIS_GRIDDATA_URL, json=payload, timeout=60)
+            if resp.status_code != 200:
+                last_problem = f"HTTP {resp.status_code}"
             if resp.status_code == 200:
                 txt = resp.text.strip()
                 if txt:
@@ -210,10 +216,15 @@ def _fetch_acis_point(
                                 if os.path.exists(stage):
                                     os.unlink(stage)
                         return data["data"]
-        except Exception:
-            pass
+                    last_problem = "incomplete daily records"
+                else:
+                    last_problem = "empty response body"
+        except (requests.RequestException, ValueError) as exc:
+            last_problem = f"{type(exc).__name__}: {exc}"
         if attempt < max_retries:
             time.sleep(1.0 * attempt)
+    _LOG.warning("PRISM/ACIS request failed after %d attempts at (%.4f, %.4f): %s",
+                 max_retries, lat, lon, last_problem)
     return None
 
 
@@ -233,7 +244,7 @@ def _parse_acis_records(
             d = pd.to_datetime(date_str)
         except Exception:
             continue
-        date_dssat = f"{d.year}{d.dayofyear:03d}"
+        date_dssat = f"{d.year}{d.day_of_year:03d}"
 
         try:
             tmax = float(tmax_raw)

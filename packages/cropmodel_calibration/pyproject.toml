@@ -8,6 +8,8 @@ version = "0.1.0"
 description = "Monte-Carlo and Bayesian calibration framework for DSSAT-CSM (concept implementation)."
 readme = "README.md"
 requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Alwin Hopf" }]
 dependencies = [
     "cropmodel-runtime>=0.1.0",
     "cropmodel-data>=0.1.0",
@@ -21,8 +23,13 @@ dependencies = [
     "pymoo>=0.6",
 ]
 
+[project.urls]
+Homepage = "https://github.com/alwinhopf/cropmodel"
+
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
+# Compatibility aliases kept so existing `pip install ...[shared,acquire]`
+# commands keep working; they add no dependencies.
 shared = []
 acquire = []
 # Optional engines (lazy-imported only when used). The core — sampling, GLUE,
@@ -39,12 +46,15 @@ include = ["cropmodel_calibration*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "slow: long-running checks, e.g. real model binaries (deselect with -m 'not slow')",
+    "live: downloads live remote data; may use hundreds of MiB of cache",
+    "integration: external providers, services or real model installations",
+]
+addopts = "--strict-markers"
 pythonpath = ["python"]
 filterwarnings = [
     "ignore:numpy.ndarray size changed:RuntimeWarning",
-]
-markers = [
-    "slow: end-to-end tests that invoke the DSSAT binary (deselect with -m 'not slow')",
 ]
 
 [project.scripts]

@@ -80,7 +80,7 @@ def estimate_srad_bristow_campbell(
         else:
             dt = pd.DatetimeIndex(pd.to_datetime(s))
 
-    doy = dt.dayofyear.values
+    doy = dt.day_of_year.values
     months = dt.month.values
 
     # Diurnal temperature range: Delta_T(t) = Tmax(t) - [Tmin(t) + Tmin(t+1)] / 2

@@ -51,12 +51,12 @@ def test_bristow_campbell_physical_bounds():
     dates = pd.date_range("2020-01-01", "2020-12-31", freq="D")
     n = len(dates)
     # Realistic seasonal temperatures with diurnal range 4 to 20 C
-    tmax = 20.0 + 10.0 * np.sin(2.0 * np.pi * dates.dayofyear / 365.0)
+    tmax = 20.0 + 10.0 * np.sin(2.0 * np.pi * dates.day_of_year / 365.0)
     tmin = tmax - np.linspace(4.0, 20.0, n)
 
     for lat in [-45.0, -15.0, 0.0, 30.0, 50.0]:
         rs = estimate_srad_bristow_campbell(dates, tmax, tmin, lat)
-        ra, _ = extraterrestrial_radiation(lat, dates.dayofyear.values)
+        ra, _ = extraterrestrial_radiation(lat, dates.day_of_year.values)
 
         assert np.all(np.isfinite(rs))
         assert np.all(rs >= 0.0)

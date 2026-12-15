@@ -66,7 +66,7 @@ def write_daycent_weather(df, path, driver=0, full_years=True):
     lines = []
     for r in df.itertuples():
         d = pd.Timestamp(r.date)
-        values = [d.day, d.month, d.year, d.dayofyear, r.tmax_c, r.tmin_c, r.rain_mm / 10]
+        values = [d.day, d.month, d.year, d.day_of_year, r.tmax_c, r.tmin_c, r.rain_mm / 10]
         if driver == 1:
             values += [r.radiation_mj_m2 / .04184, r.relative_humidity_percent, r.wind_m_s / .44704]
         elif driver == 4:
@@ -85,7 +85,7 @@ def read_daycent_weather(path, driver=0, full_years=True):
         raise ValueError('Weather column count differs from explicit driver')
     df.columns = columns
     df['date'] = pd.to_datetime(df[['year', 'month', 'day']], errors='coerce')
-    if not (df.date.dt.dayofyear == df.doy).all():
+    if not (df.date.dt.day_of_year == df.doy).all():
         raise ValueError('Inconsistent DayCent day-of-year')
     df.rain_mm *= 10
     if driver == 1:

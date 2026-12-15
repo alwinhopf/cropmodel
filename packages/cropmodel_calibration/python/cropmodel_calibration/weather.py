@@ -62,7 +62,7 @@ _POWER_MAP = {
 
 
 def _yyddd(d: pd.Timestamp) -> str:
-    return f"{d.year % 100:02d}{d.dayofyear:03d}"
+    return f"{d.year % 100:02d}{d.day_of_year:03d}"
 
 
 def write_wth(path: str | Path, station: str, lat: float, lon: float,
@@ -153,9 +153,9 @@ def fill_gap(df: pd.DataFrame, end_date, *, method: str = "none",
     future = pd.date_range(last + pd.Timedelta(days=1), end_date, freq="D")
     rows = []
     if method == "climatology":
-        doy_mean = df.groupby(df["date"].dt.dayofyear)[WTH_COLS].mean()
+        doy_mean = df.groupby(df["date"].dt.day_of_year)[WTH_COLS].mean()
         for d in future:
-            base = doy_mean.reindex([d.dayofyear]).iloc[0] if d.dayofyear in doy_mean.index else df[WTH_COLS].mean()
+            base = doy_mean.reindex([d.day_of_year]).iloc[0] if d.day_of_year in doy_mean.index else df[WTH_COLS].mean()
             rows.append({"date": d, **{c: base.get(c, np.nan) for c in WTH_COLS}})
     elif method == "persistence":
         tail = df.tail(window)[WTH_COLS].mean()

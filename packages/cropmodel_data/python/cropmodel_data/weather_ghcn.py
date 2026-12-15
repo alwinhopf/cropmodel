@@ -108,7 +108,7 @@ def _fetch_station(sid: str, start_year: int, end_year: int) -> pd.DataFrame:
         return pd.DataFrame()
     dts = pd.to_datetime(df["DATE"], errors="coerce")
     out = pd.DataFrame({
-        "DATE": [f"{d.year}{d.dayofyear:03d}" for d in dts],
+        "DATE": [f"{d.year}{d.day_of_year:03d}" for d in dts],
         "YEAR": dts.dt.year.values, "MM": dts.dt.month.values,
         "SRAD": -99.0,
         "TMAX": pd.to_numeric(df["TMAX"], errors="coerce").values,

@@ -133,7 +133,7 @@ def _download_nc(url: str, dest: str, abbrev: str, timeout: int = 3600) -> bool:
         if os.path.exists(tmp_dest):
             try:
                 os.remove(tmp_dest)
-            except Exception:
+            except OSError:
                 pass
         return False
 

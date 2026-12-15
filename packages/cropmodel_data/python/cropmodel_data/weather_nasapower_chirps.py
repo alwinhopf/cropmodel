@@ -177,7 +177,7 @@ def _extract_chirps_rain(nc_paths: list, ids: list, lats: np.ndarray,
             )  # dims: (time, points)
             vals = sel.values  # (ntime, npoints)
             times = pd.to_datetime(ds["time"].values)
-            date_codes = [f"{t.year}{t.dayofyear:03d}" for t in times]
+            date_codes = [f"{t.year}{t.day_of_year:03d}" for t in times]
 
             vals = np.where(vals <= _CHIRPS_NODATA, np.nan, vals)
             date_codes = np.asarray(date_codes)

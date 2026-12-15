@@ -252,7 +252,7 @@ def extract_netcdf_series(path, aliases, ids, lats, lons,
         vals = np.asarray(sel.transpose("time", "points").values)
         height = wind_height_m if wind_height_m is not None else da.attrs.get("height_m", da.attrs.get("height"))
         vals = convert_units(vals, units, kind, wind_height_m=height)
-        date_codes = [f"{t.year}{t.dayofyear:03d}" for t in times]
+        date_codes = [f"{t.year}{t.day_of_year:03d}" for t in times]
         for j, pid in enumerate(ids):
             col = vals[:, j]
             good = np.isfinite(col)
@@ -316,7 +316,7 @@ def process_local_netcdf_weather(shapefile, start_year, end_year, output_dir,
             expected_end = pd.Timestamp(end_year, 12, 31)
             if end_year == date.today().year:
                 expected_end = pd.Timestamp(date.today())
-            expected = {f"{d.year}{d.dayofyear:03d}" for d in
+            expected = {f"{d.year}{d.day_of_year:03d}" for d in
                         pd.date_range(pd.Timestamp(start_year, 1, 1), expected_end, freq="D")}
             for required in ("TMAX", "TMIN", "RAIN", "SRAD"):
                 actual = set(cols[required].dropna().index.astype(str))

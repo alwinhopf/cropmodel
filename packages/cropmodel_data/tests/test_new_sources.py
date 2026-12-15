@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import pathlib
 import math
 import os
 import sys
@@ -62,7 +63,7 @@ def test_setup_cds_credentials_writes_temp_cdsapirc():
         with tempfile.TemporaryDirectory() as work:
             rc = os.path.join(work, ".cdsapirc")
             meta = setup_cds_credentials(token="dummy-token", rc_path=rc, overwrite=True, prompt=False)
-            text = open(rc, encoding="utf-8").read()
+            text = pathlib.Path(rc).read_text(encoding="utf-8")
             assert "url: https://cds.climate.copernicus.eu/api" in text
             assert "key: dummy-token" in text
             assert meta["path"] == rc
@@ -410,14 +411,14 @@ def test_gridded_weather_writer_and_unit_helpers():
     from cropmodel_data import weather_gridded_common as g
     dates = pd.date_range("2001-01-01", "2001-12-31", freq="D")
     df = pd.DataFrame({
-        "DATE": [f"{d.year}{d.dayofyear:03d}" for d in dates],
+        "DATE": [f"{d.year}{d.day_of_year:03d}" for d in dates],
         "YEAR": dates.year, "MM": dates.month,
         "SRAD": 18.0, "TMAX": 25.0, "TMIN": 12.0, "RAIN": 2.0,
         "TDEW": 9.0, "RH2M": 70.0, "WIND": 2.0,
     })
     with tempfile.TemporaryDirectory() as work:
         g.write_wth(df, "WX1", 35.0, -90.0, work, "TESTGRID", "TGRD")
-        text = open(os.path.join(work, "WX1.WTH")).read()
+        text = pathlib.Path(os.path.join(work, "WX1.WTH")).read_text()
         assert "$WEATHER DATA: TESTGRID" in text and "@  DATE" in text
     assert abs(g.convert_units(np.array([300.0]), "K", "temp")[0] - 26.85) < 1e-6
     assert abs(g.convert_units(np.array([100.0]), "W m-2", "srad")[0] - 8.64) < 1e-6
@@ -454,10 +455,10 @@ def test_ssks_passthrough_in_sol_writer():
     with tempfile.TemporaryDirectory() as work:
         sg._format_dssat_sol_file(pd.DataFrame([{**base, "SSKS": 12.3}]), work,
                                   source_name="Test", source_tag="ssks")
-        with_ssks = open(os.path.join(work, "SK1.SOL")).read()
+        with_ssks = pathlib.Path(os.path.join(work, "SK1.SOL")).read_text()
         sg._format_dssat_sol_file(pd.DataFrame([base]), work,
                                   source_name="Test", source_tag="tex")
-        without = open(os.path.join(work, "SK1.SOL")).read()
+        without = pathlib.Path(os.path.join(work, "SK1.SOL")).read_text()
     assert " 12.3 " in with_ssks, "source SSKS not honored"
     assert " 12.3 " not in without, "texture fallback should not equal source SSKS"
 
@@ -573,7 +574,7 @@ def test_agmip_wrapper_maps_external_sol_profiles():
         assert mapping.loc[0, "SOURCE_SOIL_ID"] == "AGMIP002"
         out = os.path.join(out_dir, "00000007.SOL")
         assert os.path.exists(out)
-        text = open(out, encoding="latin-1").read()
+        text = pathlib.Path(out).read_text(encoding="latin-1")
         assert text.startswith("*00000007")
 
 
@@ -593,7 +594,7 @@ def test_isdasoil_back_transform_and_writer():
     })
     with tempfile.TemporaryDirectory() as work:
         g._write_sol(prof, work)
-        txt = open(os.path.join(work, "X.SOL")).read()
+        txt = pathlib.Path(os.path.join(work, "X.SOL")).read_text()
         assert "Africa iSDAsoil" in txt and "@  SLB" in txt
 
 
@@ -602,7 +603,7 @@ def test_xavier_no_srad_conversion_and_writer():
     # Xavier Rs is already MJ/m2/day -> the writer must NOT scale it.
     dates = pd.date_range("2015-01-01", "2015-12-31", freq="D")
     df = pd.DataFrame({
-        "DATE": [f"{d.year}{d.dayofyear:03d}" for d in dates],
+        "DATE": [f"{d.year}{d.day_of_year:03d}" for d in dates],
         "YEAR": dates.year, "MM": dates.month,
         "SRAD": 22.0, "TMAX": 32.0, "TMIN": 22.0, "RAIN": 3.0,
         "TDEW": 20.0, "RH2M": 75.0, "WIND": 2.5,
@@ -662,7 +663,7 @@ def test_eobs_tdew_from_rh_and_writer():
     # Writer: synthetic 1-year frame -> well-formed .WTH with the qq->MJ already applied.
     dates = pd.date_range("2019-01-01", "2019-12-31", freq="D")
     df = pd.DataFrame({
-        "DATE": [f"{d.year}{d.dayofyear:03d}" for d in dates],
+        "DATE": [f"{d.year}{d.day_of_year:03d}" for d in dates],
         "YEAR": dates.year, "MM": dates.month,
         "SRAD": 15.0, "TMAX": 20.0, "TMIN": 9.0, "RAIN": 1.0,
         "TDEW": 8.0, "RH2M": 70.0, "WIND": 3.0,
@@ -692,7 +693,7 @@ def test_gnatsgo_sol_writer():
     with tempfile.TemporaryDirectory() as work:
         g._write_sol(profile, work)
         out = os.path.join(work, "00000099.SOL")
-        text = open(out).read()
+        text = pathlib.Path(out).read_text()
         assert "USA gNATSGO Soil Profiles" in text
         assert "@  SLB  SLMH  SLLL  SDUL  SSAT" in text
         # Two layers + headers; depth column shows 5 and 20.
@@ -722,25 +723,25 @@ def test_saxton_rawls_ssks_and_writers():
 
     with tempfile.TemporaryDirectory() as work:
         write_ssurgo_sol(prof, work)
-        txt = open(os.path.join(work, "P1.SOL")).read()
+        txt = pathlib.Path(os.path.join(work, "P1.SOL")).read_text()
         assert f"{ssks:6.2f}" in txt or f"{ssks:5.2f}" in txt
         assert "  1.00   -99" not in txt, "SSKS should not be missing (-99)"
 
     with tempfile.TemporaryDirectory() as work:
         write_gnatsgo_sol(prof, work)
-        txt = open(os.path.join(work, "P1.SOL")).read()
+        txt = pathlib.Path(os.path.join(work, "P1.SOL")).read_text()
         assert f"{ssks:6.2f}" in txt or f"{ssks:5.2f}" in txt
         assert "  1.00   -99" not in txt
 
     with tempfile.TemporaryDirectory() as work:
         write_isdasoil_sol(prof, work)
-        txt = open(os.path.join(work, "P1.SOL")).read()
+        txt = pathlib.Path(os.path.join(work, "P1.SOL")).read_text()
         assert f"{ssks:6.2f}" in txt or f"{ssks:5.2f}" in txt
         assert "  1.00   -99" not in txt
 
     with tempfile.TemporaryDirectory() as work:
         write_lucas_sol(prof, work)
-        txt = open(os.path.join(work, "P1.SOL")).read()
+        txt = pathlib.Path(os.path.join(work, "P1.SOL")).read_text()
         assert f"{ssks:6.2f}" in txt or f"{ssks:5.2f}" in txt
         assert "  1.00   -99" not in txt
 
@@ -853,7 +854,7 @@ def test_r_python_parity_markers():
             if rel.startswith("R/"):
                 continue  # Gracefully skip if sibling R source is not present
             pytest.fail(f"Required Python source file not found: {rel}")
-        src = open(src_path, encoding="utf-8", errors="replace").read()
+        src = pathlib.Path(src_path).read_text(encoding="utf-8", errors="replace")
         for m in markers:
             if not m:
                 continue

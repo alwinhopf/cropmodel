@@ -7,7 +7,7 @@ name = "cropmodel-data"
 version = "0.1.0"
 description = "Shared weather & soil download utilities for DSSAT gridded pipelines"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Alwin Hopf" }]
 dependencies = [
@@ -42,11 +42,12 @@ all = ["cdsapi>=0.7", "pyodbc>=4.0", "rosetta-soil==0.3.2; python_version >= '3.
 # The offline AgERA5 recovery tests exercise the lazy CDS client import with a
 # mocked client, so the test environment still needs the small cdsapi package.
 dev = ["pytest>=7.0", "cdsapi>=0.7"]
+# Compatibility aliases (no extra dependencies) for older install commands.
 apsim = []
 soilgrids = []
 
 [project.urls]
-Homepage = "https://github.com/alwinhopf/cropmodel_data"
+Homepage = "https://github.com/alwinhopf/cropmodel"
 
 # Package code lives under python/cropmodel_data
 [tool.setuptools.packages.find]
@@ -58,10 +59,12 @@ cropmodel_data = ["config.yml", "api_manifest.json", "soil_euptf_runner.R"]
 [tool.pytest.ini_options]
 pythonpath = ["python"]
 testpaths = ["tests"]
+markers = [
+    "slow: long-running checks, e.g. real model binaries (deselect with -m 'not slow')",
+    "live: downloads live remote data; may use hundreds of MiB of cache",
+    "integration: external providers, services or real model installations",
+]
+addopts = "--strict-markers"
 filterwarnings = [
     "ignore:numpy.ndarray size changed:RuntimeWarning",
-]
-markers = [
-    "live: tests that download live remote data and may use hundreds of MiB of cache",
-    "slow: native model or provider integration",
 ]

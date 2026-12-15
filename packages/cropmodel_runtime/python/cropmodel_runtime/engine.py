@@ -956,8 +956,8 @@ def _run_simulation(ID: str,
         try:
             with open(os.path.join(point_dir, "_run_error.log"), "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
-        except Exception:
-            pass
+        except OSError:
+            pass  # the message is still printed below
         print(line)
 
     try:
@@ -1077,8 +1077,8 @@ def _run_simulation(ID: str,
             try:
                 results["latitude"]  = float(points_row.get("LAT",  np.nan))
                 results["longitude"] = float(points_row.get("LONG", np.nan))
-            except Exception:
-                pass
+            except (AttributeError, TypeError, ValueError) as exc:
+                log_run_error(f"could not set grid coordinates; keeping DSSAT values ({exc})")
             fd, staged = tempfile.mkstemp(prefix=".results-", suffix=".tmp", dir=point_dir)
             os.close(fd)
             try:

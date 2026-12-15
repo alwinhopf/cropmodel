@@ -1,0 +1,11 @@
+Template inputs for cropmodel_runtime
+=====================================
+
+DSSAT-CSM model inputs in this folder (genotype files *.CUL, *.ECO and *.SPE,
+soil-parameter *.SDA files, the CO2 series CO2048.WDA, and any example
+experiments taken from the DSSAT distribution) come from DSSAT-CSM and remain
+under DSSAT-CSM's own licence terms; see https://github.com/DSSAT/dssat-csm-os
+and https://dssat.net. They are not relicensed by this project.
+
+The project's own experiment and sequence templates in this folder are
+covered by the MIT licence in the repository root (Copyright (c) 2026 Alwin Hopf).

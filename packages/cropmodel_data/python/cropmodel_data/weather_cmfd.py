@@ -216,7 +216,7 @@ def process_weather_cmfd(
             frame = frame[(frame["DT"].dt.year >= start_year) & (frame["DT"].dt.year <= end_year)]
             if frame.empty:
                 raise ValueError("No CMFD data in the requested year range.")
-            frame["DATE"] = frame["DT"].apply(lambda t: f"{t.year}{t.dayofyear:03d}")
+            frame["DATE"] = frame["DT"].apply(lambda t: f"{t.year}{t.day_of_year:03d}")
             frame["YEAR"] = frame["DT"].dt.year
             frame["MM"] = frame["DT"].dt.month
             for need in ("SRAD", "RAIN", "RH2M", "WIND", "TDEW"):

@@ -76,19 +76,19 @@ def _parse_hourly_datetime(df):
     if dt_col is not None:
         try:
             return pd.to_datetime(df[dt_col], utc=True)
-        except Exception:
+        except (ValueError, TypeError):
             pass
 
     if date_col is not None and time_col is not None:
         try:
             return pd.to_datetime(df[date_col].astype(str) + " " + df[time_col].astype(str), utc=True)
-        except Exception:
+        except (ValueError, TypeError):
             pass
 
     if date_col is not None:
         try:
             return pd.to_datetime(df[date_col], utc=True)
-        except Exception:
+        except (ValueError, TypeError):
             pass
 
     raise ValueError("Could not identify a datetime column in the ERA5-Land CSV download.")
@@ -253,7 +253,7 @@ def _aggregate_era5_land_to_daily(hourly_df, start_date_str, end_date_str, utc_o
     weather_data["DATE_obj"] = pd.to_datetime(weather_data["DATE_obj"])
     weather_data["YEAR"] = weather_data["DATE_obj"].dt.year
     weather_data["MM"] = weather_data["DATE_obj"].dt.month
-    weather_data["DOY"] = weather_data["DATE_obj"].dt.dayofyear
+    weather_data["DOY"] = weather_data["DATE_obj"].dt.day_of_year
 
     return weather_data, missing_before, missing_after
 

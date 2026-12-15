@@ -161,7 +161,7 @@ def write_daycent_schedule(header_template, path, start_year, end_year, site_fil
             date = pd.Timestamp(event['date'])
             if pd.isna(date) or not start_year <= date.year <= end_year:
                 raise ValueError('Management date is outside the schedule')
-            year, day = date.year - start_year + 1, date.dayofyear
+            year, day = date.year - start_year + 1, date.day_of_year
             if repeat < end_year - start_year + 1:
                 raise ValueError('Use rotation year/day events for repeating blocks')
         else:

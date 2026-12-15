@@ -8,6 +8,7 @@
 # cross-language section asserts the R twin carries the same API + algorithm.
 # ---------------------------------------------------------------------------
 
+import pathlib
 import math
 import os
 import sys
@@ -117,7 +118,7 @@ def test_sol_writer_roundtrip():
     prof["depth_center"] = [2.5,10,22.5,45,80,150]
     with tempfile.TemporaryDirectory() as work:
         p._format_dssat_sol_file(prof, work, source_tag="p50")
-        txt = open(os.path.join(work, "00000001.SOL")).read()
+        txt = pathlib.Path(os.path.join(work, "00000001.SOL")).read_text()
     assert "*SOILS: POLARIS v1.0" in txt
     assert "statistic=p50" in txt
     assert "@  SLB" in txt
@@ -142,7 +143,7 @@ def test_r_python_parity_markers():
     if target is None:
         pytest.skip(f"Sibling R source file not found: {rel}")
 
-    src = open(target, encoding="utf-8", errors="replace").read()
+    src = pathlib.Path(target).read_text(encoding="utf-8", errors="replace")
     for marker in ("process_soils_polaris", "POLARIS", "hydrology.cee.duke.edu",
                    "theta_r", "p50", "saxton_rawls", "ID = FALSE",
                    "POLARIS_TIMEOUT_SEC", "POLARIS_RETRIES"):

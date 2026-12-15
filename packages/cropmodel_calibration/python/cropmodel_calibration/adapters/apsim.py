@@ -25,6 +25,9 @@ from .base import AdapterSetup, SIMULATED_SCHEMA, empty_simulated
 from cropmodel_calibration.observations import Observations
 from ..spawn import SpawnResult
 from cropmodel_calibration.spawn import _effective_theta, theta_hash
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 
 def _sha1(path: Path) -> str | None:
@@ -454,8 +457,8 @@ def spawn_and_run_apsim(
                         simulated=simulated, outputs=outputs,
                         effective_theta=effective,
                     )
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - any unreadable cache means rerun
+                _LOG.warning("APSIM cache in %s is unreadable (%s); rerunning", run_dir, exc)
 
         # Remove stale outputs and success markers before retrying or bypassing cache.
         for stale in run_dir.iterdir():

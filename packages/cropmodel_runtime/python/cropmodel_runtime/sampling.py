@@ -101,7 +101,7 @@ def build_sampling_grid(points, raster_file, grid_spacing_m, classes, *,
     from rasterio.mask import mask
     from rasterio.features import geometry_mask
     from shapely.geometry import box, Point, mapping
-    from shapely.ops import transform
+    from .env_sampling import _shapely_reproject
     from pyproj import CRS, Transformer
     strategy = sampling_strategy(strategy)
     if not 0 <= min_fraction <= 1 or grid_spacing_m <= 0 or not classes:
@@ -139,7 +139,7 @@ def build_sampling_grid(points, raster_file, grid_spacing_m, classes, *,
             if cell.is_empty:
                 continue
             area = cell.area / 10000
-            raster_cell = transform(to_raster, cell)
+            raster_cell = _shapely_reproject(to_raster, cell)
             crop_xy = np.empty((0, 2)); frac = 0.; known = 0.
             try:
                 arr, affine = mask(src, [mapping(raster_cell)], crop=True, filled=False)

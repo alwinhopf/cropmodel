@@ -523,7 +523,7 @@ def _read_agera5_timeseries_csv(path: str) -> pd.DataFrame:
         elif dssat_var == "SRAD":
             values = values * 1e-6
         out[dssat_var] = values
-    out["DATE"] = [f"{d.year}{d.dayofyear:03d}" for d in out["valid_time"]]
+    out["DATE"] = [f"{d.year}{d.day_of_year:03d}" for d in out["valid_time"]]
     return out
 
 
@@ -861,7 +861,7 @@ def process_weather_agera5(
                 vals = vals - 273.15
             elif dssat_var == "SRAD":
                 vals = vals * 1e-6
-            date_codes = [f"{t.year}{t.dayofyear:03d}" for t in times]
+            date_codes = [f"{t.year}{t.day_of_year:03d}" for t in times]
             # Vectorised assignment: build a per-day dict in one pass per point.
             for j, pid in enumerate(ids):
                 col = vals[:, j]

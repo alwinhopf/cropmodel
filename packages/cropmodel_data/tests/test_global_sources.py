@@ -15,6 +15,7 @@
 #   python tests/test_global_sources.py --keep   # keep output for inspection
 # ---------------------------------------------------------------------------
 
+import pathlib
 import os
 import sys
 import argparse
@@ -160,7 +161,7 @@ def main() -> int:
         print(f"{failures} CHECK(S) FAILED. See {log} if present.")
         if os.path.exists(log):
             print("\n--- error log ---")
-            print(open(log).read())
+            print(pathlib.Path(log).read_text())
 
     if args.keep:
         print(f"\nOutput kept at: {work}")

@@ -689,7 +689,7 @@ def spawn_and_run(
         pdate = (cfg.get("_planting_dates") or {}).get(exp_id)
         if pdate is not None:
             ts = pd.Timestamp(pdate)
-            mgt_fields["PDATE"] = int(f"{ts.year % 100:02d}{ts.dayofyear:03d}")
+            mgt_fields["PDATE"] = int(f"{ts.year % 100:02d}{ts.day_of_year:03d}")
         if mgt_fields or init_updates:
             from .writers import edit_filex
             init_fields = {}

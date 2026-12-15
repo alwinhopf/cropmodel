@@ -24,6 +24,7 @@
 # isolated from the .WTH formatting (_write_wth) so the latter is unit-testable
 # with synthetic data, exactly like the AgERA5 module.
 
+import pathlib
 from .weather_format import tav_amp_from_frame
 from .weather_format import format_wth_station, format_wth_value, wind_run
 from .weather_solar import extraterrestrial_radiation
@@ -135,7 +136,7 @@ def _historical_index(cache_dir: str) -> dict:
     """Map station_id -> historical zip filename by listing the historical dir."""
     local = os.path.join(cache_dir, "_hist_index.txt")
     if os.path.exists(local) and os.path.getsize(local) > 0:
-        names = open(local, encoding="utf-8").read().splitlines()
+        names = pathlib.Path(local).read_text(encoding="utf-8").splitlines()
     else:
         import re
         r = requests.get(_DWD_KL + "historical/", timeout=120)
@@ -181,7 +182,7 @@ def _fetch_station(station_id: str, hist_name, cache_dir: str) -> pd.DataFrame:
             except Exception:  # noqa: BLE001
                 pass
         if os.path.exists(local) and os.path.getsize(local) > 0:
-            frames.append(_parse_product_zip(open(local, "rb").read()))
+            frames.append(_parse_product_zip(pathlib.Path(local).read_bytes()))
     # Recent (last ~1.5 yr) — predictable name, may not exist for closed stations.
     akt = f"tageswerte_KL_{station_id}_akt.zip"
     local_akt = os.path.join(cache_dir, akt)
@@ -193,7 +194,7 @@ def _fetch_station(station_id: str, hist_name, cache_dir: str) -> pd.DataFrame:
         except Exception:  # noqa: BLE001
             pass
     if os.path.exists(local_akt) and os.path.getsize(local_akt) > 0:
-        frames.append(_parse_product_zip(open(local_akt, "rb").read()))
+        frames.append(_parse_product_zip(pathlib.Path(local_akt).read_bytes()))
 
     frames = [f for f in frames if not f.empty]
     if not frames:
@@ -245,9 +246,9 @@ def _build_point_frame(station_daily: pd.DataFrame, lat: float,
     d = d[(d["DATE"].dt.year >= start_year) & (d["DATE"].dt.year <= end_year)]
     if d.empty:
         return d
-    doy = d["DATE"].dt.dayofyear.values
+    doy = d["DATE"].dt.day_of_year.values
     out = pd.DataFrame({
-        "DATE": [f"{t.year}{t.dayofyear:03d}" for t in d["DATE"]],
+        "DATE": [f"{t.year}{t.day_of_year:03d}" for t in d["DATE"]],
         "YEAR": d["DATE"].dt.year.values,
         "MM": d["DATE"].dt.month.values,
         "TMAX": pd.to_numeric(d.get("TXK"), errors="coerce").values,

@@ -60,7 +60,7 @@ def _expand_month_to_daily(monthly_by_var):
         for dom in range(1, ndays + 1):
             d = pd.Timestamp(year=year, month=month, day=dom)
             rows.append({
-                "DATE": f"{d.year}{d.dayofyear:03d}", "YEAR": d.year, "MM": d.month,
+                "DATE": f"{d.year}{d.day_of_year:03d}", "YEAR": d.year, "MM": d.month,
                 "SRAD": srad, "TMAX": tmax, "TMIN": tmin, "RAIN": rain_daily,
                 "TDEW": -99.0, "RH2M": -99.0, "WIND": wind,
             })
