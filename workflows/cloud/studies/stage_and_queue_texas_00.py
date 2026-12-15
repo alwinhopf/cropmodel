@@ -26,7 +26,9 @@ import uuid
 sys.stdout.reconfigure(line_buffering=True)
 sys.stderr.reconfigure(line_buffering=True)
 
-cloud_dir = Path(__file__).resolve().parent
+cloud_dir = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _site as site  # noqa: E402
 sys.path.insert(0, str(cloud_dir))
 
 try:
@@ -39,18 +41,18 @@ try:
 except ImportError:
     import orchestrator
 
-PROJECT_ID = "project-62485079-bc1e-47a8-bc1"
-BUCKET_NAME = "dssat-bioenergy-project-62485079-bc1e-47a8-bc1"
-REGION = "europe-west1"
-ZONE = "europe-west1-b"
+PROJECT_ID = site.PROJECT_ID
+BUCKET_NAME = site.BUCKET_NAME
+REGION = site.REGION
+ZONE = site.ZONE
 
 ACTIVE_RAINFED_WORKER_PREFIX = "^cmw-91916931957d-"
 
 SOURCE_IRR_PAYLOAD_DIR = f"gs://{BUCKET_NAME}/orchestrator/subfield_queue_c31e1a8f6837/payloads/texas_irrigated_70"
 SOURCE_RF_PAYLOAD_DIR = f"gs://{BUCKET_NAME}/orchestrator/subfield_queue_c31e1a8f6837/payloads/texas_rainfed_70"
 
-PATH_IRR_00_SQX = Path(r"C:\Users\alwin\Documents\GitHub\DSSAT-SubField-MILP-Analysis\cover_crop_project\CC000000irrigated.SQX")
-PATH_RF_00_SQX = Path(r"C:\Users\alwin\Documents\GitHub\DSSAT-SubField-MILP-Analysis\cover_crop_project\CC000000rainfed.SQX")
+PATH_IRR_00_SQX = site.WORKSPACE_ROOT / "DSSAT-SubField-MILP-Analysis" / "cover_crop_project" / "CC000000irrigated.SQX"
+PATH_RF_00_SQX = site.WORKSPACE_ROOT / "DSSAT-SubField-MILP-Analysis" / "cover_crop_project" / "CC000000rainfed.SQX"
 
 
 def build_and_upload_shard(
@@ -236,7 +238,7 @@ def main():
         print("Result:", json.dumps(result, indent=2))
 
         # 4. Update active orchestrators metadata
-        tracker_path = cloud_dir / "active_orchestrators.json"
+        tracker_path = site.TRACKER_PATH
         tracker = {}
         if tracker_path.is_file():
             try:

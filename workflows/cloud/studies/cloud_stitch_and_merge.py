@@ -15,7 +15,9 @@ import subprocess
 import sys
 import time
 
-cloud_dir = Path(__file__).resolve().parent
+cloud_dir = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _site as site  # noqa: E402
 sys.path.insert(0, str(cloud_dir))
 
 try:
@@ -23,9 +25,9 @@ try:
 except ImportError:
     import cloud_runner as cli
 
-PROJECT_ID = "project-62485079-bc1e-47a8-bc1"
-BUCKET_NAME = "dssat-bioenergy-project-62485079-bc1e-47a8-bc1"
-ZONE = "europe-west1-b"
+PROJECT_ID = site.PROJECT_ID
+BUCKET_NAME = site.BUCKET_NAME
+ZONE = site.ZONE
 
 INSTANCE_NAME = "cropmodel-merge-worker"
 
@@ -136,7 +138,7 @@ def main():
     gcloud = cli.find_gcloud_binary()
     print("Found gcloud binary:", gcloud)
 
-    script_path = cloud_dir / "merge_all_completed.sh"
+    script_path = site.STUDIES_DIR / "merge_all_completed.sh"  # generated, git-ignored
     script_path.write_text(startup_script, encoding="utf-8")
     print(f"Wrote startup script: {script_path}")
 

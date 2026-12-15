@@ -3,8 +3,8 @@
 Monitor and Retrieve Full 70-Treatment Iowa Rainfed Campaigns from Google Cloud.
 
 Watches the Cloud Orchestrator VM progress on GCS:
-- gs://dssat-bioenergy-project-62485079-bc1e-47a8-bc1/orchestrator/{orch_id}/status.json
-- gs://dssat-bioenergy-project-62485079-bc1e-47a8-bc1/orchestrator/{orch_id}/results/{job_id}/{job_id}.csv
+- gs://<bucket>/orchestrator/{orch_id}/status.json
+- gs://<bucket>/orchestrator/{orch_id}/results/{job_id}/{job_id}.csv
 
 Downloads and verifies each completed campaign (00%, 30%, 50%, 70%) to:
 results/campaigns/cloud_iowa_rainfed_70trt_{pct}/
@@ -21,7 +21,9 @@ import time
 sys.stdout.reconfigure(line_buffering=True)
 sys.stderr.reconfigure(line_buffering=True)
 
-cloud_dir = Path(__file__).resolve().parent
+cloud_dir = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _site as site  # noqa: E402
 sys.path.insert(0, str(cloud_dir))
 
 try:
@@ -29,15 +31,15 @@ try:
 except ImportError:
     import cloud_runner as cli
 
-PROJECT_ID = "project-62485079-bc1e-47a8-bc1"
-BUCKET_NAME = "dssat-bioenergy-project-62485079-bc1e-47a8-bc1"
-ZONE = "europe-west1-b"
+PROJECT_ID = site.PROJECT_ID
+BUCKET_NAME = site.BUCKET_NAME
+ZONE = site.ZONE
 
-WORKSPACE_ROOT = Path("C:/Users/alwin/Documents/GitHub")
+WORKSPACE_ROOT = site.WORKSPACE_ROOT
 SUBFIELD_ROOT = WORKSPACE_ROOT / "DSSAT-SubField-MILP-Analysis"
 CAMPAIGNS_DIR = SUBFIELD_ROOT / "results" / "campaigns"
 
-TRACKER_PATH = cloud_dir / "active_orchestrators.json"
+TRACKER_PATH = site.TRACKER_PATH
 EXPECTED_ROWS = 2419200
 EXPECTED_POINTS = 432
 EXPECTED_TRTS = 70

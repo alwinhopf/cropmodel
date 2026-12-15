@@ -1,23 +1,31 @@
 #!/usr/bin/env python3
 """
-Stage and Queue Iowa Stover Removal Campaigns (30%, 50%, 70%) on Google Cloud.
+Stage and Queue Full 70-Treatment Iowa Rainfed Campaigns (00%, 30%, 50%, 70% Stover) on Google Cloud.
 
 Iowa field characteristics:
 - 432 points from cover_crop_field_iowa_100m.shp
-- SSURGO soil profiles (432 unique profiles)
+- SSURGO soil profiles (432 unique profiles from cover_crop_field_iowa_100m_100m_SSURGO.SOL)
 - GRIDMET weather stations (432 stations, 1984-2023, 40 years)
-- Pinned study treatments: [7, 21, 35, 49, 63] (Fallow, Wheat Single, Wheat Double, Faba Single, Faba Double)
+- Full 70 treatments: list(range(1, 71))
+- Corrected October 25 templates from cover_crop_project:
+  - CC000000rainfed.SQX (0% stover)
+  - CC300000rainfed.SQX (30% stover)
+  - CC500000rainfed.SQX (50% stover)
+  - CC700000rainfed.SQX (70% stover)
 - Sequence rotation: 4 phases (S1 Maize, W1 Winter, S2 Soybean, W2 Winter), NYERS=40/39, 80 rows per treatment
-- Total rows per campaign: 432 points * 5 treatments * 80 runs = 172,800 rows
+- Total rows per campaign: 432 points * 70 treatments * 80 runs = 2,419,200 rows
 
-Sharding:
-- 2 balanced shards per campaign (216 points each)
-- Max concurrent VMs: 2 Spot c2d-highcpu-8 VMs per campaign (16 vCPUs total)
-- Orchestrator executes jobs sequentially:
-  1. iowa_rainfed_30 (~2.5 minutes)
-  2. iowa_rainfed_50 (~2.5 minutes)
-  3. iowa_rainfed_70 (~2.5 minutes)
-Total cluster runtime: ~8-10 minutes.
+Sharding & Execution:
+- 4 balanced shards per campaign (108 points each)
+- Max concurrent VMs: 4 Spot c2d-highcpu-8 VMs per campaign (32 vCPUs total)
+- 1 lightweight e2-standard-2 Orchestrator VM (2 vCPUs)
+- Total cores: 34 vCPUs <= 100 vCPU Quota
+- Total external IPs: 5 IPs <= 8 IP Quota
+- Queue execution sequence:
+  1. iowa_rainfed_70trt_00 (~16 min)
+  2. iowa_rainfed_70trt_30 (~16 min)
+  3. iowa_rainfed_70trt_50 (~16 min)
+  4. iowa_rainfed_70trt_70 (~16 min)
 """
 from __future__ import annotations
 
@@ -38,7 +46,9 @@ import geopandas as gpd
 sys.stdout.reconfigure(line_buffering=True)
 sys.stderr.reconfigure(line_buffering=True)
 
-cloud_dir = Path(__file__).resolve().parent
+cloud_dir = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _site as site  # noqa: E402
 sys.path.insert(0, str(cloud_dir))
 
 try:
@@ -51,19 +61,26 @@ try:
 except ImportError:
     import orchestrator
 
-PROJECT_ID = "project-62485079-bc1e-47a8-bc1"
-BUCKET_NAME = "dssat-bioenergy-project-62485079-bc1e-47a8-bc1"
-REGION = "europe-west1"
-ZONE = "europe-west1-b"
+PROJECT_ID = site.PROJECT_ID
+BUCKET_NAME = site.BUCKET_NAME
+REGION = site.REGION
+ZONE = site.ZONE
 
-WORKSPACE_ROOT = Path("C:/Users/alwin/Documents/GitHub")
-IOWA_BASE = WORKSPACE_ROOT / "DSSAT-SubField-MILP-Analysis" / "results" / "scientific_validation_20261018" / "pinned_campaign" / "inputs"
-IOWA_SHP = IOWA_BASE / "cover_crop_field_iowa_100m.shp"
-IOWA_SOIL = IOWA_BASE / "soil" / "cover_crop_field_iowa_100m_100m_SSURGO.SOL"
-IOWA_WEATHER_DIR = IOWA_BASE / "weather" / "cover_crop_field_iowa_100m_100m_GRIDMET"
-IOWA_BASE_SQX = IOWA_BASE / "templates" / "CC000000.SQX"
+WORKSPACE_ROOT = site.WORKSPACE_ROOT
+SUBFIELD_ROOT = WORKSPACE_ROOT / "DSSAT-SubField-MILP-Analysis"
 
-SCRATCH_DIR = Path("C:/Users/alwin/.gemini/antigravity/brain/c0ec13e5-940b-44d9-887e-78e894ac708c/scratch")
+IOWA_SHP = SUBFIELD_ROOT / "cover_crop_project" / "cover_crop_field_iowa_100m.shp"
+IOWA_SOIL = SUBFIELD_ROOT / "soil" / "cover_crop_field_iowa_100m_100m_SSURGO.SOL"
+IOWA_WEATHER_DIR = SUBFIELD_ROOT / "weather" / "cover_crop_field_iowa_100m_100m_GRIDMET"
+
+TEMPLATES = {
+    0: SUBFIELD_ROOT / "cover_crop_project" / "CC000000rainfed.SQX",
+    30: SUBFIELD_ROOT / "cover_crop_project" / "CC300000rainfed.SQX",
+    50: SUBFIELD_ROOT / "cover_crop_project" / "CC500000rainfed.SQX",
+    70: SUBFIELD_ROOT / "cover_crop_project" / "CC700000rainfed.SQX",
+}
+
+SCRATCH_DIR = site.SCRATCH_DIR
 TEXAS_POOL = SCRATCH_DIR / "texas_pool"
 
 
@@ -113,7 +130,6 @@ def get_invariant_shared_files(pool_dir: Path, shard_tar: Path) -> tuple[list[tu
         shared_files.append((rel, p))
         shared_digests[rel] = sha256_file(p)
 
-    # Ensure required root cultivars MZCER048.CUL, FBGRO048.CUL, FBGRO048.SPE are present
     for extra in ["MZCER048.CUL", "FBGRO048.CUL", "FBGRO048.SPE"]:
         ep = pool_dir / extra
         if ep.is_file() and extra not in shared_digests:
@@ -122,22 +138,6 @@ def get_invariant_shared_files(pool_dir: Path, shard_tar: Path) -> tuple[list[tu
 
     print(f"Collected and hashed {len(shared_files)} invariant shared files")
     return shared_files, shared_digests
-
-
-def make_stover_sqx(text: str, pct: int) -> str:
-    """Generate Iowa FileX template with specified stover removal percentage."""
-    # 1. Update treatments description
-    # Fixed-width FileX columns: the name grows by one char, so consume one following space.
-    text = re.sub(r"0% rem (\d+N [CN]T)( +)", lambda m: f"{pct}% rem {m.group(1)}" + m.group(2)[1:], text)
-    # 2. Update HARVEST DETAILS line 1 HBPC
-    def replace_hd(m):
-        prefix = m.group(1)
-        suffix = m.group(2)
-        return f"{prefix}{pct:>6}{suffix}"
-    text = re.sub(r"( 1 84269 GS000   -99   -99   100)\s+0( S1 - harvest 5 days before next crop)", replace_hd, text)
-    # 3. Update SIMULATION CONTROLS line 1 HA HPCNR
-    text = re.sub(r"( 1 HA\s+0 84275\s+100)\s+0", f"\\g<1>{pct:>6}", text)
-    return text
 
 
 def build_and_upload_shard(
@@ -161,9 +161,9 @@ def build_and_upload_shard(
     out_csv = f"{job_id}_{sname}.csv"
     tar_path = local_out_dir / f"{sname}.tar.gz"
     
-    # 1. Soil profiles for this shard
+    # 1. Soil profiles for this shard (normalized LF)
     shard_soil_text = soil_header + "".join(all_profiles[pid] for pid in shard_points)
-    shard_soil_bytes = shard_soil_text.encode("latin1")
+    shard_soil_bytes = shard_soil_text.encode("latin1").replace(b"\r\n", b"\n")
     soil_sha256 = hashlib.sha256(shard_soil_bytes).hexdigest()
     
     # 2. Spatial subset
@@ -171,7 +171,7 @@ def build_and_upload_shard(
     spatial_bytes = json.dumps(spatial_subset, sort_keys=True, indent=2).encode("utf-8")
     spatial_sha256 = hashlib.sha256(spatial_bytes).hexdigest()
     
-    # 3. Scenario meta
+    # 3. Scenario meta for full 70 treatments
     meta = {
         "cloud_schema": 3,
         "excluded_point_ids": [],
@@ -188,7 +188,7 @@ def build_and_upload_shard(
         "sequence_start": 1,
         "soil_source": "SSURGO",
         "template_name": "CC000000.SQX",
-        "treatments": [7, 21, 35, 49, 63],
+        "treatments": list(range(1, 71)),
         "verify_binary_sha256": True,
         "verify_fingerprint": True,
         "weather_source": "GRIDMET",
@@ -269,7 +269,7 @@ def build_and_upload_shard(
                     raise ValueError(f"Hash mismatch for {m.name} in {tar_path}")
     
     # 7. Upload to GCS
-    dst_uri = f"gs://{BUCKET_NAME}/orchestrator/payloads_iowa/{job_id}/{sname}.tar.gz"
+    dst_uri = f"gs://{BUCKET_NAME}/orchestrator/payloads_iowa_70trt/{job_id}/{sname}.tar.gz"
     cli.run_command([gcloud, "storage", "cp", str(tar_path), dst_uri])
     
     print(f"  [{job_id}] {sname}: {len(shard_points)} points, {tar_path.stat().st_size / 1e6:.2f} MB, {time.time() - t0:.2f}s -> Uploaded & Verified")
@@ -296,16 +296,19 @@ def main():
         raise FileNotFoundError(f"Missing {IOWA_SHP}")
     if not IOWA_SOIL.is_file():
         raise FileNotFoundError(f"Missing {IOWA_SOIL}")
-    if not IOWA_BASE_SQX.is_file():
-        raise FileNotFoundError(f"Missing {IOWA_BASE_SQX}")
         
-    base_sqx_text = IOWA_BASE_SQX.read_text(encoding="latin1")
-    sqx_versions = {
-        30: make_stover_sqx(base_sqx_text, 30).encode("latin1"),
-        50: make_stover_sqx(base_sqx_text, 50).encode("latin1"),
-        70: make_stover_sqx(base_sqx_text, 70).encode("latin1"),
-    }
-    sqx_shas = {pct: hashlib.sha256(b).hexdigest() for pct, b in sqx_versions.items()}
+    for pct, p in TEMPLATES.items():
+        if not p.is_file():
+            raise FileNotFoundError(f"Missing template for {pct}% stover: {p}")
+            
+    # Load and normalize SQX templates to LF
+    sqx_versions = {}
+    sqx_shas = {}
+    for pct, p in TEMPLATES.items():
+        b = p.read_bytes().replace(b"\r\n", b"\n")
+        sqx_versions[pct] = b
+        sqx_shas[pct] = hashlib.sha256(b).hexdigest()
+        print(f"Template {p.name}: {len(b)} bytes, SHA-256={sqx_shas[pct][:12]}")
     
     # 1. Soil profiles
     soil_header, all_profiles = load_all_soil_profiles(IOWA_SOIL)
@@ -342,8 +345,8 @@ def main():
         weather_digests[pid] = sha256_file(wp)
     print(f"Pre-hashed {len(weather_digests)} weather files")
     
-    # 6. Partition into 2 balanced shards (216 points each)
-    num_shards = 2
+    # 6. Partition into 4 balanced shards (108 points each)
+    num_shards = 4
     base, extra = divmod(len(all_points), num_shards)
     shards_points: list[list[str]] = []
     cursor = 0
@@ -355,14 +358,15 @@ def main():
     for idx, sp in enumerate(shards_points, 1):
         print(f"  Shard {idx:02d}: {len(sp)} points ({sp[0]} -> {sp[-1]})")
         
-    local_build_dir = SCRATCH_DIR / "build_iowa"
+    local_build_dir = SCRATCH_DIR / "build_iowa_70trt"
     local_build_dir.mkdir(parents=True, exist_ok=True)
     
-    # 7. Build & Upload Shards for each stover level
+    # 7. Build & Upload Shards for each stover level (30, 50, 70; 00 is already finished & verified)
+    stover_levels = [30, 50, 70]
     jobs_records = {}
-    for pct in [30, 50, 70]:
-        job_id = f"iowa_rainfed_{pct}"
-        print(f"\n--- Building & Staging {num_shards} Shards for {job_id} ---")
+    for pct in stover_levels:
+        job_id = f"iowa_rainfed_70trt_{pct:02d}"
+        print(f"\n--- Building & Staging {num_shards} Shards for {job_id} ({pct}% stover, 70 treatments) ---")
         recs = []
         for idx, sp in enumerate(shards_points, 1):
             rec = build_and_upload_shard(
@@ -388,19 +392,19 @@ def main():
     # 8. Assemble Orchestrator Plan
     token = uuid.uuid4().hex[:12]
     orch_short = token
-    orch_id = f"subfield_queue_iowa_{token}"
+    orch_id = f"subfield_queue_iowa_70trt_{token}"
     instance_name = f"cropmodel-orch-{token}"
     
     plan_jobs = []
-    for pct in [30, 50, 70]:
-        job_id = f"iowa_rainfed_{pct}"
+    for pct in stover_levels:
+        job_id = f"iowa_rainfed_70trt_{pct:02d}"
         plan_jobs.append({
             "job_id": job_id,
             "mode": "sharded",
             "region": REGION,
             "zone": ZONE,
             "machine_type": "c2d-highcpu-8",
-            "timeout_seconds": 14400,
+            "timeout_seconds": 21600,
             "max_concurrent_vms": num_shards,
             "expected_point_ids": all_points,
             "output_name": f"{job_id}.csv",
@@ -418,15 +422,15 @@ def main():
     }
     
     print("\n=======================================================")
-    print("LAUNCHING IOWA STOVER CLOUD ORCHESTRATOR")
+    print("LAUNCHING IOWA 70-TREATMENT CLOUD ORCHESTRATOR")
     print(f"Orchestrator ID:        {orch_id}")
     print(f"Orchestrator VM:        {instance_name} (e2-standard-2, 100GB Boot Disk)")
-    print("Worker VMs:             2 dedicated c2d-highcpu-8 VMs per campaign (16 vCPUs)")
-    print("Campaigns Queued:       1. iowa_rainfed_30 (~2.5 min)")
-    print("                        2. iowa_rainfed_50 (~2.5 min)")
-    print("                        3. iowa_rainfed_70 (~2.5 min)")
-    print("Total Cluster Cores:    18 vCPUs (16 workers + 2 orch) <= 100 vCPU Quota")
-    print("Total External IPs:     3 IPs (2 workers + 1 orch) <= 16 IP Quota")
+    print(f"Worker VMs:             4 dedicated c2d-highcpu-8 VMs per campaign (32 vCPUs)")
+    print("Campaigns Queued:")
+    for i, pct in enumerate(stover_levels, 1):
+        print(f"  {i}. iowa_rainfed_70trt_{pct:02d} ({pct}% stover, 70 trts, 2,419,200 rows, ~16 min)")
+    print("Total Cluster Cores:    34 vCPUs (32 workers + 2 orch) <= 100 vCPU Quota")
+    print("Total External IPs:     5 IPs (4 workers + 1 orch) <= 8 IP Quota")
     print("=======================================================")
     
     result = orchestrator.launch_orchestrator_vm(
@@ -444,19 +448,19 @@ def main():
     print("Result:", json.dumps(result, indent=2))
     
     # 9. Update tracker
-    tracker_path = cloud_dir / "active_orchestrators.json"
+    tracker_path = site.TRACKER_PATH
     tracker = {}
     if tracker_path.is_file():
         try:
             tracker = json.loads(tracker_path.read_text(encoding="utf-8"))
         except Exception:
             pass
-    tracker["iowa_orch_id"] = orch_id
-    tracker["iowa_instance"] = instance_name
-    tracker["iowa_jobs"] = [f"iowa_rainfed_{p}" for p in [30, 50, 70]]
-    tracker["iowa_shards"] = num_shards
-    tracker["iowa_status"] = "RUNNING"
-    tracker["iowa_started_at"] = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+    tracker["iowa_70trt_orch_id"] = orch_id
+    tracker["iowa_70trt_instance"] = instance_name
+    tracker["iowa_70trt_jobs"] = [f"iowa_rainfed_70trt_{p:02d}" for p in stover_levels]
+    tracker["iowa_70trt_shards"] = num_shards
+    tracker["iowa_70trt_status"] = "RUNNING"
+    tracker["iowa_70trt_started_at"] = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
     tracker_path.write_text(json.dumps(tracker, indent=2), encoding="utf-8")
     print(f"Updated {tracker_path.name}")
 

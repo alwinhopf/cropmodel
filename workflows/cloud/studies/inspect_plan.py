@@ -3,9 +3,11 @@ import tarfile
 import subprocess
 import os
 
+import _site as site
+
 bundle_name = "orchestrator_bundle.tar.gz"
 if not os.path.exists(bundle_name):
-    cmd = ["gcloud.cmd", "storage", "cp", "gs://dssat-bioenergy-project-62485079-bc1e-47a8-bc1/orchestrator/subfield_queue_c31e1a8f6837/staging/orchestrator_bundle.tar.gz", bundle_name]
+    cmd = ["gcloud.cmd", "storage", "cp", f"gs://{site.BUCKET_NAME}/orchestrator/subfield_queue_c31e1a8f6837/staging/orchestrator_bundle.tar.gz", bundle_name]
     subprocess.run(cmd, check=True)
 
 with tarfile.open(bundle_name, "r:gz") as tar:

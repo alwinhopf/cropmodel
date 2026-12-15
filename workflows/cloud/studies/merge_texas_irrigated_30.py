@@ -8,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 
-cloud_dir = Path(__file__).resolve().parent
+cloud_dir = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _site as site  # noqa: E402
 sys.path.insert(0, str(cloud_dir))
 sys.stdout.reconfigure(line_buffering=True)
 sys.stderr.reconfigure(line_buffering=True)
@@ -19,8 +21,8 @@ except ImportError:
     import cloud_runner as cli
 from payload_builder import merge_shard_results
 
-PROJECT_ID = "project-62485079-bc1e-47a8-bc1"
-BUCKET_NAME = "dssat-bioenergy-project-62485079-bc1e-47a8-bc1"
+PROJECT_ID = site.PROJECT_ID
+BUCKET_NAME = site.BUCKET_NAME
 ORCH_ID = "subfield_queue_c31e1a8f6837"
 JOB_ID = "texas_irrigated_30"
 

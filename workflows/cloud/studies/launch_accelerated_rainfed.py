@@ -24,7 +24,9 @@ import uuid
 sys.stdout.reconfigure(line_buffering=True)
 sys.stderr.reconfigure(line_buffering=True)
 
-cloud_dir = Path(__file__).resolve().parent
+cloud_dir = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _site as site  # noqa: E402
 sys.path.insert(0, str(cloud_dir))
 
 try:
@@ -36,10 +38,10 @@ try:
 except ImportError:
     import orchestrator
 
-PROJECT_ID = "project-62485079-bc1e-47a8-bc1"
-BUCKET_NAME = "dssat-bioenergy-project-62485079-bc1e-47a8-bc1"
-REGION = "europe-west1"
-ZONE = "europe-west1-b"
+PROJECT_ID = site.PROJECT_ID
+BUCKET_NAME = site.BUCKET_NAME
+REGION = site.REGION
+ZONE = site.ZONE
 
 PRIOR_RAINFED_ORCH_ID = "subfield_queue_rainfed_rem_73337bb5df46"
 IRRIGATED_ORCH_ID = "subfield_queue_irrigated_70_33c887958430"
@@ -152,7 +154,7 @@ def main():
         "total_cores": 57,
         "total_ips": 8,
     }
-    meta_path = cloud_dir / "active_orchestrators.json"
+    meta_path = site.TRACKER_PATH
     meta_path.write_text(json.dumps(active_meta, indent=2), encoding="utf-8")
     print(f"Updated {meta_path.name} with new orchestrator metadata.")
 

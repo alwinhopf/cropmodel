@@ -30,6 +30,28 @@ REMOTE = "/var/lib/cropmodel"
 _STAGING_LOCK = threading.Lock()
 
 
+DEFAULT_VM_SCOPES = "storage-rw,compute-rw"
+
+
+def vm_identity_args() -> list[str]:
+    """gcloud flags for the identity of VMs this package creates.
+
+    The controller only calls the Compute and Storage APIs, so VMs get those
+    scopes instead of ``cloud-platform``. Set CROPMODEL_VM_SERVICE_ACCOUNT to a
+    dedicated least-privilege service account (e.g. Storage Object Admin on
+    the bucket, Compute Instance Admin, Service Account User) instead of the
+    project's default compute account, which usually holds Editor. Override
+    scopes with CROPMODEL_VM_SCOPES only when a workflow needs another API.
+    """
+    args = [f"--scopes={os.environ.get('CROPMODEL_VM_SCOPES', '').strip() or DEFAULT_VM_SCOPES}"]
+    account = os.environ.get("CROPMODEL_VM_SERVICE_ACCOUNT", "").strip()
+    if account:
+        if not re.fullmatch(r"[a-z0-9-]+@[a-z0-9.-]+", account):
+            raise ValueError("CROPMODEL_VM_SERVICE_ACCOUNT must be a service-account email")
+        args.append(f"--service-account={account}")
+    return args
+
+
 def _new_ssh_key_expiration() -> str:
     return (datetime.now(timezone.utc) + timedelta(days=2)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -344,7 +366,7 @@ def submit_job(payload_path, run_cmd, run_id=None, instance_name=None, project_i
                             f"--zone={candidate}", f"--machine-type={machine_type}",
                             "--provisioning-model=SPOT", "--instance-termination-action=DELETE",
                             # Server-side lifetime remains effective if the controller or guest dies.
-                            f"--max-run-duration={timeout_seconds + collection_timeout_seconds + 300}s", "--scopes=storage-rw,compute-rw",
+                            f"--max-run-duration={timeout_seconds + collection_timeout_seconds + 300}s", *vm_identity_args(),
                             "--image-family=ubuntu-2404-lts-amd64", "--image-project=ubuntu-os-cloud",
                             f"--boot-disk-size={int(boot_disk_gb)}GB", "--boot-disk-type=pd-balanced",
                             f"--metadata-from-file={spec}", "--quiet"], check=False)

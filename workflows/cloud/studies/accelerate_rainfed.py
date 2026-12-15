@@ -22,7 +22,9 @@ import uuid
 sys.stdout.reconfigure(line_buffering=True)
 sys.stderr.reconfigure(line_buffering=True)
 
-cloud_dir = Path(__file__).resolve().parent
+cloud_dir = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _site as site  # noqa: E402
 sys.path.insert(0, str(cloud_dir))
 
 try:
@@ -34,17 +36,17 @@ try:
 except ImportError:
     import orchestrator
 
-PROJECT_ID = "project-62485079-bc1e-47a8-bc1"
-BUCKET_NAME = "dssat-bioenergy-project-62485079-bc1e-47a8-bc1"
-REGION = "europe-west1"
-ZONE = "europe-west1-b"
+PROJECT_ID = site.PROJECT_ID
+BUCKET_NAME = site.BUCKET_NAME
+REGION = site.REGION
+ZONE = site.ZONE
 
 IRRIGATED_ORCH_ID = "subfield_queue_irrigated_7ccdccdb511d"
 RAINFED_ORCH_ID = "subfield_queue_rainfed_fd332e06a84d"
 OLD_ORCH_ID = "subfield_queue_c31e1a8f6837"
 TEXAS_00_ORCH_ID = None
 
-active_meta_file = cloud_dir / "active_orchestrators.json"
+active_meta_file = site.TRACKER_PATH
 if active_meta_file.is_file():
     try:
         _meta = json.loads(active_meta_file.read_text(encoding="utf-8"))

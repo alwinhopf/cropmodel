@@ -12,6 +12,8 @@ import subprocess
 import sys
 import time
 
+import _site as site
+
 sys.stdout.reconfigure(line_buffering=True)
 sys.stderr.reconfigure(line_buffering=True)
 
@@ -19,8 +21,8 @@ gcloud = shutil.which("gcloud") or shutil.which("gcloud.cmd")
 if not gcloud:
     raise RuntimeError("gcloud not found on PATH")
 
-BASE_DIR = Path(r"C:\Users\alwin\Documents\GitHub\DSSAT-SubField-MILP-Analysis\results\campaigns")
-BUCKET = "dssat-bioenergy-project-62485079-bc1e-47a8-bc1"
+BASE_DIR = site.WORKSPACE_ROOT / "DSSAT-SubField-MILP-Analysis" / "results" / "campaigns"
+BUCKET = site.BUCKET_NAME
 ORCH_ID = "subfield_queue_texas_00_d12cadb7679b"
 
 CAMPAIGNS = [

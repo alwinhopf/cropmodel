@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
 """
-Stage and Queue Texas 00 Baseline (Irrigated + Rainfed) with 12 Shards.
+Stage and Queue Iowa Stover Removal Campaigns (30%, 50%, 70%) on Google Cloud.
 
-Runs all 12 shards simultaneously on 12 dedicated c2d-highcpu-8 Spot VMs (96 vCPUs):
-- Irrigated 00 (12 shards): ~6 hours
-- Rainfed 00 (12 shards):   ~6.5 hours
-Total estimated time: ~12.5 hours (saving ~9 hours compared to 7 shards).
+Iowa field characteristics:
+- 432 points from cover_crop_field_iowa_100m.shp
+- SSURGO soil profiles (432 unique profiles)
+- GRIDMET weather stations (432 stations, 1984-2023, 40 years)
+- Pinned study treatments: [7, 21, 35, 49, 63] (Fallow, Wheat Single, Wheat Double, Faba Single, Faba Double)
+- Sequence rotation: 4 phases (S1 Maize, W1 Winter, S2 Soybean, W2 Winter), NYERS=40/39, 80 rows per treatment
+- Total rows per campaign: 432 points * 5 treatments * 80 runs = 172,800 rows
 
-Boot disk on Orchestrator VM is configured to 100 GB pd-balanced to ensure
-merging and result collection never encounter disk space exhaustion.
+Sharding:
+- 2 balanced shards per campaign (216 points each)
+- Max concurrent VMs: 2 Spot c2d-highcpu-8 VMs per campaign (16 vCPUs total)
+- Orchestrator executes jobs sequentially:
+  1. iowa_rainfed_30 (~2.5 minutes)
+  2. iowa_rainfed_50 (~2.5 minutes)
+  3. iowa_rainfed_70 (~2.5 minutes)
+Total cluster runtime: ~8-10 minutes.
 """
 from __future__ import annotations
 
@@ -17,16 +26,21 @@ import io
 import json
 import os
 from pathlib import Path
-import subprocess
+import re
 import sys
 import tarfile
 import time
+from typing import Any
 import uuid
+
+import geopandas as gpd
 
 sys.stdout.reconfigure(line_buffering=True)
 sys.stderr.reconfigure(line_buffering=True)
 
-cloud_dir = Path(__file__).resolve().parent
+cloud_dir = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _site as site  # noqa: E402
 sys.path.insert(0, str(cloud_dir))
 
 try:
@@ -39,52 +53,50 @@ try:
 except ImportError:
     import orchestrator
 
-PROJECT_ID = "project-62485079-bc1e-47a8-bc1"
-BUCKET_NAME = "dssat-bioenergy-project-62485079-bc1e-47a8-bc1"
-REGION = "europe-west1"
-ZONE = "europe-west1-b"
+PROJECT_ID = site.PROJECT_ID
+BUCKET_NAME = site.BUCKET_NAME
+REGION = site.REGION
+ZONE = site.ZONE
 
-WORKSPACE_ROOT = Path("C:/Users/alwin/Documents/GitHub")
-PATH_IRR_00_SQX = WORKSPACE_ROOT / "DSSAT-SubField-MILP-Analysis" / "cover_crop_project" / "CC000000irrigated.SQX"
-PATH_RF_00_SQX = WORKSPACE_ROOT / "DSSAT-SubField-MILP-Analysis" / "cover_crop_project" / "CC000000rainfed.SQX"
+WORKSPACE_ROOT = site.WORKSPACE_ROOT
+IOWA_BASE = WORKSPACE_ROOT / "DSSAT-SubField-MILP-Analysis" / "results" / "scientific_validation_20261018" / "pinned_campaign" / "inputs"
+IOWA_SHP = IOWA_BASE / "cover_crop_field_iowa_100m.shp"
+IOWA_SOIL = IOWA_BASE / "soil" / "cover_crop_field_iowa_100m_100m_SSURGO.SOL"
+IOWA_WEATHER_DIR = IOWA_BASE / "weather" / "cover_crop_field_iowa_100m_100m_GRIDMET"
+IOWA_BASE_SQX = IOWA_BASE / "templates" / "CC000000.SQX"
 
-SCRATCH_DIR = Path("C:/Users/alwin/.gemini/antigravity/brain/c0ec13e5-940b-44d9-887e-78e894ac708c/scratch")
+SCRATCH_DIR = site.SCRATCH_DIR
 TEXAS_POOL = SCRATCH_DIR / "texas_pool"
 
 
-def load_all_soil_profiles() -> tuple[str, dict[str, str]]:
-    """Parse all 2,693 unique soil profiles from the 7 original shard tarballs."""
-    print("Loading all soil profiles across 7 shards...")
+def load_all_soil_profiles(soil_path: Path) -> tuple[str, dict[str, str]]:
+    """Parse all 432 soil profiles from Iowa SSURGO SOL file."""
+    print(f"Loading Iowa soil profiles from {soil_path.name}...")
+    content = soil_path.read_text(encoding="latin1")
+    lines = content.splitlines(keepends=True)
+    header_lines = []
     all_profiles: dict[str, str] = {}
-    header = None
-    for i in range(1, 8):
-        tar_p = SCRATCH_DIR / f"shard_{i:03d}_of_007.tar.gz"
-        with tarfile.open(tar_p, "r:gz") as tf:
-            f = tf.extractfile("SOIL.SOL")
-            content = f.read().decode("latin1")
-            lines = content.splitlines(keepends=True)
-            current_id = None
-            current_lines = []
-            for line in lines:
-                if line.startswith("*") and len(line) > 1 and not line.startswith("*SOILS") and not line.startswith("*DSSAT"):
-                    if current_id:
-                        all_profiles[current_id] = "".join(current_lines)
-                    current_id = line.strip().split()[0].lstrip("*")
-                    current_lines = [line]
-                elif current_id is not None:
-                    current_lines.append(line)
-                else:
-                    if header is None:
-                        header = line
+    current_id = None
+    current_lines = []
+    for line in lines:
+        if line.startswith("*") and len(line) > 1 and not line.startswith("*SOILS") and not line.startswith("*DSSAT"):
             if current_id:
                 all_profiles[current_id] = "".join(current_lines)
-    print(f"Loaded {len(all_profiles)} unique soil profiles (min: {min(all_profiles)}, max: {max(all_profiles)})")
-    assert len(all_profiles) == 2693, f"Expected 2693 soil profiles, got {len(all_profiles)}"
-    return header or "*SOILS: SSURGO\n", all_profiles
+            current_id = line.strip().split()[0].lstrip("*")
+            current_lines = [line]
+        elif current_id:
+            current_lines.append(line)
+        else:
+            header_lines.append(line)
+    if current_id:
+        all_profiles[current_id] = "".join(current_lines)
+    header = "".join(header_lines)
+    print(f"Parsed header + {len(all_profiles)} soil profiles")
+    return header, all_profiles
 
 
 def get_invariant_shared_files(pool_dir: Path, shard_tar: Path) -> tuple[list[tuple[str, Path]], dict[str, str]]:
-    """Find all 931 invariant files and compute their SHA-256 digests."""
+    """Collect invariant files and compute their SHA-256 digests."""
     print("Collecting invariant shared files from pool...")
     with tarfile.open(shard_tar, "r:gz") as tf:
         names = tf.getnames()
@@ -102,8 +114,32 @@ def get_invariant_shared_files(pool_dir: Path, shard_tar: Path) -> tuple[list[tu
             raise FileNotFoundError(f"Missing required invariant file: {p}")
         shared_files.append((rel, p))
         shared_digests[rel] = sha256_file(p)
+
+    # Ensure required root cultivars MZCER048.CUL, FBGRO048.CUL, FBGRO048.SPE are present
+    for extra in ["MZCER048.CUL", "FBGRO048.CUL", "FBGRO048.SPE"]:
+        ep = pool_dir / extra
+        if ep.is_file() and extra not in shared_digests:
+            shared_files.append((extra, ep))
+            shared_digests[extra] = sha256_file(ep)
+
     print(f"Collected and hashed {len(shared_files)} invariant shared files")
     return shared_files, shared_digests
+
+
+def make_stover_sqx(text: str, pct: int) -> str:
+    """Generate Iowa FileX template with specified stover removal percentage."""
+    # 1. Update treatments description
+    # Fixed-width FileX columns: the name grows by one char, so consume one following space.
+    text = re.sub(r"0% rem (\d+N [CN]T)( +)", lambda m: f"{pct}% rem {m.group(1)}" + m.group(2)[1:], text)
+    # 2. Update HARVEST DETAILS line 1 HBPC
+    def replace_hd(m):
+        prefix = m.group(1)
+        suffix = m.group(2)
+        return f"{prefix}{pct:>6}{suffix}"
+    text = re.sub(r"( 1 84269 GS000   -99   -99   100)\s+0( S1 - harvest 5 days before next crop)", replace_hd, text)
+    # 3. Update SIMULATION CONTROLS line 1 HA HPCNR
+    text = re.sub(r"( 1 HA\s+0 84275\s+100)\s+0", f"\\g<1>{pct:>6}", text)
+    return text
 
 
 def build_and_upload_shard(
@@ -154,13 +190,13 @@ def build_and_upload_shard(
         "sequence_start": 1,
         "soil_source": "SSURGO",
         "template_name": "CC000000.SQX",
-        "treatments": list(range(1, 71)),
+        "treatments": [7, 21, 35, 49, 63],
         "verify_binary_sha256": True,
         "verify_fingerprint": True,
         "weather_source": "GRIDMET",
     }
     
-    # 4. Manifest (exact byte digests for every file in archive)
+    # 4. Manifest
     files_digest = dict(shared_digests)
     files_digest["SOIL.SOL"] = soil_sha256
     files_digest["CC000000.SQX"] = sqx_sha256
@@ -183,40 +219,32 @@ def build_and_upload_shard(
     # 5. Write tarball
     t0 = time.time()
     with tarfile.open(tar_path, "w:gz", compresslevel=1, format=tarfile.GNU_FORMAT) as tf:
-        # Shared invariant files
         for rel, p in shared_files:
             tf.add(p, arcname=rel, recursive=False)
-        
-        # Weather files
         for pid in shard_points:
-            wp = TEXAS_POOL / "weather" / f"{pid}.WTH"
+            wp = IOWA_WEATHER_DIR / f"{pid}.WTH"
             tf.add(wp, arcname=f"weather/{pid}.WTH", recursive=False)
         
-        # SOIL.SOL
         ti_soil = tarfile.TarInfo("SOIL.SOL")
         ti_soil.size = len(shard_soil_bytes)
         ti_soil.mode = 0o644
         tf.addfile(ti_soil, io.BytesIO(shard_soil_bytes))
         
-        # SQX FileX template (CC000000.SQX)
         ti_sqx = tarfile.TarInfo("CC000000.SQX")
         ti_sqx.size = len(sqx_bytes)
         ti_sqx.mode = 0o644
         tf.addfile(ti_sqx, io.BytesIO(sqx_bytes))
         
-        # spatial_meta.json
         ti_sm = tarfile.TarInfo("spatial_meta.json")
         ti_sm.size = len(spatial_bytes)
         ti_sm.mode = 0o644
         tf.addfile(ti_sm, io.BytesIO(spatial_bytes))
         
-        # scenario_meta.json
         ti_scm = tarfile.TarInfo("scenario_meta.json")
         ti_scm.size = len(scenario_bytes)
         ti_scm.mode = 0o644
         tf.addfile(ti_scm, io.BytesIO(scenario_bytes))
         
-        # payload_manifest.json
         ti_pm = tarfile.TarInfo("payload_manifest.json")
         ti_pm.size = len(manifest_bytes)
         ti_pm.mode = 0o644
@@ -224,7 +252,7 @@ def build_and_upload_shard(
         
     tar_sha = sha256_file(tar_path)
     
-    # 6. Rigorous In-Memory Verification matching worker_startup.sh
+    # 6. Verification
     with tarfile.open(tar_path, "r:gz") as tf:
         members = tf.getmembers()
         m_names = {m.name for m in members}
@@ -240,14 +268,13 @@ def build_and_upload_shard(
                 act_hash = hashlib.sha256(tf.extractfile(m).read()).hexdigest()
                 exp_hash = manifest["files"][m.name]
                 if act_hash != exp_hash:
-                    raise ValueError(f"Hash mismatch for {m.name} in {tar_path}: expected {exp_hash}, got {act_hash}")
+                    raise ValueError(f"Hash mismatch for {m.name} in {tar_path}")
     
     # 7. Upload to GCS
-    dst_uri = f"gs://{BUCKET_NAME}/orchestrator/payloads_texas_00_12shards/{job_id}/{sname}.tar.gz"
+    dst_uri = f"gs://{BUCKET_NAME}/orchestrator/payloads_iowa/{job_id}/{sname}.tar.gz"
     cli.run_command([gcloud, "storage", "cp", str(tar_path), dst_uri])
     
-    print(f"  [{job_id}] {sname}: {len(shard_points)} points, {tar_path.stat().st_size / 1e6:.2f} MB, {time.time() - t0:.2f}s -> Verified & Uploaded OK")
-    
+    print(f"  [{job_id}] {sname}: {len(shard_points)} points, {tar_path.stat().st_size / 1e6:.2f} MB, {time.time() - t0:.2f}s -> Uploaded & Verified")
     tar_path.unlink(missing_ok=True)
     
     return {
@@ -265,24 +292,25 @@ def build_and_upload_shard(
 
 def main():
     gcloud = cli.find_gcloud_binary()
-    print("Found gcloud:", gcloud)
+    print("Found gcloud binary:", gcloud)
     
-    if not PATH_IRR_00_SQX.is_file():
-        raise FileNotFoundError(f"Missing {PATH_IRR_00_SQX}")
-    if not PATH_RF_00_SQX.is_file():
-        raise FileNotFoundError(f"Missing {PATH_RF_00_SQX}")
+    if not IOWA_SHP.is_file():
+        raise FileNotFoundError(f"Missing {IOWA_SHP}")
+    if not IOWA_SOIL.is_file():
+        raise FileNotFoundError(f"Missing {IOWA_SOIL}")
+    if not IOWA_BASE_SQX.is_file():
+        raise FileNotFoundError(f"Missing {IOWA_BASE_SQX}")
         
-    irr00_sqx_bytes = PATH_IRR_00_SQX.read_bytes()
-    rf00_sqx_bytes = PATH_RF_00_SQX.read_bytes()
-    irr00_sha = hashlib.sha256(irr00_sqx_bytes).hexdigest()
-    rf00_sha = hashlib.sha256(rf00_sqx_bytes).hexdigest()
-    
-    # Clean up old waiting orchestrator VMs if any
-    for old_vm in ["cropmodel-orch-bb67269e78d4", "cropmodel-orch-2c5df4dbbd31"]:
-        cli.run_command([gcloud, "compute", "instances", "delete", old_vm, f"--zone={ZONE}", "--quiet"], check=False)
+    base_sqx_text = IOWA_BASE_SQX.read_text(encoding="latin1")
+    sqx_versions = {
+        30: make_stover_sqx(base_sqx_text, 30).encode("latin1"),
+        50: make_stover_sqx(base_sqx_text, 50).encode("latin1"),
+        70: make_stover_sqx(base_sqx_text, 70).encode("latin1"),
+    }
+    sqx_shas = {pct: hashlib.sha256(b).hexdigest() for pct, b in sqx_versions.items()}
     
     # 1. Soil profiles
-    soil_header, all_profiles = load_all_soil_profiles()
+    soil_header, all_profiles = load_all_soil_profiles(IOWA_SOIL)
     
     # 2. Invariant shared files
     sample_shard_tar = SCRATCH_DIR / "shard_001_of_007.tar.gz"
@@ -293,26 +321,32 @@ def main():
         pm = json.load(tf.extractfile("payload_manifest.json"))
         sources = pm["sources"]
         
-    # 4. Load all 2,693 points and spatial meta
+    # 4. Load spatial points from shapefile
+    gdf = gpd.read_file(IOWA_SHP)
     all_spatial = {}
-    for i in range(1, 8):
-        sm_file = TEXAS_POOL / f"spatial_meta_{i:03d}.json"
-        all_spatial.update(json.loads(sm_file.read_text(encoding="utf-8")))
+    for _, row in gdf.iterrows():
+        pid = str(row["ID"]).zfill(8)
+        all_spatial[pid] = {
+            "latitude": float(row["LAT"]),
+            "longitude": float(row["LONG"]),
+        }
     all_points = sorted(all_spatial.keys())
-    assert len(all_points) == 2693
-    print(f"Loaded {len(all_points)} total unique Texas points")
+    assert len(all_points) == 432, f"Expected 432 Iowa points, found {len(all_points)}"
+    print(f"Loaded {len(all_points)} unique Iowa points ({all_points[0]} -> {all_points[-1]})")
     
     # 5. Precompute weather hashes
-    print("Pre-hashing 2,693 weather files...")
+    print("Pre-hashing 432 Iowa weather files...")
     weather_digests: dict[str, str] = {}
     for pid in all_points:
-        wp = TEXAS_POOL / "weather" / f"{pid}.WTH"
+        wp = IOWA_WEATHER_DIR / f"{pid}.WTH"
+        if not wp.is_file():
+            raise FileNotFoundError(f"Missing weather file: {wp}")
         weather_digests[pid] = sha256_file(wp)
     print(f"Pre-hashed {len(weather_digests)} weather files")
     
-    # 6. Partition into 12 balanced shards
-    num_shards = 12
-    base, extra = divmod(len(all_points), num_shards)  # 224, 5
+    # 6. Partition into 2 balanced shards (216 points each)
+    num_shards = 2
+    base, extra = divmod(len(all_points), num_shards)
     shards_points: list[list[str]] = []
     cursor = 0
     for idx in range(num_shards):
@@ -323,86 +357,57 @@ def main():
     for idx, sp in enumerate(shards_points, 1):
         print(f"  Shard {idx:02d}: {len(sp)} points ({sp[0]} -> {sp[-1]})")
         
-    local_build_dir = SCRATCH_DIR / "build_12shards"
+    local_build_dir = SCRATCH_DIR / "build_iowa"
     local_build_dir.mkdir(parents=True, exist_ok=True)
     
-    # 7. Build & Upload 12 shards for texas_irrigated_00
-    print("\n--- Building & Staging 12 Shards for texas_irrigated_00 ---")
-    irr_records = []
-    for idx, sp in enumerate(shards_points, 1):
-        rec = build_and_upload_shard(
-            gcloud=gcloud,
-            job_id="texas_irrigated_00",
-            shard_idx=idx,
-            total_shards=num_shards,
-            shard_points=sp,
-            shared_files=shared_files,
-            shared_digests=shared_digests,
-            all_profiles=all_profiles,
-            soil_header=soil_header,
-            weather_digests=weather_digests,
-            sources=sources,
-            all_spatial=all_spatial,
-            sqx_bytes=irr00_sqx_bytes,
-            sqx_sha256=irr00_sha,
-            local_out_dir=local_build_dir,
-        )
-        irr_records.append(rec)
+    # 7. Build & Upload Shards for each stover level
+    jobs_records = {}
+    for pct in [30, 50, 70]:
+        job_id = f"iowa_rainfed_{pct}"
+        print(f"\n--- Building & Staging {num_shards} Shards for {job_id} ---")
+        recs = []
+        for idx, sp in enumerate(shards_points, 1):
+            rec = build_and_upload_shard(
+                gcloud=gcloud,
+                job_id=job_id,
+                shard_idx=idx,
+                total_shards=num_shards,
+                shard_points=sp,
+                shared_files=shared_files,
+                shared_digests=shared_digests,
+                all_profiles=all_profiles,
+                soil_header=soil_header,
+                weather_digests=weather_digests,
+                sources=sources,
+                all_spatial=all_spatial,
+                sqx_bytes=sqx_versions[pct],
+                sqx_sha256=sqx_shas[pct],
+                local_out_dir=local_build_dir,
+            )
+            recs.append(rec)
+        jobs_records[job_id] = recs
         
-    # 8. Build & Upload 12 shards for texas_rainfed_00
-    print("\n--- Building & Staging 12 Shards for texas_rainfed_00 ---")
-    rf_records = []
-    for idx, sp in enumerate(shards_points, 1):
-        rec = build_and_upload_shard(
-            gcloud=gcloud,
-            job_id="texas_rainfed_00",
-            shard_idx=idx,
-            total_shards=num_shards,
-            shard_points=sp,
-            shared_files=shared_files,
-            shared_digests=shared_digests,
-            all_profiles=all_profiles,
-            soil_header=soil_header,
-            weather_digests=weather_digests,
-            sources=sources,
-            all_spatial=all_spatial,
-            sqx_bytes=rf00_sqx_bytes,
-            sqx_sha256=rf00_sha,
-            local_out_dir=local_build_dir,
-        )
-        rf_records.append(rec)
-        
-    # 9. Assemble Orchestrator Plan
+    # 8. Assemble Orchestrator Plan
     token = uuid.uuid4().hex[:12]
     orch_short = token
-    orch_id = f"subfield_queue_texas_00_{token}"
+    orch_id = f"subfield_queue_iowa_{token}"
     instance_name = f"cropmodel-orch-{token}"
     
-    job_irr_00 = {
-        "job_id": "texas_irrigated_00",
-        "mode": "sharded",
-        "region": REGION,
-        "zone": ZONE,
-        "machine_type": "c2d-highcpu-8",
-        "timeout_seconds": 86400,
-        "max_concurrent_vms": 12,
-        "expected_point_ids": all_points,
-        "output_name": "texas_irrigated_00.csv",
-        "shards": irr_records,
-    }
-    
-    job_rf_00 = {
-        "job_id": "texas_rainfed_00",
-        "mode": "sharded",
-        "region": REGION,
-        "zone": ZONE,
-        "machine_type": "c2d-highcpu-8",
-        "timeout_seconds": 86400,
-        "max_concurrent_vms": 12,
-        "expected_point_ids": all_points,
-        "output_name": "texas_rainfed_00.csv",
-        "shards": rf_records,
-    }
+    plan_jobs = []
+    for pct in [30, 50, 70]:
+        job_id = f"iowa_rainfed_{pct}"
+        plan_jobs.append({
+            "job_id": job_id,
+            "mode": "sharded",
+            "region": REGION,
+            "zone": ZONE,
+            "machine_type": "c2d-highcpu-8",
+            "timeout_seconds": 14400,
+            "max_concurrent_vms": num_shards,
+            "expected_point_ids": all_points,
+            "output_name": f"{job_id}.csv",
+            "shards": jobs_records[job_id],
+        })
     
     plan = {
         "schema": 1,
@@ -410,19 +415,20 @@ def main():
         "orchestrator_short_id": orch_short,
         "instance_name": instance_name,
         "flatten_single_job": False,
-        "wait_for_instances_pattern": None,  # Cluster is idle; launch immediately!
-        "jobs": [job_irr_00, job_rf_00],
+        "wait_for_instances_pattern": None,
+        "jobs": plan_jobs,
     }
     
     print("\n=======================================================")
-    print("LAUNCHING 12-SHARD ACCELERATED ORCHESTRATOR VM")
+    print("LAUNCHING IOWA STOVER CLOUD ORCHESTRATOR")
     print(f"Orchestrator ID:        {orch_id}")
     print(f"Orchestrator VM:        {instance_name} (e2-standard-2, 100GB Boot Disk)")
-    print("Worker VMs:             12 dedicated c2d-highcpu-8 VMs per scenario (96 vCPUs)")
-    print("Scenarios Queued:       1. texas_irrigated_00  (~6.0h)")
-    print("                        2. texas_rainfed_00    (~6.5h)")
-    print("Total Cluster Cores:    98 vCPUs (96 workers + 2 orch) <= 100 vCPU Quota")
-    print("Total External IPs:     13 IPs (12 workers + 1 orch) <= 16 IP Quota")
+    print("Worker VMs:             2 dedicated c2d-highcpu-8 VMs per campaign (16 vCPUs)")
+    print("Campaigns Queued:       1. iowa_rainfed_30 (~2.5 min)")
+    print("                        2. iowa_rainfed_50 (~2.5 min)")
+    print("                        3. iowa_rainfed_70 (~2.5 min)")
+    print("Total Cluster Cores:    18 vCPUs (16 workers + 2 orch) <= 100 vCPU Quota")
+    print("Total External IPs:     3 IPs (2 workers + 1 orch) <= 16 IP Quota")
     print("=======================================================")
     
     result = orchestrator.launch_orchestrator_vm(
@@ -431,28 +437,28 @@ def main():
         region=REGION,
         zone=ZONE,
         orchestrator_machine_type="e2-standard-2",
-        orchestrator_boot_disk_gb=100,  # 100 GB eliminates any chance of disk exhaustion!
-        orchestrator_timeout_seconds=400000,
+        orchestrator_boot_disk_gb=100,
+        orchestrator_timeout_seconds=86400,
         bucket_name=BUCKET_NAME,
         wait_for_orchestrator=False,
     )
     print(f"SUCCESS: Orchestrator VM '{instance_name}' launched!")
     print("Result:", json.dumps(result, indent=2))
     
-    # 10. Update tracker
-    tracker_path = cloud_dir / "active_orchestrators.json"
+    # 9. Update tracker
+    tracker_path = site.TRACKER_PATH
     tracker = {}
     if tracker_path.is_file():
         try:
             tracker = json.loads(tracker_path.read_text(encoding="utf-8"))
         except Exception:
             pass
-    tracker["texas_00_orch_id"] = orch_id
-    tracker["texas_00_instance"] = instance_name
-    tracker["texas_00_jobs"] = ["texas_irrigated_00", "texas_rainfed_00"]
-    tracker["texas_00_shards"] = 12
-    tracker["texas_00_status"] = "RUNNING"
-    tracker["texas_00_started_at"] = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+    tracker["iowa_orch_id"] = orch_id
+    tracker["iowa_instance"] = instance_name
+    tracker["iowa_jobs"] = [f"iowa_rainfed_{p}" for p in [30, 50, 70]]
+    tracker["iowa_shards"] = num_shards
+    tracker["iowa_status"] = "RUNNING"
+    tracker["iowa_started_at"] = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
     tracker_path.write_text(json.dumps(tracker, indent=2), encoding="utf-8")
     print(f"Updated {tracker_path.name}")
 

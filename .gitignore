@@ -34,3 +34,8 @@ r-test-results.xml
 
 # Local cloud wheel/installed-artifact verification
 .cloud-review-*/
+
+# Live cloud state and generated VM startup scripts from the study launchers
+workflows/cloud/active_orchestrators.json
+workflows/cloud/studies/active_orchestrators.json
+workflows/cloud/studies/*.sh
