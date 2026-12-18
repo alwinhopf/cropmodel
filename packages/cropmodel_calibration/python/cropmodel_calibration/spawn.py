@@ -120,7 +120,7 @@ def _spawn_provenance(cfg, crop, param_specs, source_filex, geno_dir,
 
 def parse_treatments(filex_path: str | Path) -> list[int]:
     """Return the treatment numbers from a FileX ``*TREATMENTS`` section."""
-    lines = Path(filex_path).read_text(errors="replace").splitlines()
+    lines = Path(filex_path).read_text(errors="replace", encoding="utf-8").splitlines()
     try:
         start = next(i for i, ln in enumerate(lines) if ln.startswith("*TREATMENTS"))
     except StopIteration:
@@ -136,7 +136,7 @@ def parse_treatments(filex_path: str | Path) -> list[int]:
 
 def parse_cultivars(filex_path: str | Path) -> list[str]:
     """Return cultivar codes listed in a FileX ``*CULTIVARS`` section."""
-    lines = Path(filex_path).read_text(errors="replace").splitlines()
+    lines = Path(filex_path).read_text(errors="replace", encoding="utf-8").splitlines()
     try:
         start = next(i for i, ln in enumerate(lines) if ln.startswith("*CULTIVARS"))
     except StopIteration:
@@ -303,7 +303,7 @@ def _rewrite_dssat_profile_paths(run_dir: Path, root: Path) -> None:
         path = run_dir / name
         if not path.exists():
             continue
-        text = path.read_text(errors="replace")
+        text = path.read_text(errors="replace", encoding="utf-8")
         for old, new in replacements.items():
             text = text.replace(old, new)
         path.write_text(text, encoding="utf-8")
@@ -689,7 +689,7 @@ def spawn_and_run(
         pdate = (cfg.get("_planting_dates") or {}).get(exp_id)
         if pdate is not None:
             ts = pd.Timestamp(pdate)
-            mgt_fields["PDATE"] = int(f"{ts.year % 100:02d}{ts.dayofyear:03d}")
+            mgt_fields["PDATE"] = int(f"{ts.year % 100:02d}{ts.day_of_year:03d}")
         if mgt_fields or init_updates:
             from .writers import edit_filex
             init_fields = {}

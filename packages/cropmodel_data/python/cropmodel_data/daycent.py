@@ -66,7 +66,7 @@ def write_daycent_weather(df, path, driver=0, full_years=True):
     lines = []
     for r in df.itertuples():
         d = pd.Timestamp(r.date)
-        values = [d.day, d.month, d.year, d.dayofyear, r.tmax_c, r.tmin_c, r.rain_mm / 10]
+        values = [d.day, d.month, d.year, d.day_of_year, r.tmax_c, r.tmin_c, r.rain_mm / 10]
         if driver == 1:
             values += [r.radiation_mj_m2 / .04184, r.relative_humidity_percent, r.wind_m_s / .44704]
         elif driver == 4:
@@ -85,7 +85,7 @@ def read_daycent_weather(path, driver=0, full_years=True):
         raise ValueError('Weather column count differs from explicit driver')
     df.columns = columns
     df['date'] = pd.to_datetime(df[['year', 'month', 'day']], errors='coerce')
-    if not (df.date.dt.dayofyear == df.doy).all():
+    if not (df.date.dt.day_of_year == df.doy).all():
         raise ValueError('Inconsistent DayCent day-of-year')
     df.rain_mm *= 10
     if driver == 1:
@@ -180,10 +180,10 @@ def read_daycent_soil(path):
 
 def _patch(path, field, value, slash=False):
     pattern = re.compile(r'^(\s*)[+-]?[\d.]+(?:[EeDd][+-]?\d+)?(\s+' + (r'/\s*' if slash else '') + re.escape(field) + r'(?=\s|$).*)$', re.M)
-    text, count = pattern.subn(lambda m: m[1] + f'{float(value):.10g}' + m[2], Path(path).read_text())
+    text, count = pattern.subn(lambda m: m[1] + f'{float(value):.10g}' + m[2], Path(path).read_text(encoding="utf-8"))
     if count != 1 or not np.isfinite(float(value)):
         raise ValueError(f'Expected one finite site parameter {field}, found {count}')
-    Path(path).write_text(text)
+    Path(path).write_text(text, encoding="utf-8")
 
 
 def update_daycent_site(path, weather, latitude, longitude, values=None, longitude_convention='east_positive'):
@@ -225,7 +225,7 @@ def stage_daycent_inputs(template_dir, output_dir, weather, soil, site_file, lat
     # Retarget existing native schedules as well as newly built schedules.
     # Blocks with C weather choice reuse the previous block's forcing.
     for schedule in destination.glob('*.sch'):
-        lines = schedule.read_text().splitlines()
+        lines = schedule.read_text(encoding="utf-8").splitlines()
         if len(lines) < 3:
             continue
         if any(re.match(r'^\s*Year\s+Month\s+Option', line, re.I) for line in lines):
@@ -234,7 +234,7 @@ def stage_daycent_inputs(template_dir, output_dir, weather, soil, site_file, lat
                 if re.search(r'Weather choice', line, re.I) and line.strip().split()[0] in ('Y', 'F', 'R'):
                     if i + 1 >= len(lines): raise ValueError('Missing schedule weather filename')
                     lines[i + 1] = weather_file
-            schedule.write_text('\n'.join(lines) + '\n')
+            schedule.write_text('\n'.join(lines) + '\n', encoding="utf-8")
     return {'template_dir': str(destination), 'site_file': site_file, 'weather_file': weather_file,
             'driver': driver, 'weather_sha256': digest(inside(destination, weather_file)),
             'soil_sha256': digest(inside(destination, 'soils.in'))}

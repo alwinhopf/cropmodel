@@ -233,7 +233,7 @@ def _parse_acis_records(
             d = pd.to_datetime(date_str)
         except Exception:
             continue
-        date_dssat = f"{d.year}{d.dayofyear:03d}"
+        date_dssat = f"{d.year}{d.day_of_year:03d}"
 
         try:
             tmax = float(tmax_raw)

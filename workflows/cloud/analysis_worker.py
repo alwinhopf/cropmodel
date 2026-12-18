@@ -14,8 +14,8 @@ except ImportError:
 
 def run(work, runner=subprocess.run):
     work=Path(work).resolve();results=work/'results';results.mkdir(exist_ok=True)
-    stage=json.loads((work/'analysis.json').read_text())
-    meta=json.loads((work/'scenario_meta.json').read_text())
+    stage=json.loads((work/'analysis.json').read_text(encoding="utf-8"))
+    meta=json.loads((work/'scenario_meta.json').read_text(encoding="utf-8"))
     if not re.fullmatch(r'[^\s]+@sha256:[a-f0-9]{64}',stage['image']): raise ValueError('Pinned image digest required')
     docker=shutil.which('docker')
     if not docker: raise RuntimeError('Container runtime unavailable')
@@ -32,7 +32,7 @@ def run(work, runner=subprocess.run):
         artifacts[name]=sha256_file(path)
     atomic_json(results/'analysis_artifacts.json',dict(image=stage['image'],command=stage['command'],artifacts=artifacts))
     table=results/'analysis_results.csv'
-    with table.open('w',newline='') as f:
+    with table.open('w',newline='', encoding="utf-8") as f:
         writer=csv.DictWriter(f,fieldnames=['point_id','treatment','run_number','cloud_schema','status','payload_fingerprint'])
         writer.writeheader();writer.writerow(dict(point_id=meta['expected_point_ids'][0],treatment=1,run_number=1,
             cloud_schema=3,status='SUCCESS',payload_fingerprint=meta['payload_fingerprint']))

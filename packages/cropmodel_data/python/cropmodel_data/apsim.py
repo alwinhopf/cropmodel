@@ -23,7 +23,7 @@ def stage_apsim_inputs(template_dir, entrypoint, weather, soil, output_dir, *,
     if out.exists():raise FileExistsError(out)
     if not (-90<=latitude<=90 and -180<=longitude<=180):raise ValueError('Invalid coordinates')
     weather=validate_weather(weather);soil=validate_soil(soil)
-    tree=json.loads(inside(source,entrypoint).read_text())
+    tree=json.loads(inside(source,entrypoint).read_text(encoding="utf-8"))
     node=_node(tree,soil_path);physical=_node(tree,soil_path+'/Physical')
     cropnode=_node(tree,soil_path+'/Physical/'+crop+'Soil')
     organic=_node(tree,soil_path+'/Organic');water=_node(tree,soil_path+'/Water')
@@ -57,7 +57,7 @@ def stage_apsim_inputs(template_dir, entrypoint, weather, soil, output_dir, *,
     tree_digest(source) # reject untracked symlink inputs before any staging
     shutil.copytree(source,out)
     write_met(weather,inside(out,entrypoint).parent/'cell.met',latitude,longitude,tav=tav,amp=amp)
-    inside(out,entrypoint).write_text(json.dumps(tree,indent=2,allow_nan=False))
+    inside(out,entrypoint).write_text(json.dumps(tree,indent=2,allow_nan=False), encoding="utf-8")
     atomic_json(out/'input-provenance.json',{'weather':weather.attrs.get('provenance',{}),
         'soil':soil.attrs.get('provenance',{}),'coordinates':[longitude,latitude],
         'preserved_template_properties':['chemistry','nitrogen','carbon partitions','management','hydraulic conductivity'],

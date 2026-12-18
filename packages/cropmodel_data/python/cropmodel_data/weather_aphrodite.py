@@ -72,6 +72,6 @@ def process_weather_aphrodite(
                 from .provider_retry import ProviderConnectivityError
                 if isinstance(exc, ProviderConnectivityError):
                     raise
-                with open(log_file, "a") as lf:
+                with open(log_file, "a", encoding="utf-8") as lf:
                     lf.write(f"APHRODITE hybrid worker failed: {exc}\n")
     print(f"\nNASA-POWER + APHRODITE processing complete. Check '{output_dir}'.\n")

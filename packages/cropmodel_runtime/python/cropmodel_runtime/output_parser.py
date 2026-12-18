@@ -245,7 +245,7 @@ def parse_timeseries(path: PathLike, add_date: bool = True) -> pd.DataFrame:
     p = Path(path)
     if not p.exists():
         return pd.DataFrame()
-    lines = p.read_text(errors="replace").splitlines()
+    lines = p.read_text(errors="replace", encoding="utf-8").splitlines()
 
     frames: list[pd.DataFrame] = []
     for rotation, (run_no, meta, header, rows) in enumerate(_iter_run_blocks(lines), start=1):
@@ -314,7 +314,7 @@ def parse_summary(path: PathLike) -> pd.DataFrame:
     p = Path(path)
     if not p.exists():
         return pd.DataFrame()
-    lines = p.read_text(errors="replace").splitlines()
+    lines = p.read_text(errors="replace", encoding="utf-8").splitlines()
     hdr_idx = next(
         (i for i, ln in enumerate(lines)
          if ln.lstrip().startswith("@") and "RUNNO" in ln),
@@ -361,7 +361,7 @@ def parse_evaluate(path: PathLike) -> pd.DataFrame:
     p = Path(path)
     if not p.exists():
         return pd.DataFrame(columns=cols)
-    lines = p.read_text(errors="replace").splitlines()
+    lines = p.read_text(errors="replace", encoding="utf-8").splitlines()
     hdr_idx = next((i for i, ln in enumerate(lines) if ln.startswith("@RUN")), None)
     if hdr_idx is None:
         return pd.DataFrame(columns=cols)

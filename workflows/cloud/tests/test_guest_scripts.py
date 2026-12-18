@@ -28,9 +28,15 @@ def bash_binary():
     if os.name == 'nt':
         git = shutil.which('git')
         if git:
-            git_bash = Path(git).resolve().parents[1] / 'bin/bash.exe'
-            if git_bash.is_file():
-                candidates.insert(0, git_bash)
+            git_root = Path(git).resolve().parents[1]
+            for rel in ('usr/bin/bash.exe', 'bin/bash.exe'):
+                candidate = git_root / rel
+                if candidate.is_file():
+                    candidates.append(candidate)
+            # Prefer Git's usr/bin/bash.exe over bin/bash.exe wrapper which resets PATH.
+            candidates = [c for c in candidates if c.parent.name == 'bin' and c.parent.parent.name == 'usr'] + [
+                c for c in candidates if not (c.parent.name == 'bin' and c.parent.parent.name == 'usr')
+            ]
     else:
         binary = shutil.which('bash')
         if binary:
@@ -70,7 +76,7 @@ printf '%s\\n' "$*" >> "$TEST_CALLS"
     env = {**os.environ, 'TEST_OPT_IN': opt_in, 'TEST_CALLS': bash_path(calls)}
     script_copy = tmp_path / 'worker_shutdown.sh'
     script_copy.write_bytes((CLOUD / 'worker_shutdown.sh').read_bytes().replace(b'\r\n', b'\n'))
-    command = f'export PATH="{bash_path(mocks)}:/usr/bin:/bin:$PATH"; "{bash_path(binary)}" "{bash_path(script_copy)}"'
+    command = f'export PATH="{bash_path(mocks)}:/usr/bin:/bin:$PATH"; bash "{bash_path(script_copy)}"'
     completed = subprocess.run([binary, '-c', command], env=env, capture_output=True, text=True)
     assert completed.returncode == 0, completed.stderr
     if opt_in == 'true':
@@ -104,7 +110,7 @@ printf '%s\\n' "$*" >> "$TEST_CALLS"
     env = {**os.environ, 'TEST_OPT_IN': opt_in, 'TEST_CALLS': bash_path(calls)}
     script_copy = tmp_path / 'oci_worker_shutdown.sh'
     script_copy.write_bytes((CLOUD / 'oci_worker_shutdown.sh').read_bytes().replace(b'\r\n', b'\n'))
-    command = f'export PATH="{bash_path(mocks)}:/usr/bin:/bin:$PATH"; "{bash_path(binary)}" "{bash_path(script_copy)}"'
+    command = f'export PATH="{bash_path(mocks)}:/usr/bin:/bin:$PATH"; bash "{bash_path(script_copy)}"'
     completed = subprocess.run([binary, '-c', command], env=env, capture_output=True, text=True)
     assert completed.returncode == 0, completed.stderr
     if opt_in == 'true':

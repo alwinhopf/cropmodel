@@ -212,7 +212,7 @@ def _assemble_and_write(per_var, ids, lats, lons, output_dir, log_file, start=No
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\nE-OBS point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"
             print(msg)
-            with open(log_file, "a") as lf:
+            with open(log_file, "a", encoding="utf-8") as lf:
                 lf.write(msg)
     return written
 

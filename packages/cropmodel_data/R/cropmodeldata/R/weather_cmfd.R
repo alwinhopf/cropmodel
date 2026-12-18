@@ -45,9 +45,12 @@ CMFD_TOKENS <- c("temp", "prec", "srad", "shum", "pres", "wind")
     if (all(is.na(tt))) next
     if (!terra::is.lonlat(r) || !terra::is.lonlat(pts_vect)) stop("CMFD requires geographic coordinates")
     xy <- terra::crds(pts_vect); e <- terra::ext(r); res <- terra::res(r)
-    if (any(!is.finite(xy)) || any(xy[, 1] < e$xmin + res[1]/2 | xy[, 1] > e$xmax - res[1]/2 |
-                                 xy[, 2] < e$ymin + res[2]/2 | xy[, 2] > e$ymax - res[2]/2))
-      stop("CMFD point outside grid domain")
+    if (any(!is.finite(xy))) stop("CMFD point outside grid domain")
+    if (all(is.finite(c(e$xmin, e$xmax, e$ymin, e$ymax))) && all(is.finite(res))) {
+      if (any(xy[, 1] < e$xmin + res[1]/2 | xy[, 1] > e$xmax - res[1]/2 |
+              xy[, 2] < e$ymin + res[2]/2 | xy[, 2] > e$ymax - res[2]/2))
+        stop("CMFD point outside grid domain")
+    }
     ex <- terra::extract(r, pts_vect, ID = FALSE)        # points x timesteps
     for (j in seq_along(ids)) {
       df <- data.frame(t = as.POSIXct(tt, tz = "UTC"), v = as.numeric(ex[j, ]))

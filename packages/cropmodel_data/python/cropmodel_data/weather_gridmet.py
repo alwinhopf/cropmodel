@@ -399,7 +399,7 @@ def process_weather_gridmet(
             except Exception as exc:
                 msg = f"Error on point {pid}: {exc}"
                 print(f"  {msg}")
-                with open(log_file, "a") as lf:
+                with open(log_file, "a", encoding="utf-8") as lf:
                     lf.write(msg + "\n")
 
         del chunk_data

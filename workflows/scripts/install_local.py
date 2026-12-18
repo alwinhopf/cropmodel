@@ -25,6 +25,9 @@ def installation_plan(workspace, python, dev=False, upgrade=False, constraints=N
         if not (path / 'pyproject.toml').is_file():
             raise FileNotFoundError(f'Missing monorepo package: {path}')
         command += ['-e', str(path) + (f'[{extras}]' if extras else '')]
+    cloud_path = workspace / 'workflows' / 'cloud'
+    if (cloud_path / 'pyproject.toml').is_file():
+        command += ['-e', str(cloud_path)]
     return command
 
 

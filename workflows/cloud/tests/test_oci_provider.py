@@ -64,7 +64,7 @@ def test_oci_config_parsing_and_context_resolution(monkeypatch, tmp_path: Path):
     assert ctx_default["tenancy_id"] == "ocid1.tenancy.oc1..testtenancy01"
     assert ctx_default["compartment_id"] == "ocid1.tenancy.oc1..testtenancy01"
     assert ctx_default["region"] == "eu-frankfurt-1"
-    assert ctx_default["bucket_name"].startswith("dssat-bioenergy-")
+    assert ctx_default["bucket_name"].startswith("cropmodel-")
 
     ctx_alt = oci_provider.resolve_oci_context(oci_config=cfg, oci_profile="ALT", bucket_name="my-oci-bkt")
     assert ctx_alt["compartment_id"] == "ocid1.compartment.oc1..altcomp02"

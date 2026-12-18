@@ -4,8 +4,8 @@ calibrator:
   workdir: results/_workdir_growth_v2_smoke
   results_dir: results/global_hemp_calibration
   figures_dir: figures/global_hemp_calibration
-  dssat_exe: C:/Users/alwin/Documents/GitHub/DSSAT48Hemp/dscsm048_compiled_4.8.2.with_HM_code.exe
-  dssat_dir: C:/Users/alwin/Documents/GitHub/DSSAT48Hemp
+  dssat_exe: ''
+  dssat_dir: ''
   num_cores: 0
   cache_spawns: false
   cache_evaluations: false
@@ -1153,7 +1153,7 @@ sparse:
   observation_design:
     active: false
 source:
-  hemp_dir: C:/Users/alwin/Documents/GitHub/DSSAT48Hemp/Hemp
+  hemp_dir: ''
   observations: dssat
 calibration_treatments_by_experiment:
   UFJA2101:

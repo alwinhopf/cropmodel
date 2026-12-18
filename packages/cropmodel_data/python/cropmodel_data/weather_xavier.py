@@ -164,6 +164,6 @@ def process_weather_xavier(
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\nXavier point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"
             print(msg)
-            with open(log_file, "a") as lf:
+            with open(log_file, "a", encoding="utf-8") as lf:
                 lf.write(msg)
     print(f"\nXavier processing complete: {written}/{len(ids)} points written to '{output_dir}'.\n")

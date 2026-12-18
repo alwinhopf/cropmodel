@@ -60,7 +60,7 @@ def _expand_month_to_daily(monthly_by_var):
         for dom in range(1, ndays + 1):
             d = pd.Timestamp(year=year, month=month, day=dom)
             rows.append({
-                "DATE": f"{d.year}{d.dayofyear:03d}", "YEAR": d.year, "MM": d.month,
+                "DATE": f"{d.year}{d.day_of_year:03d}", "YEAR": d.year, "MM": d.month,
                 "SRAD": srad, "TMAX": tmax, "TMIN": tmin, "RAIN": rain_daily,
                 "TDEW": -99.0, "RH2M": -99.0, "WIND": wind,
             })
@@ -115,6 +115,6 @@ def process_weather_terraclimate(
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\nTerraClimate point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"
             print(msg)
-            with open(log_file, "a") as lf:
+            with open(log_file, "a", encoding="utf-8") as lf:
                 lf.write(msg)
     print(f"\nTerraClimate processing complete: {written} point(s) written.\n")

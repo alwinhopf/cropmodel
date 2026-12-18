@@ -20,14 +20,14 @@ test_that("late observations obey the same explicit carry-forward policy", {
   simulated <- data.frame(exp_id="E1", treatment=1L, variable="LAI", kind="timeseries",
       date=as.Date("2000-01-02"), value=4, unit="m2/m2")
   results <- list(E1=list(simulated=simulated))
-  expect_true(.adapter_residuals(results, obs, cfg)$missing_simulation)
+  expect_true(cropmodelcalibration:::.adapter_residuals(results, obs, cfg)$missing_simulation)
   cfg$objective$timeseries_after_simulation_policy <- "carry_forward"
-  expect_equal(.adapter_residuals(results, obs, cfg)$sim, 4)
+  expect_equal(cropmodelcalibration:::.adapter_residuals(results, obs, cfg)$sim, 4)
   obs$unit <- "kg/ha"
-  expect_error(.adapter_residuals(results, obs, cfg), "Unit mismatch")
+  expect_error(cropmodelcalibration:::.adapter_residuals(results, obs, cfg), "Unit mismatch")
   obs$unit <- "m2/m2"; obs$date <- as.Date("2000-01-02")
   results$E1$simulated <- rbind(simulated, simulated)
-  expect_error(.adapter_residuals(results, obs, cfg), "Ambiguous")
+  expect_error(cropmodelcalibration:::.adapter_residuals(results, obs, cfg), "Ambiguous")
 })
 
 test_that("native forecast reads APSIM neutral daily outputs", {

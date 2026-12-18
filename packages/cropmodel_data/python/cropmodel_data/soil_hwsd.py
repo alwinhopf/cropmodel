@@ -263,7 +263,7 @@ def process_soils_hwsd(
 
     # 4. Physics + write .SOL per point (reusing the SoilGrids writer).
     log_path = os.path.join(output_sol_dir, "soil_processing_errors.log")
-    with open(log_path, "w") as lf:
+    with open(log_path, "w", encoding="utf-8") as lf:
         lf.write(f"Log started: {datetime.now()}\n")
 
     success = errors = 0
@@ -279,7 +279,7 @@ def process_soils_hwsd(
             written_ids.append(uid)
         except Exception as exc:  # noqa: BLE001
             errors += 1
-            with open(log_path, "a") as lf:
+            with open(log_path, "a", encoding="utf-8") as lf:
                 lf.write(f"ID: {uid} | Error: {exc}\n")
 
     if skipped:

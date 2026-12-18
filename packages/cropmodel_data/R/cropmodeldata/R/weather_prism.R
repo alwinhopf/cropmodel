@@ -145,6 +145,7 @@ ACIS_PRISM_GRID <- "21"
             tryCatch({
               writeLines(jsonlite::toJSON(list(request = request, data = parsed$data),
                                          auto_unbox = TRUE, digits = NA), stage)
+              if (.Platform$OS.type == "windows" && file.exists(cache_file)) unlink(cache_file)
               if (!file.rename(stage, cache_file)) stop("Failed to atomically publish PRISM cache")
             }, finally = unlink(stage))
           }

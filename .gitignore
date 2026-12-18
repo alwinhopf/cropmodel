@@ -17,6 +17,8 @@ dssat_runs/
 *.log
 test-results.xml
 .DS_Store
+*_.DS_Store
+.Rhistory
 *.db
 *.db-shm
 *.db-wal

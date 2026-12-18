@@ -86,7 +86,7 @@ def _append_log_line(log_file, level="INFO", context="SSURGO", msg="", point_id=
     id_part = f" [ID={point_id}]" if point_id else ""
     line = f"[{timestamp}] [{level}] [{context}]{id_part} [PID={pid}] {msg}\n"
     try:
-        with open(log_file, "a") as fh:
+        with open(log_file, "a", encoding="utf-8") as fh:
             fh.write(line)
     except OSError:
         pass

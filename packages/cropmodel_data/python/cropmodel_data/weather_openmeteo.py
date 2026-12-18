@@ -202,7 +202,7 @@ def _process_single_point(args: dict) -> None:
         msg = (f"\n--- ERROR ---\nFailed: Point ID {pid} | "
                f"Lat {lat:.3f}, Lon {lon:.3f}\nError: {exc}\n")
         print(msg)
-        with open(log_file, "a") as lf:
+        with open(log_file, "a", encoding="utf-8") as lf:
             lf.write(msg)
 
 

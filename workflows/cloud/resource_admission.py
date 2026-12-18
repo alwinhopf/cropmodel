@@ -47,7 +47,7 @@ def admit(gcloud, project, region, cpus, max_cpus=None, max_workers=None, lease_
         return
     max_cpus, max_workers = resolve_quota(max_cpus=max_cpus, max_workers=max_workers)
     wait_seconds = int(lease_wait_seconds if lease_wait_seconds is not None else os.environ.get('CROPMODEL_LEASE_WAIT_SECONDS', '600'))
-    bucket=os.environ.get('CROPMODEL_ADMISSION_BUCKET',f'dssat-bioenergy-{project}')
+    bucket=os.environ.get('CROPMODEL_ADMISSION_BUCKET',f'cropmodel-{project}')
     cli.ensure_gcs_bucket(gcloud,bucket,region,project)
     uri=f'gs://{bucket}/admission/{project}.json'
     token=uuid.uuid4().hex
@@ -57,7 +57,7 @@ def admit(gcloud, project, region, cpus, max_cpus=None, max_workers=None, lease_
             lease=Path(tmp)/'lease.json'
             deadline=time.monotonic()+wait_seconds
             while True:
-                lease.write_text(json.dumps(dict(token=token,expires=time.time()+1800)))
+                lease.write_text(json.dumps(dict(token=token,expires=time.time()+1800)), encoding="utf-8")
                 expected='0'
                 created=cli.run_command([gcloud,'storage','cp',str(lease),uri,'--if-generation-match='+expected],check=False)
                 if created.returncode:

@@ -426,7 +426,7 @@ entry is an adapter that reads one kind of data:
 
 ```yaml
 observation_sources:
-  field_measurements: { active: true,  hemp_dir: "C:/Users/alwin/Documents/GitHub/DSSAT48Hemp/Hemp", crop_ext: "HM" }
+  field_measurements: { active: true,  hemp_dir: "<DSSAT_HEMP_DIR>", crop_ext: "HM" }
   sentinel2_lai:      { active: true,  data_path: "obs/sentinel2_lai.csv" }
   uav_multispectral:  { active: false, data_path: "obs/uav.csv" }
 

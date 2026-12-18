@@ -268,7 +268,7 @@ def _open_store(
 
     gcloud = cli.find_gcloud_binary()
     project = project_id or cli.get_default_project(gcloud)
-    resolved_bucket = bucket_name or f"dssat-bioenergy-{project}"
+    resolved_bucket = bucket_name or f"cropmodel-{project}"
     if ensure_bucket:
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]", resolved_bucket):
             raise ValueError("Invalid GCS bucket name")

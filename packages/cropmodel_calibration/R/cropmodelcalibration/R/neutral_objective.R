@@ -55,6 +55,7 @@
       sub <- simulated[match_exp & match_trt & match_var, , drop = FALSE]
       if (nrow(sub) > 0) {
         if (identical(kind, "timeseries") && !is.na(date_val)) {
+          sub <- sub[as.character(sub$kind) == "timeseries", , drop = FALSE]
           sim_dates <- suppressWarnings(as.Date(sub$date))
           exact <- sub[!is.na(sim_dates) & sim_dates == date_val, , drop = FALSE]
           policy <- .cfg_get(objective, "timeseries_after_simulation_policy", "missing")
@@ -72,7 +73,8 @@
         if (nrow(sub) > 1) stop("Ambiguous simulation identity: ", exp_id, "/", treatment, "/", simulated_var, "/", date_val)
         if (nrow(sub) > 0) {
           if ("unit" %in% names(obs_row) && "unit" %in% names(sub) &&
-              !is.na(obs_row$unit) && nzchar(obs_row$unit) && nzchar(sub$unit[1]) && obs_row$unit != sub$unit[1]) {
+              !is.na(obs_row$unit) && nzchar(obs_row$unit) &&
+              !is.na(sub$unit[1]) && nzchar(sub$unit[1]) && obs_row$unit != sub$unit[1]) {
             stop("Unit mismatch for ", user_var, ": convert units using report scale/offset before scoring")
           }
           val <- suppressWarnings(as.numeric(sub$value[1]))
@@ -94,7 +96,7 @@
     rows[[length(rows) + 1L]] <- data.frame(
       exp_id = exp_id, treatment = treatment, user_var = user_var,
       dssat = simulated_var, kind = kind,
-      date = if (identical(kind, "timeseries")) date_val else as.Date(NA),
+      date = date_val,
       obs = obs_value, sim = sim_value, missing_simulation = missing,
       sigma = sigma, weight = weight, resid = resid_val,
       stringsAsFactors = FALSE

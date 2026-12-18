@@ -33,7 +33,7 @@ def _log_worker_message(log_file, level="INFO", point_id=None, msg=""):
     timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     clean_msg = " ".join(str(msg).split())
     line = f"[{timestamp}] [{level}] [WEATHER_ERA5_LAND]{id_part} {clean_msg}\n"
-    with open(log_file, "a") as f:
+    with open(log_file, "a", encoding="utf-8") as f:
         f.write(line)
 
 
@@ -253,7 +253,7 @@ def _aggregate_era5_land_to_daily(hourly_df, start_date_str, end_date_str, utc_o
     weather_data["DATE_obj"] = pd.to_datetime(weather_data["DATE_obj"])
     weather_data["YEAR"] = weather_data["DATE_obj"].dt.year
     weather_data["MM"] = weather_data["DATE_obj"].dt.month
-    weather_data["DOY"] = weather_data["DATE_obj"].dt.dayofyear
+    weather_data["DOY"] = weather_data["DATE_obj"].dt.day_of_year
 
     return weather_data, missing_before, missing_after
 

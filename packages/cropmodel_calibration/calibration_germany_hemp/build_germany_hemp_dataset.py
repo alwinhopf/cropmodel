@@ -121,8 +121,7 @@ def render_figure3_source() -> None:
     if out_png.exists():
         return
 
-    bundled = Path.home() / ".cache" / "codex-runtimes" / "codex-primary-runtime" / "dependencies" / "native" / "poppler" / "Library" / "bin" / "pdftoppm.exe"
-    pdftoppm = str(bundled) if bundled.exists() else shutil.which("pdftoppm")
+    pdftoppm = os.environ.get("PDFTOPPM_EXE") or shutil.which("pdftoppm")
     if pdftoppm is None:
         print("Could not find pdftoppm; skipping Figure 3 source crop render.")
         return

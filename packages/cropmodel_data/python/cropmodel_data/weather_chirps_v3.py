@@ -252,7 +252,7 @@ def _extract_chirps_v3_rain(nc_paths: list[str], ids: list[str],
                 raise ValueError("Invalid CHIRPS calendar during COG recovery")
             if vals.shape[0] != len(times):
                 vals = vals.T
-            date_codes = np.asarray([f"{t.year}{t.dayofyear:03d}" for t in times])
+            date_codes = np.asarray([f"{t.year}{t.day_of_year:03d}" for t in times])
             vals = np.where(vals <= _CHIRPS_V3_NODATA, np.nan, vals)
             for j, pid in enumerate(ids):
                 col = vals[:, j]
@@ -458,7 +458,7 @@ def _extract_point_gee(pid: str, lat: float, lon: float, year: int, product: str
 
     df_pt = pd.DataFrame(info[1:], columns=info[0])
     times = pd.to_datetime(df_pt['time'], unit='ms')
-    date_codes = [f"{t.year}{t.dayofyear:03d}" for t in times]
+    date_codes = [f"{t.year}{t.day_of_year:03d}" for t in times]
     precip = df_pt['precipitation'].astype(float).values
     precip = np.where(precip <= _CHIRPS_V3_NODATA, np.nan, precip)
 
@@ -556,7 +556,7 @@ def _extract_chirps_v3_rain_cli(
 
     out_dict = {pid: s.to_dict() for pid, s in extracted.items()}
     import json
-    with open(temp_out, 'w') as f:
+    with open(temp_out, 'w', encoding="utf-8") as f:
         json.dump(out_dict, f)
 
 
@@ -704,7 +704,7 @@ def _process_single_nasapower_chirps_v3(args: dict) -> None:
         msg = (f"\n--- ERROR ---\nFailed: Point ID {pid} | "
                f"Lat {lat:.3f}, Lon {lon:.3f}\nError: {exc}\n")
         print(msg)
-        with open(log_file, "a") as lf:
+        with open(log_file, "a", encoding="utf-8") as lf:
             lf.write(msg)
 
 

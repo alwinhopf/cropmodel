@@ -93,10 +93,18 @@ does not justify replacing valid supplied hydraulics or changing the default PTF
 
 Native data, runtime and calibration APIs retain their mirrored implementations.
 APSIM calibration is native in both languages; task/data conveniences use the
-Python JSON bridge from R. Stochastic parity is statistical. Existing documented
-plot differences and uncoupled EnKF/forcing prototypes remain; migration does not
-change their scientific capabilities. Model integration uses synthetic observations,
-not field validation. See each package's detailed feature guide.
+Python JSON bridge from R. Stochastic parity is statistical. Documented R/Python
+placement and surface differences remain: in Python, the DSSAT fixed-width
+writers (`edit_cultivar`, `edit_ecotype`, `edit_filex`, `edit_soil`,
+`edit_species`, `edit_weather`, etc.) live in `cropmodel_runtime.genotype`
+(re-exported by `cropmodel_calibration.writers`), whereas in R they currently
+live in `cropmodelcalibration` (`writers.R`); in `cropmodel_calibration`,
+extended diagnostic plots/tables (`viz.py`: 17 helpers) and multi-site impact
+helpers (`impact.py`: 11 helpers) are Python-only beyond R's `summary_fit_table`,
+`make_report`, and `run_impact_atlas`. Uncoupled EnKF/forcing prototypes also
+remain; migration does not change their scientific capabilities. Model
+integration uses synthetic observations, not field validation. See each
+package's detailed feature guide.
 
 Local MPI scheduler and EnKF/forcing numerical checks are documented in
 [MPI_ASSIMILATION_VALIDATION.md](MPI_ASSIMILATION_VALIDATION.md).

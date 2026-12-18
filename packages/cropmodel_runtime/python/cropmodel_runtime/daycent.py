@@ -26,7 +26,7 @@ def patch_parameter(path, field, value, code=None):
     if not math.isfinite(float(value)):
         raise ValueError('Nonfinite DayCent parameter')
     path = Path(path)
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     lines, start, end = parameter_record(text, code) if code else (text.splitlines(keepends=True), 0, len(text.splitlines()))
     pattern = re.compile(r'^(\s*)([+-]?[\d.]+(?:[EeDd][+-]?\d+)?)(\s+(?:/\s*)?[\x27\"]?' + re.escape(field) + r'(?:[\x27\"]|\s|$).*)$')
     hits = []
@@ -39,16 +39,16 @@ def patch_parameter(path, field, value, code=None):
             lines[i] = match[1] + f'{float(value):.10g}' + match[3] + newline
     if len(hits) != 1:
         raise ValueError(f'Expected one parameter {code}/{field}, found {len(hits)}')
-    path.write_text(''.join(lines))
+    path.write_text(''.join(lines), encoding="utf-8")
 
 
 def clone_crop(path, source, destination, description):
     path = Path(path)
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     if re.search(r'^\s*' + re.escape(destination) + r'\s+', text, re.M):
         raise ValueError('Destination crop already exists')
     lines, start, end = parameter_record(text, source)
-    path.write_text(text.rstrip() + '\n' + destination + ' ' + description + '\n' + ''.join(lines[start+1:end]))
+    path.write_text(text.rstrip() + '\n' + destination + ' ' + description + '\n' + ''.join(lines[start+1:end]), encoding="utf-8")
 
 
 def clone_daycent_crop(path, source, destination, description):
@@ -61,7 +61,7 @@ def clone_daycent_crop(path, source, destination, description):
 def read_report(path):
     path = Path(path)
     if path.suffix.lower() == '.lis':
-        lines = path.read_text().splitlines()
+        lines = path.read_text(encoding="utf-8").splitlines()
         header = next((i for i, line in enumerate(lines) if re.match(r'^\s*time\s+', line, re.I)), None)
         if header is None:
             raise ValueError('Missing DayCent list report header')
@@ -147,7 +147,7 @@ def write_daycent_schedule(header_template, path, start_year, end_year, site_fil
     for name in (site_file, weather_file):
         if not re.fullmatch(r'[A-Za-z0-9_.-]+', name):
             raise ValueError('Schedule files must have simple relative filenames')
-    lines = Path(header_template).read_text().splitlines()
+    lines = Path(header_template).read_text(encoding="utf-8").splitlines()
     boundary = next((i for i, line in enumerate(lines) if re.match(r'^\s*Year\s+Month\s+Option', line, re.I)), None)
     if boundary is None or boundary < 3:
         raise ValueError('Provide a native DayCent schedule header template')
@@ -161,7 +161,7 @@ def write_daycent_schedule(header_template, path, start_year, end_year, site_fil
             date = pd.Timestamp(event['date'])
             if pd.isna(date) or not start_year <= date.year <= end_year:
                 raise ValueError('Management date is outside the schedule')
-            year, day = date.year - start_year + 1, date.dayofyear
+            year, day = date.year - start_year + 1, date.day_of_year
             if repeat < end_year - start_year + 1:
                 raise ValueError('Use rotation year/day events for repeating blocks')
         else:
@@ -182,7 +182,7 @@ def write_daycent_schedule(header_template, path, start_year, end_year, site_fil
     block = ['1 Block #', f'{end_year} Last year', f'{repeat} Repeats # years',
              f'{output_start_year if output_start_year is not None else start_year} Output starting year',
              '12 Output month', f'{output_interval:.10g} Output interval', f'{weather_choice} Weather choice', weather_file]
-    Path(path).write_text('\n'.join(header + block + [r[3] for r in sorted(rows)] + ['-999 -999 X']) + '\n')
+    Path(path).write_text('\n'.join(header + block + [r[3] for r in sorted(rows)] + ['-999 -999 X']) + '\n', encoding="utf-8")
     return str(Path(path).resolve())
 
 
@@ -270,7 +270,7 @@ class DayCentAdapter:
             configured = replace(spec, entrypoint=stage['schedule'], options={**spec.options,
                                  'output_prefix': stage['output_prefix'], 'restart': stage.get('restart')})
             execute(self.command(configured, work), work, spec.timeout, lock_stream=lock_stream)
-            log = (work / 'execution.log').read_text(errors='replace')
+            log = (work / 'execution.log').read_text(errors='replace', encoding="utf-8")
             shutil.copyfile(work / 'execution.log', work / f"stage-{i}-{stage['output_prefix']}.log")
             if 'Execution success.' not in log or not inside(work, stage['output_prefix'] + '.bin').is_file():
                 raise RuntimeError(f"DayCent stage {stage['output_prefix']} failed native completion")
@@ -301,7 +301,7 @@ class DayCentAdapter:
 
     def collect(self, spec, work):
         from .adapters import _records
-        if 'Execution success.' not in (work / 'execution.log').read_text(errors='replace'):
+        if 'Execution success.' not in (work / 'execution.log').read_text(errors='replace', encoding="utf-8"):
             raise RuntimeError('DayCent did not report Execution success; inspect execution.log')
         prefix = spec.options.get('output_prefix', 'simulation')
         if not inside(work, prefix + '.bin').is_file():

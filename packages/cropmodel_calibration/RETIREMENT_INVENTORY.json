@@ -323,6 +323,6 @@
     "config_apsim_example.yaml"
   ],
   "excluded": "Deprecated namespace shims, obsolete DSSAT-core forwarding checks, generated builds/logs; original checkout preserved outside the workspace.",
-  "recovery_archive": "/Users/alwinhopf/Documents/GitHub-retired/cropmodelcalibrator-20261005",
+  "recovery_archive": "<retired-workspace>/cropmodelcalibrator-20261005",
   "source_commit": "bc76f38e33d7a9ca0f68c53a20f963b2452dcf35"
 }

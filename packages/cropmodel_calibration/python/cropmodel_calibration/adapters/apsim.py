@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import shutil
@@ -227,7 +228,7 @@ def _report_blocks(cfg: dict) -> list[dict]:
 
 
 def _read_sqlite_table(database: Path, table: str) -> pd.DataFrame:
-    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True)) as connection:
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
         connection.execute("PRAGMA query_only=ON")
         escaped = table.replace('"', '""')
         return pd.read_sql_query(f'SELECT * FROM "{escaped}"', connection)
@@ -242,7 +243,8 @@ def _read_report(run_dir: Path, candidate_stem: str, table: str) -> pd.DataFrame
             continue
         try:
             return _read_sqlite_table(database, table)
-        except Exception:
+        except sqlite3.Error as exc:
+            logging.getLogger(__name__).debug("SQLite report %s in %s unavailable (%s); trying next source", table, database, exc)
             continue
     csv_candidates = [run_dir / f"{candidate_stem}.{table}.csv", run_dir / f"{table}.csv"]
     csv_candidates.extend(sorted(run_dir.glob(f"*.{table}.csv")))

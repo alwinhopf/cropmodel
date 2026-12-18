@@ -470,7 +470,7 @@ def simulate_point(task):
                     write_dssbatch_sequence(filex, treatment, seq_start, seq_end, str(batch))
                 else:
                     write_dssbatch(filex, [treatment], str(batch), run_mode="experiment")
-                with (treatment_dir / "execution.log").open("w") as log:
+                with (treatment_dir / "execution.log").open("w", encoding="utf-8") as log:
                     proc = subprocess.run([binary, mode_flag, batch.name], cwd=treatment_dir,
                                           stdout=log, stderr=subprocess.STDOUT,
                                           timeout=meta.get("point_timeout_seconds", 1800))
@@ -495,7 +495,7 @@ def simulate_point(task):
                         write_dssbatch_sequence(filex, treatment, seq_start, seq_end, str(batch_native))
                     else:
                         write_dssbatch(filex, [treatment], str(batch_native), run_mode="experiment")
-                    with (native_dir / "execution.log").open("w") as log:
+                    with (native_dir / "execution.log").open("w", encoding="utf-8") as log:
                         native_proc = subprocess.run([binary, mode_flag, batch_native.name], cwd=native_dir,
                             stdout=log, stderr=subprocess.STDOUT,
                             timeout=meta.get("point_timeout_seconds", 1800))
@@ -507,7 +507,7 @@ def simulate_point(task):
                     if raw is None:
                         raise ValueError("Native Summary.OUT required for requested archive")
                     native_count = sum(bool(re.match(r"^\s*\d+\s+\d+\s+", line))
-                                       for line in raw.read_text().splitlines())
+                                       for line in raw.read_text(encoding="utf-8").splitlines())
                     if native_count != meta["expected_rows_per_treatment"]:
                         raise ValueError("Native summary replay has incomplete coverage")
                     raw_archive.add(raw, arcname=f"treatment_{treatment}_Summary.OUT")
@@ -579,17 +579,17 @@ def consolidate(work, meta, points, outcomes):
 
 def main():
     work = Path(os.environ.get("DSSAT_WORK_DIR", "/dev/shm/dssat_work"))
-    meta = json.loads((work / "scenario_meta.json").read_text())
+    meta = json.loads((work / "scenario_meta.json").read_text(encoding="utf-8"))
     run_mode = str(meta.get("run_mode", "sequence")).lower()
     points = meta["expected_point_ids"]
     spatial = {}
     if run_mode != "tasks":
-        spatial = json.loads((work / "spatial_meta.json").read_text())
+        spatial = json.loads((work / "spatial_meta.json").read_text(encoding="utf-8"))
         validate_spatial(spatial, points, require_cropland=bool(meta.get("require_cropland", True)))
     binary = str(Path(os.environ["DSSAT_CSM"]).resolve(strict=True))
     meta["binary_sha256"] = sha256_file(binary)
     atomic_json(work / "results" / "provenance.json", {
-        "payload": json.loads((work / "payload_manifest.json").read_text()),
+        "payload": json.loads((work / "payload_manifest.json").read_text(encoding="utf-8")),
         "binary_sha256": sha256_file(binary), "cloud_schema": CLOUD_SCHEMA})
     workers = min(os.cpu_count() or 1, int(meta.get("workers", os.cpu_count() or 1)))
     outcomes = []

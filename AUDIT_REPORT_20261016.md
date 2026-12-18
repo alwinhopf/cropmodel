@@ -1,6 +1,6 @@
 # Cropmodel Monorepo Comprehensive Architecture & Implementation Audit
 **Audit Date:** 16 October 2026  
-**Target Repository:** `c:\Users\alwin\Documents\GitHub\cropmodel`  
+**Target Repository:** `cropmodel` monorepo  
 **Monorepo Packages:** `cropmodel_data` (`cropmodeldata`), `cropmodel_runtime` (`cropmodelruntime`), `cropmodel_calibration` (`cropmodelcalibration`), `workflows` & `workflows/gridded`  
 **Execution Environment:** Windows 11 AMD64, Python 3.12.10 (venv) / Python 3.14.3 (system), R 4.5.2 (Rscript)
 
@@ -92,19 +92,22 @@ All 28+ weather providers and 16+ soil providers have 1:1 public function parity
 ### 3.2 Specific Syntax & Packaging Deficiencies
 
 #### Defect 1: Undeclared R >= 4.1.0 Dependency in `cropmodeldata`
-- **Location:** [packages/cropmodel_data/R/cropmodeldata/DESCRIPTION](file:///c:/Users/alwin/Documents/GitHub/cropmodel/packages/cropmodel_data/R/cropmodeldata/DESCRIPTION) and [packages/cropmodel_data/R/cropmodeldata/R/weather_repair.R](file:///c:/Users/alwin/Documents/GitHub/cropmodel/packages/cropmodel_data/R/cropmodeldata/R/weather_repair.R)
+- **Location:** [packages/cropmodel_data/R/cropmodeldata/DESCRIPTION](packages/cropmodel_data/R/cropmodeldata/DESCRIPTION) and [packages/cropmodel_data/R/cropmodeldata/R/weather_repair.R](packages/cropmodel_data/R/cropmodeldata/R/weather_repair.R)
+- **Status:** *Resolved.* `Depends: R (>= 4.1.0)` is now declared in `DESCRIPTION`.
 - **Issue:** `weather_repair.R` uses native pipe `|>` or function shorthand `\(...)`. `DESCRIPTION` lacks `Depends: R (>= 4.1.0)`.
 - **Impact:** Triggers a package build warning: `WARNING: Added dependency on R >= 4.1.0 because package code uses the pipe |> or function shorthand \(...) syntax added in R 4.1.0`.
 - **Remediation:** Add `Depends: R (>= 4.1.0)` to `packages/cropmodel_data/R/cropmodeldata/DESCRIPTION`.
 
 #### Defect 2: Package Namespace Collision in `cropmodelruntime`
-- **Location:** [packages/cropmodel_runtime/R/cropmodelruntime/NAMESPACE](file:///c:/Users/alwin/Documents/GitHub/cropmodel/packages/cropmodel_runtime/R/cropmodelruntime/NAMESPACE#L10-L11)
+- **Location:** [packages/cropmodel_runtime/R/cropmodelruntime/NAMESPACE](packages/cropmodel_runtime/R/cropmodelruntime/NAMESPACE#L10-L11)
+- **Status:** *Resolved.* `import(DSSAT, except = write_wth)` is now used in `NAMESPACE`.
 - **Issue:** Contains `import(DSSAT)` followed by `import(cropmodeldata)`. Both packages export `write_wth`.
 - **Impact:** Emits `Warning: replacing previous import 'DSSAT::write_wth' by 'cropmodeldata::write_wth' when loading 'cropmodelruntime'` whenever the library is loaded or tested.
 - **Remediation:** Exclude `write_wth` from `import(DSSAT, except = c("write_wth"))` or replace blanket `import(DSSAT)` with explicit `importFrom(DSSAT, ...)`.
 
 #### Defect 3: Deprecated Affine Coordinate Multiplication in `soilgrids_cache.py`
-- **Location:** [packages/cropmodel_data/python/cropmodel_data/soilgrids_cache.py](file:///c:/Users/alwin/Documents/GitHub/cropmodel/packages/cropmodel_data/python/cropmodel_data/soilgrids_cache.py#L132-L133)
+- **Location:** [packages/cropmodel_data/python/cropmodel_data/soilgrids_cache.py](packages/cropmodel_data/python/cropmodel_data/soilgrids_cache.py#L135-L137)
+- **Status:** *Resolved.* Matrix multiplication `@` is now used in `soilgrids_cache.py`.
 - **Code:**
   ```python
   left, top = transform * (x, y)
@@ -119,7 +122,8 @@ All 28+ weather providers and 16+ soil providers have 1:1 public function parity
   ```
 
 #### Defect 4: Unexported Symbol Access in Native R Calibration Tests
-- **Location:** [packages/cropmodel_calibration/tests/testthat/test_feature_parity.R](file:///c:/Users/alwin/Documents/GitHub/cropmodel/packages/cropmodel_calibration/tests/testthat/test_feature_parity.R#L23)
+- **Location:** [packages/cropmodel_calibration/tests/testthat/test_feature_parity.R](packages/cropmodel_calibration/tests/testthat/test_feature_parity.R#L23)
+- **Status:** *Resolved.* Calls are now qualified with `cropmodelcalibration:::`.
 - **Issue:** Tests call private functions `.adapter_residuals()` and `.setup_apsim_adapter()` directly without namespace prefixing.
 - **Impact:** Calling `testthat::test_file()` directly without running `run_r_tests.R` (which injects unexported symbols into `globalenv()`) causes `could not find function` errors.
 - **Remediation:** In unit tests, either use `cropmodelcalibration:::.adapter_residuals` or add `ns <- asNamespace("cropmodelcalibration")` setup in test helpers.

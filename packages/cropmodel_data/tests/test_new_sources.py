@@ -410,7 +410,7 @@ def test_gridded_weather_writer_and_unit_helpers():
     from cropmodel_data import weather_gridded_common as g
     dates = pd.date_range("2001-01-01", "2001-12-31", freq="D")
     df = pd.DataFrame({
-        "DATE": [f"{d.year}{d.dayofyear:03d}" for d in dates],
+        "DATE": [f"{d.year}{d.day_of_year:03d}" for d in dates],
         "YEAR": dates.year, "MM": dates.month,
         "SRAD": 18.0, "TMAX": 25.0, "TMIN": 12.0, "RAIN": 2.0,
         "TDEW": 9.0, "RH2M": 70.0, "WIND": 2.0,
@@ -602,7 +602,7 @@ def test_xavier_no_srad_conversion_and_writer():
     # Xavier Rs is already MJ/m2/day -> the writer must NOT scale it.
     dates = pd.date_range("2015-01-01", "2015-12-31", freq="D")
     df = pd.DataFrame({
-        "DATE": [f"{d.year}{d.dayofyear:03d}" for d in dates],
+        "DATE": [f"{d.year}{d.day_of_year:03d}" for d in dates],
         "YEAR": dates.year, "MM": dates.month,
         "SRAD": 22.0, "TMAX": 32.0, "TMIN": 22.0, "RAIN": 3.0,
         "TDEW": 20.0, "RH2M": 75.0, "WIND": 2.5,
@@ -662,7 +662,7 @@ def test_eobs_tdew_from_rh_and_writer():
     # Writer: synthetic 1-year frame -> well-formed .WTH with the qq->MJ already applied.
     dates = pd.date_range("2019-01-01", "2019-12-31", freq="D")
     df = pd.DataFrame({
-        "DATE": [f"{d.year}{d.dayofyear:03d}" for d in dates],
+        "DATE": [f"{d.year}{d.day_of_year:03d}" for d in dates],
         "YEAR": dates.year, "MM": dates.month,
         "SRAD": 15.0, "TMAX": 20.0, "TMIN": 9.0, "RAIN": 1.0,
         "TDEW": 8.0, "RH2M": 70.0, "WIND": 3.0,

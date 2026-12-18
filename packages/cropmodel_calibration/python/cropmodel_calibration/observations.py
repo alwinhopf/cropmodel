@@ -67,7 +67,7 @@ def _filea_date(value, exp_id: str | None = None) -> pd.Timestamp:
 
 def _read_abt_blocks(path: str | Path) -> list[pd.DataFrame]:
     """Read a DSSAT A/T file into a list of wide DataFrames (one per @ header)."""
-    lines = Path(path).read_text(errors="replace").splitlines()
+    lines = Path(path).read_text(errors="replace", encoding="utf-8").splitlines()
     blocks: list[pd.DataFrame] = []
     header: list[str] | None = None
     rows: list[list[str]] = []

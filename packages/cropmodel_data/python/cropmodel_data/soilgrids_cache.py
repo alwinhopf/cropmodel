@@ -195,7 +195,7 @@ def download_soilgrids_cache(cache_dir, bbox=None, properties=None, depths=None,
     try:
         identity = cache / "cache.json"
         if identity.exists():
-            if json.loads(identity.read_text())["source_root"] != source_root:
+            if json.loads(identity.read_text(encoding="utf-8"))["source_root"] != source_root:
                 raise ValueError("Cache belongs to another source; use a new directory")
         else:
             _json(identity, {"schema": 1, "source_root": source_root,
@@ -212,7 +212,7 @@ def download_soilgrids_cache(cache_dir, bbox=None, properties=None, depths=None,
                     meta["sha256"] = _sha(candidate)
                     _json(index.with_suffix(".json"), meta)
                     os.replace(candidate, index)
-                meta = json.loads(index.with_suffix(".json").read_text())
+                meta = json.loads(index.with_suffix(".json").read_text(encoding="utf-8"))
                 if _sha(index) != meta["sha256"]:
                     raise ValueError(f"Pinned index checksum mismatch: {index}")
                 clean, crs, transform, sources = _index(index)
@@ -233,7 +233,7 @@ def download_soilgrids_cache(cache_dir, bbox=None, properties=None, depths=None,
                     receipt = target.with_suffix(".json")
                     if target.exists() and receipt.exists():
                         try:
-                            old = json.loads(receipt.read_text())
+                            old = json.loads(receipt.read_text(encoding="utf-8"))
                         except (ValueError, OSError):
                             old = {}  # An incomplete receipt is not a valid cache hit.
                         if old.get("sha256") == _sha(target) and old.get("index_sha256") == meta["sha256"]:

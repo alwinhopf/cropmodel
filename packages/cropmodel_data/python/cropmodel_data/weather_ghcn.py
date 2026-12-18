@@ -49,10 +49,10 @@ def _load_stations(cache_dir: str, start_year=None, end_year=None) -> pd.DataFra
     if not os.path.exists(path):
         r = requests.get(_STATIONS_URL, headers=_HEADERS, timeout=300)
         r.raise_for_status()
-        with open(path, "w") as fh:
+        with open(path, "w", encoding="utf-8") as fh:
             fh.write(r.text)
     ids, lats, lons = [], [], []
-    with open(path) as fh:
+    with open(path, encoding="utf-8") as fh:
         for line in fh:
             if len(line) < 31:
                 continue
@@ -70,9 +70,9 @@ def _load_stations(cache_dir: str, start_year=None, end_year=None) -> pd.DataFra
             # Do not cache an HTML error response as an empty inventory.
             if not _inventory_eligible(r.text.splitlines(), 2000, 2000):
                 raise ValueError('Invalid GHCN element/year inventory response')
-            with open(inventory + '.part', 'w') as fh: fh.write(r.text)
+            with open(inventory + '.part', 'w', encoding="utf-8") as fh: fh.write(r.text)
             os.replace(inventory + '.part', inventory)
-        with open(inventory) as fh:
+        with open(inventory, encoding="utf-8") as fh:
             eligible = _inventory_eligible(fh, int(start_year), int(end_year))
         stations = stations[stations.sid.isin(eligible)].reset_index(drop=True)
     return stations
@@ -108,7 +108,7 @@ def _fetch_station(sid: str, start_year: int, end_year: int) -> pd.DataFrame:
         return pd.DataFrame()
     dts = pd.to_datetime(df["DATE"], errors="coerce")
     out = pd.DataFrame({
-        "DATE": [f"{d.year}{d.dayofyear:03d}" for d in dts],
+        "DATE": [f"{d.year}{d.day_of_year:03d}" for d in dts],
         "YEAR": dts.dt.year.values, "MM": dts.dt.month.values,
         "SRAD": -99.0,
         "TMAX": pd.to_numeric(df["TMAX"], errors="coerce").values,
@@ -173,6 +173,6 @@ def process_weather_ghcn(
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\nGHCN point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"
             print(msg)
-            with open(log_file, "a") as lf:
+            with open(log_file, "a", encoding="utf-8") as lf:
                 lf.write(msg)
     print(f"\nGHCN-Daily processing complete: {written}/{len(ids)} point(s) written.\n")

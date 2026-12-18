@@ -7,12 +7,13 @@ name = "cropmodel-runtime"
 version = "0.1.0"
 description = "Canonical DSSAT crop-modeling gridded engine package"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Alwin Hopf" }]
 dependencies = [
     "cropmodel-data>=0.1.0",
-    "numpy>=1.26",
+    "numpy>=1.26,<2.3",
+    "matplotlib>=3.7",
     "scipy>=1.10",         # env_sampling: cKDTree medoid lookup
     "scikit-learn>=1.2",   # env_sampling: feature-space KMeans strata
     "pandas>=2.2",

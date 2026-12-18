@@ -25,7 +25,10 @@ def dispatch(request):
     if action == 'data':
         from cropmodel_data.rpc import dispatch as data_dispatch
         return data_dispatch(request)
-    from cropmodel_calibration import calibrate, score, leave_one_site_out
+    try:
+        from cropmodel_calibration import calibrate, score, leave_one_site_out
+    except ImportError as exc:
+        raise ImportError("Calibration RPC actions require cropmodel-calibration to be installed.") from exc
     if action=='score':
         return score([RunResult(**r) for r in args['results']],args['observations'])
     if action in ('calibrate','leave_one_site_out'):
@@ -38,5 +41,5 @@ from cropmodel_data.serialization import clean
 
 
 if __name__=='__main__':
-    result=dispatch(json.loads(Path(sys.argv[1]).read_text()))
-    Path(sys.argv[2]).write_text(json.dumps(clean(result),allow_nan=False))
+    result=dispatch(json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')))
+    Path(sys.argv[2]).write_text(json.dumps(clean(result),allow_nan=False), encoding='utf-8')

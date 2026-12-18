@@ -73,11 +73,11 @@ test_that("DSSAT path resolution retains custom name when native discovery fails
     )
   }
   custom <- paste0(
-    "C:/Users/example/DSSAT48Hemp/",
+    "C:/Users/<username>/DSSAT48Hemp/",
     "dscsm048_compiled_4.8.2.with_HM_code.exe"
   )
   cfg <- list(calibrator = list(
-    dssat_dir = "C:/Users/example/DSSAT48Hemp",
+    dssat_dir = "C:/Users/<username>/DSSAT48Hemp",
     dssat_exe = custom
   ))
 

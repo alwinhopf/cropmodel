@@ -167,7 +167,7 @@ def _process_single_point(args: dict) -> None:
             f"Error: {exc}\n"
         )
         print(msg)
-        with open(log_file, "a") as lf:
+        with open(log_file, "a", encoding="utf-8") as lf:
             lf.write(msg)
 
 

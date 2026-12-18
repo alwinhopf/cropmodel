@@ -96,6 +96,8 @@ def test_colab_build_tools_preflight_and_install(monkeypatch):
 
     state = {"installed": False}
     def which_after_install(tool):
+        if tool == "apt-get":
+            return "/usr/bin/apt-get"
         return f"/usr/bin/{tool}" if state["installed"] else None
 
     def run_and_mark(cmd, check=True):
@@ -119,7 +121,7 @@ def test_colab_run_periodic_export_and_resume_reuses_work_dir(tmp_path, monkeypa
     monkeypatch.setattr(colab_runner.os, "access", lambda p, mode: True)
 
     def fake_run(cmd, **kwargs):
-        if cmd[0] == "cmake" and "--build" in cmd:
+        if Path(cmd[0]).name == "cmake" and "--build" in cmd:
             # Find install dir from previous cmake configure call
             install_dir = Path(cmd[2]).parent / "install" / "bin"
             install_dir.mkdir(parents=True, exist_ok=True)
@@ -127,7 +129,7 @@ def test_colab_run_periodic_export_and_resume_reuses_work_dir(tmp_path, monkeypa
             exe.write_bytes(b"fake-dssat-binary")
             exe.chmod(0o755)
             return subprocess.CompletedProcess(cmd, 0)
-        if cmd[0] == "cmake":
+        if Path(cmd[0]).name == "cmake":
             return subprocess.CompletedProcess(cmd, 0)
         # Worker execution: write a checkpoint and wait briefly so periodic exporter fires
         wdir = Path(kwargs["env"]["DSSAT_WORK_DIR"])

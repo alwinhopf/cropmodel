@@ -11,7 +11,7 @@ is now included. All previous behavioral Python test names are represented in th
 consolidated suite; only retired namespace/checkout tests were excluded.
 
 The former checkout, its Git history, uncommitted changes and generated files are
-preserved at `/Users/alwinhopf/Documents/GitHub-retired/cropmodelcalibrator-20261005`. It has been moved outside the active GitHub workspace,
+preserved in an external backup archive (`cropmodelcalibrator-20261005`) outside the active GitHub workspace,
 not deleted irrecoverably. Its obsolete shared-DSSAT-core forwarding checks and
 compatibility-only tests are preserved there, not shipped in the new package.
 The old distribution was uninstalled from both managed Python environments;

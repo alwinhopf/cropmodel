@@ -177,7 +177,7 @@ def _extract_chirps_rain(nc_paths: list, ids: list, lats: np.ndarray,
             )  # dims: (time, points)
             vals = sel.values  # (ntime, npoints)
             times = pd.to_datetime(ds["time"].values)
-            date_codes = [f"{t.year}{t.dayofyear:03d}" for t in times]
+            date_codes = [f"{t.year}{t.day_of_year:03d}" for t in times]
 
             vals = np.where(vals <= _CHIRPS_NODATA, np.nan, vals)
             date_codes = np.asarray(date_codes)
@@ -270,7 +270,7 @@ def _process_single_point(args: dict) -> None:
         msg = (f"\n--- ERROR ---\nFailed: Point ID {pid} | "
                f"Lat {lat:.3f}, Lon {lon:.3f}\nError: {exc}\n")
         print(msg)
-        with open(log_file, "a") as lf:
+        with open(log_file, "a", encoding="utf-8") as lf:
             lf.write(msg)
 
 

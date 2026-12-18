@@ -6,9 +6,9 @@ test_that("future COG dates are not treated as transport failures", {
 
 test_that("COG recovery preserves successes and nodata, and uses the same product", {
   dates <- as.Date("2010-03-01") + 0:2
-  raster <- terra::rast(nrows = 1, ncols = 1, nlyrs = 3,
-                        xmin = 29.5, xmax = 30.5, ymin = -0.5, ymax = 0.5)
-  terra::values(raster) <- matrix(c(11, 22, 33), nrow = 1)
+  raster <- terra::rast(nrows = 2, ncols = 2, nlyrs = 3,
+                        xmin = 29.0, xmax = 31.0, ymin = -1.0, ymax = 1.0)
+  terra::values(raster) <- cbind(rep(11, 4), rep(22, 4), rep(33, 4))
   terra::time(raster) <- dates
   path <- tempfile(fileext = ".nc")
   on.exit(unlink(path), add = TRUE)
@@ -37,7 +37,7 @@ test_that("COG recovery preserves successes and nodata, and uses the same produc
   expect_error(helper(c(1, NA, NA), c(1, 0, 1), dates + 31, "P", 0, 30, 2010,
                       "rnl", "final", tempdir()), "recovery missing dates")
 
-  terra::values(raster) <- matrix(c(11, NA, 33), nrow = 1)
+  terra::values(raster) <- cbind(rep(11, 4), rep(NA_real_, 4), rep(33, 4))
   terra::writeCDF(raster, path, overwrite = TRUE)
   expect_equal(helper(c(1, NA, NA), c(1, 0, 1), dates, "P", 0, 30, 2010,
                       "rnl", "final", tempdir()), c(1, NA, NA))

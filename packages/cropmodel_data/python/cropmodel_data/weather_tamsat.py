@@ -71,6 +71,6 @@ def process_weather_tamsat(
                 from .provider_retry import ProviderConnectivityError
                 if isinstance(exc, ProviderConnectivityError):
                     raise
-                with open(log_file, "a") as lf:
+                with open(log_file, "a", encoding="utf-8") as lf:
                     lf.write(f"TAMSAT hybrid worker failed: {exc}\n")
     print(f"\nNASA-POWER + TAMSAT processing complete. Check '{output_dir}'.\n")

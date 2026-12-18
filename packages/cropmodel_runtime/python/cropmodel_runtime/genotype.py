@@ -94,7 +94,7 @@ def _fmt_filex_value(value, width: int, old_cell: str = "", *, force_text: bool 
 
 def cultivar_field_map(cul_path: str | Path) -> dict[str, tuple[int, int]]:
     """Return {coefficient_name: (start_col, end_col)} from the ``@VAR#`` header."""
-    lines = Path(cul_path).read_text(errors="replace").splitlines()
+    lines = Path(cul_path).read_text(errors="replace", encoding="utf-8").splitlines()
     header = next((ln for ln in lines if ln.startswith("@VAR#")), None)
     if header is None:
         raise ValueError(f"No '@VAR#' header found in {cul_path}")
@@ -117,7 +117,7 @@ def edit_cultivar(cul_path: str | Path, anchor_code: str, updates: dict[str, flo
     (non-commented) row whose VAR# equals ``anchor_code`` is modified.
     """
     cul_path = Path(cul_path)
-    lines = cul_path.read_text(errors="replace").splitlines()
+    lines = cul_path.read_text(errors="replace", encoding="utf-8").splitlines()
     fmap = cultivar_field_map(cul_path)
     for name in updates:
         if name not in fmap:
@@ -142,13 +142,13 @@ def edit_cultivar(cul_path: str | Path, anchor_code: str, updates: dict[str, flo
             old_cell = "".join(chars[lo:hi])
             chars[lo:hi] = list(_fmt_like_token(float(updates[name]), old_cell))
     lines[target_idx] = "".join(chars)
-    cul_path.write_text("\n".join(lines) + "\n")
+    cul_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def read_cultivar_values(cul_path: str | Path, anchor_code: str) -> dict[str, float]:
     """Read the current coefficient values for a cultivar row (for verification)."""
     cul_path = Path(cul_path)
-    lines = cul_path.read_text(errors="replace").splitlines()
+    lines = cul_path.read_text(errors="replace", encoding="utf-8").splitlines()
     fmap = cultivar_field_map(cul_path)
     line = next((ln for ln in lines
                  if ln.startswith(anchor_code) and not ln.lstrip().startswith("!")), None)
@@ -321,7 +321,7 @@ def edit_filex(
     ``*INITIAL CONDITIONS`` field updates such as ``SH2O`` or ``SNH4``.
     """
     filex_path = Path(filex_path)
-    lines = filex_path.read_text(errors="replace").splitlines()
+    lines = filex_path.read_text(errors="replace", encoding="utf-8").splitlines()
 
     generic_updates = list(section_updates or [])
     planting_fields = {}
@@ -448,7 +448,7 @@ def edit_filex(
                             except ValueError:
                                 pass
 
-    filex_path.write_text("\n".join(lines) + "\n")
+    filex_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def parse_fields(filex_path: str | Path) -> dict:
@@ -470,7 +470,7 @@ def parse_fields(filex_path: str | Path) -> dict:
             return None
         return None if val in (-99.0, -999.0) else val
 
-    lines = Path(filex_path).read_text(errors="replace").splitlines()
+    lines = Path(filex_path).read_text(errors="replace", encoding="utf-8").splitlines()
     try:
         sec = next(i for i, ln in enumerate(lines) if ln.startswith("*FIELDS"))
     except StopIteration:
@@ -512,7 +512,7 @@ def parse_fields(filex_path: str | Path) -> dict:
 
 def extract_soil_profile(sol_path: str | Path, profile_id: str) -> str:
     """Return the single ``*<profile_id>`` block from a (multi-profile) ``.SOL`` file."""
-    lines = Path(sol_path).read_text(errors="replace").splitlines()
+    lines = Path(sol_path).read_text(errors="replace", encoding="utf-8").splitlines()
     out, capturing = [], False
     for ln in lines:
         if ln.startswith("*"):
@@ -543,7 +543,7 @@ def edit_soil(sol_path: str | Path, profile_id: str,
     layer_mults = layer_mults or {}
     profile_sets = profile_sets or {}
     sol_path = Path(sol_path)
-    lines = sol_path.read_text(errors="replace").splitlines()
+    lines = sol_path.read_text(errors="replace", encoding="utf-8").splitlines()
 
     start = next((i for i, ln in enumerate(lines)
                   if ln.startswith("*") and len(ln) > 1 and ln[1:].split()
@@ -618,7 +618,7 @@ def edit_soil(sol_path: str | Path, profile_id: str,
                         )
             break
 
-    sol_path.write_text("\n".join(lines) + "\n")
+    sol_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def edit_weather(wth_path: str | Path, ops: dict) -> None:
@@ -627,7 +627,7 @@ def edit_weather(wth_path: str | Path, ops: dict) -> None:
     offset), e.g. ``{"SRAD": ("mult", 1.1), "TMAX": ("off", -1.0)}``. Missing
     (-99) cells are left untouched."""
     wth_path = Path(wth_path)
-    lines = wth_path.read_text(errors="replace").splitlines()
+    lines = wth_path.read_text(errors="replace", encoding="utf-8").splitlines()
     hdr_idx = next((i for i, ln in enumerate(lines)
                     if ln.lstrip().startswith("@") and "SRAD" in ln), None)
     if hdr_idx is None:
@@ -666,12 +666,12 @@ def edit_weather(wth_path: str | Path, ops: dict) -> None:
             if values.get(name) not in (None, -99) and values[name] < 0:
                 raise ValueError(f"Weather edit makes {name} negative on data row {i + 1}")
         lines[i] = "".join(chars)
-    wth_path.write_text("\n".join(lines) + "\n")
+    wth_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def ecotype_field_map(eco_path: str | Path) -> dict[str, tuple[int, int]]:
     """Return {coefficient_name: (start_col, end_col)} from the ``@ECO#`` header."""
-    lines = Path(eco_path).read_text(errors="replace").splitlines()
+    lines = Path(eco_path).read_text(errors="replace", encoding="utf-8").splitlines()
     header = next((ln for ln in lines if ln.startswith("@ECO#")), None)
     if header is None:
         raise ValueError(f"No '@ECO#' header found in {eco_path}")
@@ -691,7 +691,7 @@ def edit_ecotype(eco_path: str | Path, anchor_code: str, updates: dict[str, floa
     ``updates`` maps coefficient names to new values. Unlisted coefficients are preserved exactly.
     """
     eco_path = Path(eco_path)
-    lines = eco_path.read_text(errors="replace").splitlines()
+    lines = eco_path.read_text(errors="replace", encoding="utf-8").splitlines()
     fmap = ecotype_field_map(eco_path)
     for name in updates:
         if name not in fmap:
@@ -716,7 +716,7 @@ def edit_ecotype(eco_path: str | Path, anchor_code: str, updates: dict[str, floa
             old_cell = "".join(chars[lo:hi])
             chars[lo:hi] = list(_fmt_like_token(float(updates[name]), old_cell))
     lines[target_idx] = "".join(chars)
-    eco_path.write_text("\n".join(lines) + "\n")
+    eco_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 _NUM_RE = re.compile(r"-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
@@ -737,7 +737,7 @@ def edit_species(spe_path: str | Path, updates: dict[str, float | dict]) -> None
     never silently edits the wrong constant.
     """
     spe_path = Path(spe_path)
-    lines = spe_path.read_text(errors="replace").splitlines()
+    lines = spe_path.read_text(errors="replace", encoding="utf-8").splitlines()
     for key, val in updates.items():
         token_index = 0
         if isinstance(val, dict):
@@ -759,7 +759,7 @@ def edit_species(spe_path: str | Path, updates: dict[str, float | dict]) -> None
         old = m.group(0)
         new = _fmt_like_token(float(val), old) if old else f"{float(val):.3f}"
         lines[i] = ln[:m.start()] + new + ln[m.end():]
-    spe_path.write_text("\n".join(lines) + "\n")
+    spe_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def read_cul_calibration_bounds(cul_path: str | Path) -> dict[str, dict[str, float]]:
@@ -770,7 +770,7 @@ def read_cul_calibration_bounds(cul_path: str | Path) -> dict[str, dict[str, flo
     coefficients present in both rows. Empty if the file has no such rows.
     """
     cul_path = Path(cul_path)
-    lines = cul_path.read_text(errors="replace").splitlines()
+    lines = cul_path.read_text(errors="replace", encoding="utf-8").splitlines()
     fmap = cultivar_field_map(cul_path)
     rows = {}
     for ln in lines:
@@ -794,7 +794,7 @@ def read_cul_calibration_bounds(cul_path: str | Path) -> dict[str, dict[str, flo
 def read_ecotype_values(eco_path: str | Path, anchor_code: str) -> dict[str, float]:
     """Read the current coefficient values for an ecotype row (for verification)."""
     eco_path = Path(eco_path)
-    lines = eco_path.read_text(errors="replace").splitlines()
+    lines = eco_path.read_text(errors="replace", encoding="utf-8").splitlines()
     fmap = ecotype_field_map(eco_path)
     line = next((ln for ln in lines
                  if ln.startswith(anchor_code) and not ln.lstrip().startswith("!")), None)

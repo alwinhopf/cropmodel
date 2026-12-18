@@ -69,6 +69,6 @@ def compare(local_csv, cloud_directory, metrics, atol=1e-6, rtol=1e-6):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cases',required=True,type=Path);p.add_argument('--output-dir',required=True,type=Path)
-    a=p.parse_args();print(json.dumps(prepare(json.loads(a.cases.read_text()),a.output_dir),indent=2))
+    a=p.parse_args();print(json.dumps(prepare(json.loads(a.cases.read_text(encoding="utf-8")),a.output_dir),indent=2))
 
 if __name__=='__main__': main()

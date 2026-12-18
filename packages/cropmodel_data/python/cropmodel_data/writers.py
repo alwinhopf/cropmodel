@@ -26,7 +26,7 @@ def write_met(df, path, latitude, longitude, *, tav=None, amp=None):
              f'tav = {tav}', f'amp = {amp}', 'year day radn maxt mint rain', '() () (MJ/m2/day) (oC) (oC) (mm)']
     for r in df.itertuples():
         d = pd.Timestamp(r.date)
-        lines.append(f'{d.year} {d.dayofyear} {r.radiation_mj_m2:.6f} {r.tmax_c:.6f} {r.tmin_c:.6f} {r.rain_mm:.6f}')
+        lines.append(f'{d.year} {d.day_of_year} {r.radiation_mj_m2:.6f} {r.tmax_c:.6f} {r.tmin_c:.6f} {r.rain_mm:.6f}')
     Path(path).write_text('\n'.join(lines) + '\n', encoding='utf-8')
     _metadata(path, df)
 
@@ -46,7 +46,7 @@ def write_wth(df, path, latitude, longitude, *, station='CM01', elevation=-99, t
         fields = [format_wth_value(v) for v in values]
         if any(len(f) != 6 for f in fields):
             raise ValueError('Weather value exceeds DSSAT field width')
-        lines.append(f'{d.year:04d}{d.dayofyear:03d}' + ''.join(fields))
+        lines.append(f'{d.year:04d}{d.day_of_year:03d}' + ''.join(fields))
     Path(path).write_text('\n'.join(lines) + '\n', encoding='utf-8')
     _metadata(path, df)
 

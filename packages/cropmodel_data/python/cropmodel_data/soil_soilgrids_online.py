@@ -476,7 +476,7 @@ def process_soils_soilgrids_online(
     # 2. Individual SOL files with error logging
     os.makedirs(output_sol_dir, exist_ok=True)
     log_path = os.path.join(output_sol_dir, "soil_processing_errors.log")
-    with open(log_path, "w") as lf:
+    with open(log_path, "w", encoding="utf-8") as lf:
         lf.write(f"Log started: {datetime.now()}\n")
 
     unique_ids = final_df["ID"].unique()
@@ -497,7 +497,7 @@ def process_soils_soilgrids_online(
         except Exception as exc:
             msg = f"ID: {uid} | Error: {exc}"
             print(f"SKIPPED: {msg}")
-            with open(log_path, "a") as lf:
+            with open(log_path, "a", encoding="utf-8") as lf:
                 lf.write(msg + "\n")
             errors += 1
 

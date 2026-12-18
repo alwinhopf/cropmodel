@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import errno
 import hashlib
 import json
 import math
@@ -143,7 +144,7 @@ def _fingerprint(spec):
         if package and package.submodule_search_locations:
             folder = Path(next(iter(package.submodule_search_locations)))
             content[name + '_implementation'] = {
-                str(p.relative_to(folder)): digest(p) for p in folder.rglob('*.py')}
+                p.relative_to(folder).as_posix(): digest(p) for p in folder.rglob('*.py')}
     import importlib.metadata
     content['parser_dependencies'] = {name: importlib.metadata.version(name) for name in ('numpy', 'pandas')}
     content['schema_version'] = SCHEMA_VERSION
@@ -171,9 +172,11 @@ def _cache_lock(path, timeout):
                     import fcntl
                     fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
-            except (BlockingIOError, PermissionError):
+            except OSError as exc:
+                if not isinstance(exc, (BlockingIOError, PermissionError)) and exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
                 if time.monotonic() - start > timeout:
-                    raise TimeoutError('Cache lock timeout; another process owns this task')
+                    raise TimeoutError('Cache lock timeout; another process owns this task') from exc
                 time.sleep(0.05)
         try:
             # The POSIX launcher retains this descriptor until the model exits,
@@ -211,9 +214,9 @@ def run(spec: RunSpec, cache_dir, *, lock_timeout=60) -> RunResult:
         manifest_file = target / 'manifest.json'
         if result_file.exists() and manifest_file.exists():
             try:
-                manifest = json.loads(manifest_file.read_text())
+                manifest = json.loads(manifest_file.read_text(encoding='utf-8'))
                 if manifest['result_sha256'] == digest(result_file) and manifest['fingerprint'] == key:
-                    result = RunResult(**json.loads(result_file.read_text()))
+                    result = RunResult(**json.loads(result_file.read_text(encoding='utf-8')))
                     if result.status == 'success':
                         result.status = 'cached'
                         return result

@@ -220,7 +220,7 @@ def resolve_oci_ssh_keys(ssh_key_file: Path | str | None = None) -> tuple[Path, 
 def sanitize_oci_bucket_name(raw_name: str) -> str:
     """Sanitize a default bucket name to valid OCI Object Storage characters."""
     cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", raw_name).strip(".-")
-    return cleaned[:255] or "dssat-bioenergy-oci"
+    return cleaned[:255] or "cropmodel-oci"
 
 
 def resolve_oci_context(
@@ -264,7 +264,7 @@ def resolve_oci_context(
 
     suffix_source = resolved_compartment or resolved_tenancy or "default"
     short_hash = hashlib.sha256(suffix_source.encode("utf-8")).hexdigest()[:12]
-    resolved_bucket = bucket_name or os.environ.get("OCI_BUCKET") or f"dssat-bioenergy-{short_hash}"
+    resolved_bucket = bucket_name or os.environ.get("OCI_BUCKET") or f"cropmodel-{short_hash}"
     if not re.fullmatch(r"[a-zA-Z0-9._-]{1,256}", resolved_bucket):
         raise ValueError("Invalid OCI Object Storage bucket name")
 
@@ -714,7 +714,7 @@ def oci_admit(
         lease_bucket = (
             os.environ.get("CROPMODEL_ADMISSION_BUCKET")
             or bucket_name
-            or f"dssat-bioenergy-{comp_hash}"
+            or f"cropmodel-{comp_hash}"
         )
         ensure_oci_bucket(oci_bin, ns, compartment_id, lease_bucket, oci_config=oci_config, oci_profile=oci_profile)
         lease_obj = f"admission/{comp_hash}.json"

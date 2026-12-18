@@ -500,7 +500,7 @@ AGERA5_CDS_REQUEST_CAP <- 4L
         environment(fun) <- .GlobalEnv
         assign(name, fun, envir = .GlobalEnv)
       }
-      library(ecmwfr)
+      if (requireNamespace("ecmwfr", quietly = TRUE)) library(ecmwfr)
       NULL
     })
   }
@@ -627,9 +627,11 @@ process_weather_agera5 <- function(shapefile, start_year, end_year, output_dir,
   if (!backend %in% c("gridded", "grid", "classic", "timeseries", "time_series", "ts")) {
     stop("agera5_backend must be 'gridded' or 'timeseries'.", call. = FALSE)
   }
-  if (!requireNamespace("ecmwfr", quietly = TRUE))
-    stop("AgERA5 needs the 'ecmwfr' package + a Copernicus CDS key. install.packages('ecmwfr')")
-  if (!isTRUE(cache_only)) .agera5_ensure_ecmwfr_key()
+  if (!isTRUE(cache_only)) {
+    if (!requireNamespace("ecmwfr", quietly = TRUE))
+      stop("AgERA5 needs the 'ecmwfr' package + a Copernicus CDS key. install.packages('ecmwfr')")
+    .agera5_ensure_ecmwfr_key()
+  }
   if (!dir.exists(output_dir)) dir.create(output_dir, recursive = TRUE)
   if (!dir.exists(agera5_cache_dir)) dir.create(agera5_cache_dir, recursive = TRUE)
   if (backend %in% c("timeseries", "time_series", "ts")) {

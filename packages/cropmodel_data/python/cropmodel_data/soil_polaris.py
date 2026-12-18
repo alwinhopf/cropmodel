@@ -544,7 +544,7 @@ def process_soils_polaris(
     # 2. per-point .SOL files with error logging
     os.makedirs(output_sol_dir, exist_ok=True)
     log_path = os.path.join(output_sol_dir, "soil_processing_errors.log")
-    with open(log_path, "a") as lf:
+    with open(log_path, "a", encoding="utf-8") as lf:
         lf.write(f"Log started: {datetime.now()}\n")
 
     success = errors = 0
@@ -560,7 +560,7 @@ def process_soils_polaris(
             success += 1
         except Exception as exc:
             print(f"SKIPPED: ID {uid} | {exc}")
-            with open(log_path, "a") as lf:
+            with open(log_path, "a", encoding="utf-8") as lf:
                 lf.write(f"ID: {uid} | Error: {exc}\n")
             errors += 1
 

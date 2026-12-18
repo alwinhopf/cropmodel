@@ -7,7 +7,7 @@ name = "cropmodel-data"
 version = "0.1.0"
 description = "Shared weather & soil download utilities for DSSAT gridded pipelines"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Alwin Hopf" }]
 dependencies = [
@@ -44,9 +44,10 @@ all = ["cdsapi>=0.7", "pyodbc>=4.0", "rosetta-soil==0.3.2; python_version >= '3.
 dev = ["pytest>=7.0", "cdsapi>=0.7"]
 apsim = []
 soilgrids = []
+ee = ["earthengine-api>=0.1"]
 
 [project.urls]
-Homepage = "https://github.com/alwinhopf/cropmodel_data"
+Homepage = "https://github.com/alwinhopf/cropmodel"
 
 # Package code lives under python/cropmodel_data
 [tool.setuptools.packages.find]

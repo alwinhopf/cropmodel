@@ -792,7 +792,7 @@ def _selected_cultivar_name(cfg: dict, exp_id: str, treatment: int) -> str:
         return ""
     if not filex.exists():
         return ""
-    lines = filex.read_text(errors="replace").splitlines()
+    lines = filex.read_text(errors="replace", encoding="utf-8").splitlines()
 
     cultivar_by_factor = {}
     try:
@@ -1047,7 +1047,7 @@ def make_report(result, outdir, best_spawns=None, figdir=None) -> dict:
         paths["manifest"] = outdir / "manifest.csv"
         paths["manifest_json"] = outdir / "manifest.json"
 
-    (outdir / "best_theta.json").write_text(json.dumps(result.best_theta, indent=2))
+    (outdir / "best_theta.json").write_text(json.dumps(result.best_theta, indent=2), encoding="utf-8")
     if result.glue is not None:
         from .engines.glue import posterior_summary
         posterior_summary(result.glue, result.space.names).round(4).to_csv(

@@ -217,7 +217,7 @@ def process_weather_cmfd(
             frame = frame[(frame["DT"].dt.year >= start_year) & (frame["DT"].dt.year <= end_year)]
             if frame.empty:
                 raise ValueError("No CMFD data in the requested year range.")
-            frame["DATE"] = frame["DT"].apply(lambda t: f"{t.year}{t.dayofyear:03d}")
+            frame["DATE"] = frame["DT"].apply(lambda t: f"{t.year}{t.day_of_year:03d}")
             frame["YEAR"] = frame["DT"].dt.year
             frame["MM"] = frame["DT"].dt.month
             for need in ("SRAD", "RAIN", "RH2M", "WIND", "TDEW"):
@@ -231,6 +231,6 @@ def process_weather_cmfd(
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\nCMFD point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"
             print(msg)
-            with open(log_file, "a") as lf:
+            with open(log_file, "a", encoding="utf-8") as lf:
                 lf.write(msg)
     print(f"\nCMFD processing complete: {written}/{len(ids)} points written to '{output_dir}'.\n")

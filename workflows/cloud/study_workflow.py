@@ -117,7 +117,7 @@ def run_workflow(spec, output, executor=None):
         record=directory/'stage.json'
         reused=False
         if record.exists():
-            previous=json.loads(record.read_text())
+            previous=json.loads(record.read_text(encoding="utf-8"))
             reused=previous.get('identity')==identity and previous.get('status')=='complete'
             if reused:
                 reused=all((directory/name).is_file() and sha256_file(directory/name)==sha for name,sha in previous['outputs'].items())
@@ -140,7 +140,7 @@ def run_workflow(spec, output, executor=None):
             except Exception as exc:
                 atomic_json(record,dict(status='failed',identity=identity,error=str(exc)))
                 raise
-        saved=json.loads(record.read_text())
+        saved=json.loads(record.read_text(encoding="utf-8"))
         outputs[sid]={name:directory/name for name in saved['outputs']}
         state['stages'][sid]={'status':'complete','identity':identity,'reused':reused,'directory':str(directory)}
         atomic_json(root/'workflow.json',state)
@@ -191,7 +191,7 @@ def main():
     p.add_argument('--spec',required=True,type=Path)
     p.add_argument('--output-dir',required=True,type=Path)
     p.add_argument('--execute',action='store_true',help='Launch paid cloud workers; omitted means offline validation only')
-    a=p.parse_args();spec=json.loads(a.spec.read_text());validate_workflow(spec)
+    a=p.parse_args();spec=json.loads(a.spec.read_text(encoding="utf-8"));validate_workflow(spec)
     if a.execute: print(json.dumps(run_workflow(spec,a.output_dir),indent=2))
     else: print(json.dumps({'status':'validated_plan','study':spec['study'],'stages':[s['id'] for s in spec['stages']]},indent=2))
 

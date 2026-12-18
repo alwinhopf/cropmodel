@@ -54,7 +54,7 @@ or completion of a full-resolution download. The broad live-provider matrix is
 not claimed as passed. Regression tests use mocked provider interruptions and
 exercise actual driver branches, rather than copied implementations.
 
-Test artifacts are in C:/Users/alwin/Documents/GitHub/.weather-soil-review-20261008/:
+Test artifacts were recorded in `.weather-soil-review-20261008/`:
 `data-python-tests.log`, `data-r-tests.log`, `bioenergy-python-tests.log`,
 `tutorial-python-tests.log`, `downloader-recovery-tests.log`,
 `recovery-package-install.log`, `live-nasa-r.log`, `live-nasa-python.log`.

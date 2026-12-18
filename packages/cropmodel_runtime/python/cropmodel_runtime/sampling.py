@@ -100,8 +100,8 @@ def build_sampling_grid(points, raster_file, grid_spacing_m, classes, *,
     import rasterio
     from rasterio.mask import mask
     from rasterio.features import geometry_mask
+    import shapely
     from shapely.geometry import box, Point, mapping
-    from shapely.ops import transform
     from pyproj import CRS, Transformer
     strategy = sampling_strategy(strategy)
     if not 0 <= min_fraction <= 1 or grid_spacing_m <= 0 or not classes:
@@ -139,7 +139,9 @@ def build_sampling_grid(points, raster_file, grid_spacing_m, classes, *,
             if cell.is_empty:
                 continue
             area = cell.area / 10000
-            raster_cell = transform(to_raster, cell)
+            raster_cell = shapely.transform(
+                cell, lambda xy: np.column_stack(to_raster(xy[:, 0], xy[:, 1]))
+            )
             crop_xy = np.empty((0, 2)); frac = 0.; known = 0.
             try:
                 arr, affine = mask(src, [mapping(raster_cell)], crop=True, filled=False)
@@ -215,5 +217,5 @@ def build_sampling_grid(points, raster_file, grid_spacing_m, classes, *,
         if 'BND_MODE' in points:
             audit['grid_boundary_selection'] = str(points.BND_MODE.iloc[0])
             audit['coverage_spacing_m'] = float(points.COVER_M.iloc[0])
-        output_path.with_suffix(".sampling.json").write_text(json.dumps(audit, indent=2)+"\n")
+        output_path.with_suffix(".sampling.json").write_text(json.dumps(audit, indent=2)+"\n", encoding="utf-8")
     return out, cell_frame

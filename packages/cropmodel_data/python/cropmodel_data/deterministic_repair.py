@@ -25,7 +25,7 @@ def repair(path, kind, output_path, policy, in_place=False, dry_run=False):
         raise ValueError('Policy options must be booleans')
     original = source.read_bytes()
     prior_sidecar = Path(str(source)+'.hydraulics.json')
-    prior_hydraulics = json.loads(prior_sidecar.read_text()) if kind=='soil' and prior_sidecar.exists() else None
+    prior_hydraulics = json.loads(prior_sidecar.read_text(encoding="utf-8")) if kind=='soil' and prior_sidecar.exists() else None
     digest = hashlib.sha256(original).hexdigest()
     lines = original.decode('utf-8').splitlines()
     changes = []

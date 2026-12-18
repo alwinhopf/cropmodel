@@ -17,7 +17,7 @@ def _get_json(url, cache_dir, retries=3):
     path = cache / (key + '.json')
     if path.exists():
         try:
-            return json.loads(path.read_text())
+            return json.loads(path.read_text(encoding="utf-8"))
         except (ValueError, OSError):
             path.unlink()
     for attempt in range(retries):

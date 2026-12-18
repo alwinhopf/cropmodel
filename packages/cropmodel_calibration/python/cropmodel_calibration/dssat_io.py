@@ -103,7 +103,7 @@ def parse_plantgro(path: str | Path) -> pd.DataFrame:
     Returns one row per (treatment, day) with all numeric growth columns plus
     ``run``, ``treatment`` and a derived ``date`` (from YEAR + DOY) and ``DAP``.
     """
-    text = Path(path).read_text(errors="replace").splitlines()
+    text = Path(path).read_text(errors="replace", encoding="utf-8").splitlines()
     runs: list[pd.DataFrame] = []
 
     run_no = None
@@ -171,7 +171,7 @@ def parse_evaluate(path: str | Path) -> pd.DataFrame:
     p = Path(path)
     if not p.exists():
         return pd.DataFrame(columns=["treatment", "run", "variable", "sim", "meas"])
-    lines = p.read_text(errors="replace").splitlines()
+    lines = p.read_text(errors="replace", encoding="utf-8").splitlines()
     hdr_idx = next((i for i, ln in enumerate(lines) if ln.startswith("@RUN")), None)
     if hdr_idx is None:
         return pd.DataFrame(columns=["treatment", "run", "variable", "sim", "meas"])
@@ -227,7 +227,7 @@ def parse_summary(path: str | Path) -> pd.DataFrame:
     p = Path(path)
     if not p.exists():
         return pd.DataFrame()
-    lines = p.read_text(errors="replace").splitlines()
+    lines = p.read_text(errors="replace", encoding="utf-8").splitlines()
     hdr_idx = next((i for i, ln in enumerate(lines) if ln.lstrip().startswith("@") and "RUNNO" in ln), None)
     if hdr_idx is None:
         return pd.DataFrame()
@@ -265,7 +265,7 @@ def parse_dssat_output_tables(path: str | Path) -> pd.DataFrame:
     p = Path(path)
     if not p.exists():
         return pd.DataFrame()
-    lines = p.read_text(errors="replace").splitlines()
+    lines = p.read_text(errors="replace", encoding="utf-8").splitlines()
     frames: list[pd.DataFrame] = []
     header: list[str] | None = None
     rows: list[list[str]] = []

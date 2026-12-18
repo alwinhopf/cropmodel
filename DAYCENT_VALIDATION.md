@@ -1,6 +1,6 @@
 # DayCent revision 491 integration implemented
 
-Implementation is in C:\Users\alwin\Documents\GitHub\cropmodel on branch daycent-491-integration. Changes are uncommitted; existing provider and workflow edits have been preserved. The external DayCent installation was not modified or bundled into the packages.
+DayCent revision 491 integration was merged into the monorepo (`main`). Existing provider and workflow edits were preserved, and external DayCent installations remain outside the repository.
 
 ## Delivered
 

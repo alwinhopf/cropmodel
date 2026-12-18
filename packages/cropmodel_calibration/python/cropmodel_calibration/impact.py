@@ -115,7 +115,7 @@ def discover_species_parameters(cfg: dict, *, rel_width: float = 0.10) -> list[d
 
     out: list[dict] = []
     seen: set[str] = set()
-    for line_no, line in enumerate(spe.read_text(errors="replace").splitlines(), start=1):
+    for line_no, line in enumerate(spe.read_text(errors="replace", encoding="utf-8").splitlines(), start=1):
         stripped = line.strip()
         if not stripped or stripped[0] in "*@!":
             continue

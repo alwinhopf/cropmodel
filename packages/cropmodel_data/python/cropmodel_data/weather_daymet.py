@@ -256,7 +256,7 @@ def _process_single_point(args: dict) -> None:
             f"Error: {exc}\n"
         )
         print(msg)
-        with open(log_file, "a") as lf:
+        with open(log_file, "a", encoding="utf-8") as lf:
             lf.write(msg)
         from .spatial_fallback import classify_provider_error
         status = "outside_coverage" if "outside" in str(exc).lower() and "coverage" in str(exc).lower() else classify_provider_error(exc)

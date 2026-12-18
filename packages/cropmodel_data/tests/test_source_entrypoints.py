@@ -79,8 +79,8 @@ def _native_nasa_frame(year: int = YEAR):
     return pd.DataFrame({
         "YEAR": dates.year,
         "MM": dates.month,
-        "DOY": dates.dayofyear,
-        "DATE": [f"{d.year}{d.dayofyear:03d}" for d in dates],
+        "DOY": dates.day_of_year,
+        "DATE": [f"{d.year}{d.day_of_year:03d}" for d in dates],
         "T2M_MAX": np.full(len(dates), 28.0),
         "T2M_MIN": np.full(len(dates), 15.0),
         "ALLSKY_SFC_SW_DWN": np.full(len(dates), 18.0),
@@ -104,8 +104,8 @@ def _openmeteo_frame(year: int = YEAR):
         "relative_humidity_2m_mean": np.full(len(dates), 70.0),
         "YEAR": dates.year,
         "MM": dates.month,
-        "DOY": dates.dayofyear,
-        "DATE": [f"{d.year}{d.dayofyear:03d}" for d in dates],
+        "DOY": dates.day_of_year,
+        "DATE": [f"{d.year}{d.day_of_year:03d}" for d in dates],
     })
 
 
@@ -113,7 +113,7 @@ def _daymet_frame(year: int = YEAR):
     dates = _dates(year)
     return pd.DataFrame({
         "year": dates.year,
-        "yday": dates.dayofyear,
+        "yday": dates.day_of_year,
         "tmax": np.full(len(dates), 28.0),
         "tmin": np.full(len(dates), 15.0),
         "prcp": np.full(len(dates), 1.0),
@@ -367,7 +367,7 @@ def test_process_weather_ghcn_entrypoint(tmp_path):
 
     dates = _dates()
     frame = pd.DataFrame({
-        "DATE": [f"{d.year}{d.dayofyear:03d}" for d in dates],
+        "DATE": [f"{d.year}{d.day_of_year:03d}" for d in dates],
         "YEAR": dates.year,
         "MM": dates.month,
         "SRAD": -99.0,

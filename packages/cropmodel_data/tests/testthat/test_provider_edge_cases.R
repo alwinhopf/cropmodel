@@ -124,8 +124,8 @@ test_that("provider sentinels stay missing through unit conversions", {
 
 test_that("NetCDF extraction preserves point/day association", {
   root <- tempfile(); dir.create(root); on.exit(unlink(root, recursive = TRUE))
-  r <- terra::rast(nrows = 2, ncols = 1, nlyrs = 2, xmin = -90.5, xmax = -89.5, ymin = 39.5, ymax = 41.5, crs = "EPSG:4326")
-  terra::values(r) <- cbind(c(20, 10), c(21, 11))
+  r <- terra::rast(nrows = 2, ncols = 2, nlyrs = 2, xmin = -90.5, xmax = -88.5, ymin = 39.5, ymax = 41.5, crs = "EPSG:4326")
+  terra::values(r) <- cbind(c(20, 20, 10, 10), c(21, 21, 11, 11))
   terra::time(r) <- as.Date(c("2020-01-01", "2020-01-02"))
   path <- file.path(root, "tmax.nc")
   terra::writeCDF(r, path, varname = "tmax", unit = "degC")
@@ -144,8 +144,8 @@ test_that("CMFD requires eight finite three-hourly observations for each daily r
     value <- c(temp = 293.15, prec = 1, srad = 100)[[token]]
     column <- c(temp = "TMAX", prec = "RAIN", srad = "SRAD")[[token]]
     expected <- c(temp = 20, prec = 24, srad = 8.64)[[token]]
-    r <- terra::rast(nrows = 2, ncols = 1, nlyrs = 15, xmin = -90.5, xmax = -89.5, ymin = 39.5, ymax = 41.5, crs = "EPSG:4326")
-    vals <- matrix(value, nrow = 2, ncol = 15); vals[1, 1] <- -999
+    r <- terra::rast(nrows = 2, ncols = 2, nlyrs = 15, xmin = -90.5, xmax = -88.5, ymin = 39.5, ymax = 41.5, crs = "EPSG:4326")
+    vals <- matrix(value, nrow = 4, ncol = 15); vals[1, 1] <- -999
     terra::values(r) <- vals
     terra::time(r) <- seq(as.POSIXct("2020-01-01", tz = "UTC"), by = "3 hours", length.out = 15)
     path <- file.path(root, paste0(token, ".nc"))

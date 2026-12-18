@@ -246,9 +246,9 @@ def _build_point_frame(station_daily: pd.DataFrame, lat: float,
     d = d[(d["DATE"].dt.year >= start_year) & (d["DATE"].dt.year <= end_year)]
     if d.empty:
         return d
-    doy = d["DATE"].dt.dayofyear.values
+    doy = d["DATE"].dt.day_of_year.values
     out = pd.DataFrame({
-        "DATE": [f"{t.year}{t.dayofyear:03d}" for t in d["DATE"]],
+        "DATE": [f"{t.year}{t.day_of_year:03d}" for t in d["DATE"]],
         "YEAR": d["DATE"].dt.year.values,
         "MM": d["DATE"].dt.month.values,
         "TMAX": pd.to_numeric(d.get("TXK"), errors="coerce").values,
@@ -367,7 +367,7 @@ def process_weather_dwd(
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\nDWD point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"
             print(msg)
-            with open(log_file, "a") as lf:
+            with open(log_file, "a", encoding="utf-8") as lf:
                 lf.write(msg)
 
     print(f"\nDWD processing complete: {written}/{len(pts)} points written to '{output_dir}'.\n")

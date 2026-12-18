@@ -151,8 +151,8 @@ def run_smoke_test(project_id=None, region=None, zone=None,
     import tempfile
     root = Path(__file__).resolve().parents[2]
     fixture = root / "workflows/gridded/tests/fixtures/dssat_model_smoke"
-    if not fixture.exists():
-        fixture = root.parent / "DSSAT_Gridded_Run_Tutorial/tests/fixtures/dssat_model_smoke"
+    if not fixture.is_dir():
+        raise FileNotFoundError(f"Missing smoke test fixture directory: {fixture}")
     source = Path(source_dir) if source_dir else None
     if source is None or not (source / "CMakeLists.txt").is_file():
         raise ValueError("Smoke test requires --source-dir with an explicit DSSAT source checkout")
@@ -401,7 +401,7 @@ def main() -> None:
             from .study_workflow import validate_workflow, run_workflow
         except ImportError:
             from study_workflow import validate_workflow, run_workflow
-        spec=json.loads(args.spec.read_text());validate_workflow(spec)
+        spec=json.loads(args.spec.read_text(encoding="utf-8"));validate_workflow(spec)
         print(json.dumps(run_workflow(spec,args.output_dir) if args.execute else {'status':'validated_plan','stages':[s['id'] for s in spec['stages']]},indent=2))
         return
 

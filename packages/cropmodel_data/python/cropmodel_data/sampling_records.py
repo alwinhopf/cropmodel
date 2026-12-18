@@ -19,7 +19,7 @@ def read_sampling_record(output, point_id, extension):
     target = Path(output)/(str(point_id)+extension)
     path = Path(output)/'sampling_provenance'/(str(point_id)+'.json')
     try:
-        record = json.loads(path.read_text())
+        record = json.loads(path.read_text(encoding="utf-8"))
         if record.get('input_sha256') != (input_digest(target) if target.exists() else None): return None
         return record
     except (OSError,ValueError):

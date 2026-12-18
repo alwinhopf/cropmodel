@@ -5,6 +5,7 @@ Periodic checkpoint archives are exported during execution and upon completion.
 """
 import argparse
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -30,8 +31,11 @@ def ensure_build_tools(install_deps=False):
     if not missing:
         return
     if install_deps:
-        subprocess.run(['apt-get', 'update', '-qq'], check=True)
-        subprocess.run(['apt-get', 'install', '-y', '-qq', 'build-essential', 'gfortran', 'cmake'], check=True)
+        apt_get = shutil.which('apt-get')
+        if not apt_get:
+            raise RuntimeError('apt-get is required when --install-build-deps is passed')
+        subprocess.run([apt_get, 'update', '-qq'], check=True)
+        subprocess.run([apt_get, 'install', '-y', '-qq', 'build-essential', 'gfortran', 'cmake'], check=True)
         missing = [tool for tool in ('cmake', 'gfortran') if not shutil.which(tool)]
     if missing:
         raise RuntimeError(
@@ -46,8 +50,9 @@ def extract_payload(payload, work):
             p = PurePosixPath(member.name)
             if p.is_absolute() or '..' in p.parts or '\\' in member.name or not (member.isfile() or member.isdir()):
                 raise ValueError(f'Unsafe payload member: {member.name}')
-        archive.extractall(work, filter='data')
-    manifest = json.loads((work / 'payload_manifest.json').read_text())
+        extract_kwargs = {'filter': 'data'} if 'filter' in inspect.signature(archive.extractall).parameters else {}
+        archive.extractall(work, **extract_kwargs)
+    manifest = json.loads((work / 'payload_manifest.json').read_text(encoding='utf-8'))
     for name, digest in manifest['files'].items():
         p = PurePosixPath(name)
         if p.is_absolute() or '..' in p.parts or '\\' in name or sha256(work.joinpath(*p.parts)) != digest:
@@ -73,9 +78,9 @@ def run(payload, expected_sha256, work, workers, output, resume=None,
     started = time.time()
     extract_payload(payload, work)
     meta_path = work / 'scenario_meta.json'
-    meta = json.loads(meta_path.read_text())
+    meta = json.loads(meta_path.read_text(encoding='utf-8'))
     meta['workers'] = workers
-    meta_path.write_text(json.dumps(meta, indent=2))
+    meta_path.write_text(json.dumps(meta, indent=2), encoding='utf-8')
     results = work / 'results'
     results.mkdir(exist_ok=True)
     if str(work) not in sys.path:
@@ -86,10 +91,13 @@ def run(payload, expected_sha256, work, workers, output, resume=None,
         from cloud_io import import_results, export_results
     if resume:
         import_results(resume, results)
+    cmake_bin = shutil.which('cmake')
+    if not cmake_bin:
+        raise RuntimeError('Missing required cmake executable')
     with tempfile.TemporaryDirectory(prefix='cropmodel-build-') as tmp:
         build, install = Path(tmp) / 'build', Path(tmp) / 'install'
-        subprocess.run(['cmake', '-S', str(work / 'dssat_source'), '-B', str(build), '-DCMAKE_INSTALL_PREFIX=' + str(install), '-DCMAKE_BUILD_TYPE=Release'], check=True)
-        subprocess.run(['cmake', '--build', str(build), '--parallel', str(workers), '--target', 'install'], check=True)
+        subprocess.run([cmake_bin, '-S', str(work / 'dssat_source'), '-B', str(build), '-DCMAKE_INSTALL_PREFIX=' + str(install), '-DCMAKE_BUILD_TYPE=Release'], check=True)
+        subprocess.run([cmake_bin, '--build', str(build), '--parallel', str(workers), '--target', 'install'], check=True)
         binaries = sorted(p for p in install.rglob('dscsm*') if p.is_file() and os.access(p, os.X_OK))
         if len(binaries) != 1:
             raise RuntimeError(f'Expected one DSSAT executable, found {len(binaries)}')
@@ -103,7 +111,7 @@ def run(payload, expected_sha256, work, workers, output, resume=None,
             'started_unix': started,
             'binary_sha256': sha256(binaries[0]),
             'checkpoint_interval_seconds': checkpoint_interval,
-        }, indent=2))
+        }, indent=2), encoding='utf-8')
         output.parent.mkdir(parents=True, exist_ok=True)
         export_lock = threading.Lock()
         stop_event = threading.Event()

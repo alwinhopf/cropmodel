@@ -21,7 +21,7 @@ def read_dssat_weather(path):
     """Read core forcing from every shared provider's WTH, including numeric strings."""
     columns = None
     rows = []
-    for line in Path(path).read_text().splitlines():
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
         if re.match(r'^\s*@\s*DATE\b', line, re.I):
             columns = line.strip().lstrip('@').split()
         elif columns and re.match(r'^\s*\d{5,7}\b', line):
@@ -52,7 +52,7 @@ def read_dssat_soil(path, *, soil_id=None):
     profiles = {}
     current = None
     columns = None
-    for line in Path(path).read_text().splitlines():
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
         if line.startswith('*') and not line.startswith('**'):
             current = line[1:].split()[0] if line[1:].strip() else None
             columns = None

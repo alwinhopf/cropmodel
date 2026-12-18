@@ -274,7 +274,7 @@ def submit_job(payload_path, run_cmd, run_id=None, instance_name=None, project_i
     root.mkdir(parents=True, exist_ok=True)
     downloads = Path(resume_dir) if resume_dir else root / (job_id + "_artifacts")
     downloads.mkdir(parents=True, exist_ok=True)
-    resolved_bucket = bucket_name or f"dssat-bioenergy-{project}"
+    resolved_bucket = bucket_name or f"cropmodel-{project}"
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]", resolved_bucket):
         raise ValueError("Invalid GCS bucket name")
     bucket = cli.ensure_gcs_bucket(gcloud, resolved_bucket, region, project)
@@ -322,7 +322,7 @@ def submit_job(payload_path, run_cmd, run_id=None, instance_name=None, project_i
                         if not public_key.is_file():
                             raise ValueError("Native transport requires the existing GCE public key")
                         user = os.environ.get("CROPMODEL_SSH_USER", getpass.getuser())
-                        metadata["ssh-keys"] = user + ":" + public_key.read_text().strip()
+                        metadata["ssh-keys"] = user + ":" + public_key.read_text(encoding="utf-8").strip()
                     # File-backed values preserve commas and other command characters
                     # without shell-specific dictionary escaping on Windows.
                     metadata_files = {"cloud-io": scripts / "cloud_io.py",

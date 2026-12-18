@@ -784,8 +784,8 @@ def build_domain_env_stratified_grid(
                 w = min(block_size, c1 - col_off)
                 win = Window(col_off, row_off, w, h)
                 win_tf = crop_src.window_transform(win)
-                left, top = win_tf * (0, 0)
-                right, bottom = win_tf * (w, h)
+                left, top = win_tf @ (0, 0)
+                right, bottom = win_tf @ (w, h)
                 win_box = box(min(left, right), min(bottom, top), max(left, right), max(bottom, top))
                 if not prep_domain_r.intersects(win_box):
                     continue

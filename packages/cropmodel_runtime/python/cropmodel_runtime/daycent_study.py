@@ -43,7 +43,7 @@ def _points(cfg, base):
     import geopandas as gpd
     def read_geometry(path):
         if path.suffix.lower() in ('.json', '.geojson'):
-            return gpd.GeoDataFrame.from_features(json.loads(path.read_text())['features'], crs=4326)
+            return gpd.GeoDataFrame.from_features(json.loads(path.read_text(encoding="utf-8"))['features'], crs=4326)
         return gpd.read_file(path)
     if cfg.get('points'):
         frame = pd.DataFrame(cfg['points'])

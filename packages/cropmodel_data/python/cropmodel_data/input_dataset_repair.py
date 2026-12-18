@@ -56,7 +56,7 @@ def repair_input_dataset(manifest, dry_run=True):
  from .input_quality import repair_input_quality, audit_input_quality, _layers
  from .soil_validation import _soil_lines_issue
  import pandas as pd
- if isinstance(manifest,(str,Path)):manifest=json.loads(Path(manifest).read_text())
+ if isinstance(manifest,(str,Path)):manifest=json.loads(Path(manifest).read_text(encoding="utf-8"))
  if not isinstance(manifest,list):raise ValueError('Manifest must be a list')
  reports=[]
  for task in manifest:

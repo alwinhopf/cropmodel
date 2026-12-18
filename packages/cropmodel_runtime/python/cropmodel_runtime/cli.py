@@ -11,7 +11,7 @@ def main():
     p.add_argument('--output', required=True)
     args = p.parse_args()
     path = Path(args.config).resolve()
-    cfg = json.loads(path.read_text())
+    cfg = json.loads(path.read_text(encoding="utf-8"))
     specs = []
     for task in cfg['tasks']:
         task['template_dir'] = str((path.parent / task['template_dir']).resolve())

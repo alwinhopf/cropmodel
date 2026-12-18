@@ -39,6 +39,4 @@ importFrom(utils, modifyList, read.csv, write.csv, head, tail)
 
 export(forecast_curve)
 
-exportPattern("^[[:alpha:]]")
-
 importFrom(cropmodelruntime, cropmodel_request)

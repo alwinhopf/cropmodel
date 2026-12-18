@@ -524,7 +524,7 @@ def _read_agera5_timeseries_csv(path: str) -> pd.DataFrame:
         elif dssat_var == "SRAD":
             values = values * 1e-6
         out[dssat_var] = values
-    out["DATE"] = [f"{d.year}{d.dayofyear:03d}" for d in out["valid_time"]]
+    out["DATE"] = [f"{d.year}{d.day_of_year:03d}" for d in out["valid_time"]]
     return out
 
 
@@ -611,7 +611,7 @@ def _process_weather_agera5_timeseries(
                 msg = f"  AgERA5 time-series missing ({year}, area={chunk['area']})"
                 print(msg)
                 if log_file:
-                    with open(log_file, "a") as lf:
+                    with open(log_file, "a", encoding="utf-8") as lf:
                         lf.write(msg + "\n")
                 continue
             try:
@@ -620,7 +620,7 @@ def _process_weather_agera5_timeseries(
                 msg = f"  AgERA5 time-series parse failed ({path}): {exc}"
                 print(msg)
                 if log_file:
-                    with open(log_file, "a") as lf:
+                    with open(log_file, "a", encoding="utf-8") as lf:
                         lf.write(msg + "\n")
 
         expected_start = date(int(start_year), 1, 1)
@@ -672,7 +672,7 @@ def _process_weather_agera5_timeseries(
                 msg = f"\n--- ERROR ---\nAgERA5 time-series point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"
                 print(msg)
                 if log_file:
-                    with open(log_file, "a") as lf:
+                    with open(log_file, "a", encoding="utf-8") as lf:
                         lf.write(msg)
                 if os.path.exists(staging_path):
                     try:
@@ -730,7 +730,7 @@ def _write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
     if filename is None:
         filename = f"{pid}.WTH"
     out_path = os.path.join(output_dir, filename)
-    with open(out_path, "w") as fh:
+    with open(out_path, "w", encoding="utf-8") as fh:
         fh.write(header + "\n")
         fh.write("\n".join(lines) + "\n")
     return out_path
@@ -863,7 +863,7 @@ def process_weather_agera5(
                 vals = vals - 273.15
             elif dssat_var == "SRAD":
                 vals = vals * 1e-6
-            date_codes = [f"{t.year}{t.dayofyear:03d}" for t in times]
+            date_codes = [f"{t.year}{t.day_of_year:03d}" for t in times]
             # Vectorised assignment: build a per-day dict in one pass per point.
             for j, pid in enumerate(ids):
                 col = vals[:, j]
@@ -897,7 +897,7 @@ def process_weather_agera5(
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\nAgERA5 point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"
             print(msg)
-            with open(log_file, "a") as lf:
+            with open(log_file, "a", encoding="utf-8") as lf:
                 lf.write(msg)
 
     print(f"\nAgERA5 processing complete: {written}/{len(ids)} points written "

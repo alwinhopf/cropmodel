@@ -149,18 +149,21 @@ weather_extract_netcdf_series <- function(path, ids, pts_vect, start_year, end_y
   crds <- terra::crds(pts_vect)
   lat_res <- 0
   lon_res <- 0
-  if (e$xmin >= 0) {
-    crds[, 1] <- ifelse(crds[, 1] < 0, crds[, 1] + 360, crds[, 1])
-  } else if (e$xmax <= 180) {
-    crds[, 1] <- ifelse(crds[, 1] > 180, crds[, 1] - 360, crds[, 1])
-  }
-  bounds <- c(e$xmin + res[1]/2, e$xmax - res[1]/2, e$ymin + res[2]/2, e$ymax - res[2]/2)
-  for (i in seq_along(ids)) {
-    lon_val <- crds[i, 1]; lat_val <- crds[i, 2]
-    if (lat_val < (bounds[3] - lat_res) || lat_val > (bounds[4] + lat_res) ||
-        lon_val < (bounds[1] - lon_res) || lon_val > (bounds[2] + lon_res)) {
-      stop(sprintf("Point %s (%.4f, %.4f) is outside grid domain: lat [%.4f, %.4f], lon [%.4f, %.4f]",
-                   ids[i], lat_val, lon_val, e$ymin, e$ymax, e$xmin, e$xmax))
+  has_finite_ext <- all(is.finite(c(e$xmin, e$xmax, e$ymin, e$ymax))) && all(is.finite(res))
+  if (has_finite_ext) {
+    if (e$xmin >= 0) {
+      crds[, 1] <- ifelse(crds[, 1] < 0, crds[, 1] + 360, crds[, 1])
+    } else if (e$xmax <= 180) {
+      crds[, 1] <- ifelse(crds[, 1] > 180, crds[, 1] - 360, crds[, 1])
+    }
+    bounds <- c(e$xmin + res[1]/2, e$xmax - res[1]/2, e$ymin + res[2]/2, e$ymax - res[2]/2)
+    for (i in seq_along(ids)) {
+      lon_val <- crds[i, 1]; lat_val <- crds[i, 2]
+      if (lat_val < (bounds[3] - lat_res) || lat_val > (bounds[4] + lat_res) ||
+          lon_val < (bounds[1] - lon_res) || lon_val > (bounds[2] + lon_res)) {
+        stop(sprintf("Point %s (%.4f, %.4f) is outside grid domain: lat [%.4f, %.4f], lon [%.4f, %.4f]",
+                     ids[i], lat_val, lon_val, e$ymin, e$ymax, e$xmin, e$xmax))
+      }
     }
   }
   pts_vect <- terra::vect(crds, crs = terra::crs(pts_vect))

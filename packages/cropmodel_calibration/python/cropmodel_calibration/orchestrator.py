@@ -1074,7 +1074,7 @@ def nowcast(cfg: dict, as_of_date, *, progress=True) -> dict:
     prev_theta = None
     if state_path.exists():
         try:
-            prev_theta = json.loads(state_path.read_text()).get("theta")
+            prev_theta = json.loads(state_path.read_text(encoding="utf-8")).get("theta")
         except Exception:
             prev_theta = None
 
@@ -1101,7 +1101,7 @@ def nowcast(cfg: dict, as_of_date, *, progress=True) -> dict:
 
     result = calibrate(work, progress=progress)
     state_path.write_text(json.dumps({"as_of": str(ts.date()), "theta": result.best_theta},
-                                     indent=2, default=str))
+                                     indent=2, default=str), encoding="utf-8")
 
     # last LAI observation per experiment, for the anchor-continuity correction
     last_obs = {}
