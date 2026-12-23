@@ -88,9 +88,15 @@ objective:
     biomass:
       type: relative
       value: 0.2
+    # min (kg/ha): smallest grain error, needed because grain is observed as 0 early on.
+    grain:
+      type: relative
+      value: 0.1
+      min: 50
     grain_yield:
       type: relative
       value: 0.15
+      min: 50
     height:
       type: relative
       value: 0.15

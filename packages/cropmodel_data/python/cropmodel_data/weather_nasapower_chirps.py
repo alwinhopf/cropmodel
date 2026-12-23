@@ -209,7 +209,9 @@ def _process_single_point(args: dict) -> None:
     res = args.get("chirps_resolution", CHIRPS_RESOLUTION)
 
     out_path = os.path.join(output_dir, f"{pid}.WTH")
-    if os.path.exists(out_path):
+    from .weather_gridded_common import (trim_latency_days, validate_daily_forcing,
+                                         weather_file_current)
+    if weather_file_current(out_path, start_date, end_date):
         return
 
     try:
@@ -238,8 +240,8 @@ def _process_single_point(args: dict) -> None:
                        f"{n_chirps} days; NASA-POWER otherwise"
                        if n_chirps else "NASA-POWER (CHIRPS unavailable here)")
 
-        from .weather_gridded_common import validate_daily_forcing
-        validate_daily_forcing(df, pd.to_datetime(start_date), pd.to_datetime(end_date), allow_temperature_inversion=True)
+        df, last_date = trim_latency_days(df, end_date)
+        validate_daily_forcing(df, pd.to_datetime(start_date), last_date, allow_temperature_inversion=True)
         tav = _calc_tav(df)
         amp = _calc_amp(df)
 
@@ -331,7 +333,9 @@ def process_weather_nasapower_chirps(
 
     if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size < 1:
         raise ValueError("chunk_size must be a positive integer")
-    pending = [i for i, pid in enumerate(ids) if not os.path.exists(os.path.join(output_dir, f"{pid}.WTH"))]
+    from .weather_gridded_common import weather_file_current
+    pending = [i for i, pid in enumerate(ids)
+               if not weather_file_current(os.path.join(output_dir, f"{pid}.WTH"), start_date, end_date)]
     nc_paths = []
     if any(abs(lats[i]) <= _CHIRPS_LAT_LIMIT for i in pending):
         for yr in range(start_year, end_year + 1):

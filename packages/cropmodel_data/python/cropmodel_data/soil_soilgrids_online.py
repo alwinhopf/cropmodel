@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
 import warnings
 from datetime import datetime
@@ -242,11 +243,46 @@ def _fetch_soilgrids_rest(lat: float, lon: float,
 # 4. VRT fetcher
 # ---------------------------------------------------------------------------
 
+class SoilGridsDeadlineError(TimeoutError):
+    """A remote layer was not read within the overall time limit."""
+
+
 def _read_soilgrids_vrt_layer(vrt_url, lons, lats):
-    """Reopen one layer with bounded network timeouts and no stale curl cache."""
+    """Read one layer; remote reads get one overall deadline.
+
+    GDAL's timeout applies to each request, and one layer needs many, so it cannot
+    bound the total. The read runs in a daemon thread that is abandoned when time is
+    up: GDAL offers no way to cancel it.
+    """
+    if not str(vrt_url).startswith("/vsicurl/"):
+        return _read_soilgrids_vrt_layer_direct(vrt_url, lons, lats)
+    limit = get_config_number("soil.soilgrids_online.vrt_timeout_seconds", 300)
+    outcome = {}
+
+    def read():
+        try:
+            outcome["value"] = _read_soilgrids_vrt_layer_direct(vrt_url, lons, lats, limit)
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=read, name="soilgrids-read", daemon=True)
+    worker.start()
+    worker.join(limit)
+    if worker.is_alive():
+        raise SoilGridsDeadlineError(
+            f"no complete answer within {limit:g} s (soil.soilgrids_online.vrt_timeout_seconds); "
+            "the server is too slow. download_soilgrids_cache() fetches a region once for offline use")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
+
+
+def _read_soilgrids_vrt_layer_direct(vrt_url, lons, lats, limit=300):
+    """Reopen one layer without a stale curl cache; stalled transfers are dropped."""
     import rasterio
     from pyproj import Transformer
-    with rasterio.Env(GDAL_HTTP_TIMEOUT="60", GDAL_HTTP_CONNECTTIMEOUT="15",
+    with rasterio.Env(GDAL_HTTP_TIMEOUT=str(max(1, int(limit))), GDAL_HTTP_CONNECTTIMEOUT="15",
+                      GDAL_HTTP_LOW_SPEED_TIME="60", GDAL_HTTP_LOW_SPEED_LIMIT="1000",
                       GDAL_HTTP_MAX_RETRY="0", VSI_CACHE=False,
                       CPL_VSIL_CURL_NON_CACHED=vrt_url):
         with warnings.catch_warnings(record=True) as caught:
@@ -303,11 +339,14 @@ def _fetch_soilgrids_vrt(gridfile, id_col, attempts=3, retry_delay=2, cache_dir=
                     if cache_dir:
                         raise RuntimeError(f"Offline SoilGrids cache incomplete or unreadable: {vrt_url}: {exc}") from exc
                     detail = f"{type(exc).__name__}: {exc}"
+                    if isinstance(exc, SoilGridsDeadlineError):
+                        print(f"[SoilGrids] {prop} {depth}: {detail}; URL={vrt_url}")
+                        break               # another attempt would only wait as long again
                 print(f"[SoilGrids] {prop} {depth}, attempt {attempt}/{attempts}: {detail}; URL={vrt_url}")
                 if attempt < attempts:
                     time.sleep(retry_delay * 2 ** (attempt - 1))
             if not clean_read:
-                message = f"SoilGrids layer {prop} {depth} unavailable after {attempts} attempts: {detail}; URL={vrt_url}"
+                message = f"SoilGrids layer {prop} {depth} unavailable after {attempt} attempts: {detail}; URL={vrt_url}"
                 if prop in required:
                     raise RuntimeError(message + "; required layer failed, no profiles published. Retry this task.")
                 print(message + "; optional values left missing.")

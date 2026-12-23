@@ -57,6 +57,51 @@ Python/bridge differences. EnKF and forcing remain uncoupled prototypes;
 use parameter recalibration for coupled in-season assimilation. Windows native
 model execution and remote CI require separate validation.
 
+Known differences between the twins:
+
+- `step` (rounding a parameter to the writer's grid) is applied in Python only.
+- `fixed_parameters()` lists non-calibrated cultivars in Python only.
+- Residuals flag `missing_simulation` rows in Python only.
+- Between output dates, R always carries the last simulated value forward.
+- `obs_autocorr` uses residuals in Python and observations in R.
+- Weather gap filling (`weather.fill_gap`, `NasaPowerProvider`) is Python only.
+
+## Calibration behavior (December 2026)
+
+These rules hold in both languages unless listed above.
+
+- **Frozen parameters.** A parameter that selection or staging leaves out stays at its
+  start value; it no longer falls back to the value in the genotype file. Warm starts
+  reach scoped parameters through `start_by_cultivar` and `start_by_experiment`.
+- **In-season runs.** Recalibration, nowcasts and assimilation use only the observations
+  they are given. Undated end-of-season values and `Evaluate.OUT` measurements are left out.
+- **Phenology.** Dated events are scored once. A sigma supplied by the source is used; a
+  relative error on a date variable is replaced by 3 days, with a warning.
+- **Minimum error.** `objective.error_model.<variable>.min`, in the variable's own unit, is
+  the smallest error an observation can have. Set it when observations can be zero: a
+  percentage of zero is no error, and such rows then decide the score (a warning says so).
+- **`agmip_wls`.** Weights come from sigma-standardised residuals, so they do not depend
+  on units.
+- **ABC-SMC.** Particles carry importance weights, and `ess` is computed from them. The
+  posterior differs from earlier versions, which widened with every wave.
+- **Failed runs.** They are not cached and never become the best result. An optimizer
+  without a single valid run raises an error. Equal scores go to the lowest sample id.
+- **Grid design.** `method.sample.engine: grid` returns at most `n` rows (the largest full grid that
+  fits), and every parameter reaches both bounds.
+- **Cross-validation.** Year folds use four-digit years and the first four characters name
+  the site. A perfect calibration fit gives an overfit ratio of `"Inf"` in JSON; an
+  undefined ratio is reported as `insufficient_data`.
+- **Forecasts.** Percentiles are computed per treatment. `last_obs` is
+  `{experiment: {treatment: (date, value)}}`; a single pair is accepted for one treatment.
+- **Observation design.** `recommend_observations` needs
+  `diagnostics.keep_all_objectives: true`; otherwise utilities are missing, with a warning.
+- **Configuration spelling.** A key that closely resembles a known one is an error; other
+  unknown keys give a warning.
+
+Tests against a real DSSAT install need `DSSAT_TEST_HEMP_DIR`, `DSSATCAL_HEMP_DIR`,
+`DSSATCAL_DSSAT_DIR` and `DSSATCAL_DSSAT_EXE`. The folders named in the install's
+`DSSATPRO` file must exist, and long paths there are cut off by DSSAT.
+
 ## Implementation ownership
 
 The DSSAT implementations were migrated under cropmodel names on 5 October 2026,

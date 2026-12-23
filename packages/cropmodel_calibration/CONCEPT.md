@@ -261,7 +261,7 @@ objective:
   error_model:
     LAI:         { type: relative, value: 0.15 }
     biomass:     { type: relative, value: 0.15 }
-    grain_yield: { type: relative, value: 0.10 }
+    grain_yield: { type: relative, value: 0.10 }  # optional min: smallest error (kg/ha), for zero observations
     phenology:   { type: absolute, value: 3 }   # days (or BBCH units)
 
 # ============================================================================

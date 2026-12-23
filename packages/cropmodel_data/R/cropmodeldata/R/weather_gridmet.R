@@ -13,6 +13,13 @@
 # Optimized for >10,000 points. 
 # Processes points in batches to prevent RAM crashes. No Parallel Cluster.
 
+# The former address www.northwestknowledge.net/metdata/data/ now answers 404.
+.gridmet_url <- function(variable, year) {
+  template <- as.character(.cropmodeldata_config_get("weather.gridmet.url_template",
+    "https://thredds.northwestknowledge.net/thredds/fileServer/MET/{variable}/{variable}_{year}.nc"))
+  gsub("{year}", year, gsub("{variable}", variable, template, fixed = TRUE), fixed = TRUE)
+}
+
 .gridmet_valid_netcdf <- function(path, min_layers = 1) {
   if (!file.exists(path) || is.na(file.info(path)$size) || file.info(path)$size == 0) return(FALSE)
   tryCatch({
@@ -86,7 +93,7 @@ process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir,
     for (year in years_needed) {
       file_name <- paste0(var_abbrev, "_", year, ".nc")
       dest_file <- file.path(gridmet_cache_dir, file_name)
-      url <- paste0("http://www.northwestknowledge.net/metdata/data/", file_name)
+      url <- .gridmet_url(var_abbrev, year)
       
       if (!file.exists(dest_file) || !.gridmet_valid_netcdf(dest_file)) {
         message(sprintf("  Downloading/repairing GridMET cache file: %s", file_name))
@@ -100,7 +107,9 @@ process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir,
   message("\n--- Calculating Grid Indices ---")
   
   ref_file <- downloaded_files[["TMIN"]][[years_needed[1]]]
-  if(is.null(ref_file)) stop("Fatal: Could not find base TMIN file for spatial reference.")
+  if(is.null(ref_file)) stop("Fatal: Could not find base TMIN file for spatial reference: ",
+    .gridmet_url(gridmet_vars[["TMIN"]], years_needed[1]), " could not be downloaded. If the server moved, ",
+    "set weather.gridmet.url_template in config.yml.")
   
   r_ref <- terra::rast(ref_file)
   

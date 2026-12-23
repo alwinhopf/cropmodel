@@ -235,13 +235,67 @@ fetch_soilgrids_rest <- function(lat, lon) {
 # ==============================================================================
 #  4. INTERNAL: VRT WORKER
 # ==============================================================================
+# One background R process reads remote layers, because GDAL's timeout applies to each
+# request (a layer needs many) and R cannot interrupt a running terra call. The
+# process is replaced after a timeout. Mirrors _read_soilgrids_vrt_layer in Python.
+.soilgrids_state <- new.env(parent = emptyenv())
+
+.soilgrids_stop_worker <- function(kill = FALSE) {
+  worker <- .soilgrids_state$worker
+  .soilgrids_state$worker <- NULL
+  if (is.null(worker)) return(invisible())
+  if (kill) {
+    tools::pskill(worker$pid)
+    try(close(worker$cluster[[1]]$con), silent = TRUE)
+  } else try(parallel::stopCluster(worker$cluster), silent = TRUE)
+  invisible()
+}
+
+.soilgrids_start_worker <- function() {
+  cluster <- parallel::makePSOCKcluster(1L)
+  parallel::clusterCall(cluster, .libPaths, .libPaths())
+  .soilgrids_state$worker <- list(cluster = cluster, pid = parallel::clusterCall(cluster, Sys.getpid)[[1]])
+  .soilgrids_state$worker
+}
+
+.with_worker_deadline <- function(fun, args, limit) {
+  worker <- .soilgrids_state$worker
+  if (is.null(worker)) worker <- .soilgrids_start_worker()
+  node <- worker$cluster[[1]]
+  guarded <- function(fun, args) tryCatch(list(value = do.call(fun, args)),
+                                          error = function(e) list(error = conditionMessage(e)))
+  environment(guarded) <- baseenv()
+  utils::getFromNamespace("sendCall", "parallel")(node, guarded, list(fun, args))
+  if (!socketSelect(list(node$con), timeout = limit)) {
+    .soilgrids_stop_worker(kill = TRUE)
+    stop(structure(class = c("soilgrids_deadline", "error", "condition"), list(call = NULL, message = sprintf(paste(
+      "no complete answer within %g s (soil.soilgrids_online.vrt_timeout_seconds); the server is too slow.",
+      "download_soilgrids_cache() fetches a region once for offline use"), limit))))
+  }
+  answer <- utils::getFromNamespace("recvResult", "parallel")(node)
+  if (!is.null(answer$error)) stop(answer$error, call. = FALSE)
+  answer$value
+}
+
 .soilgrids_read_vrt_layer <- function(path, points) {
-  keys <- c("GDAL_HTTP_TIMEOUT", "GDAL_HTTP_CONNECTTIMEOUT", "GDAL_HTTP_MAX_RETRY", "VSI_CACHE", "CPL_VSIL_CURL_NON_CACHED")
+  # fetch_soilgrids_vrt() switches the background process on for remote layers.
+  if (!isTRUE(.soilgrids_state$bounded)) return(.soilgrids_read_vrt_layer_direct(path, points))
+  limit <- .cropmodeldata_config_number("soil.soilgrids_online.vrt_timeout_seconds", 300)
+  direct <- .soilgrids_read_vrt_layer_direct
+  environment(direct) <- globalenv()      # self-contained; needs only base and terra
+  .with_worker_deadline(direct, list(path, terra::wrap(points), limit), limit)
+}
+
+.soilgrids_read_vrt_layer_direct <- function(path, points, limit = 300) {
+  if (inherits(points, "PackedSpatVector")) points <- terra::unwrap(points)
+  keys <- c("GDAL_HTTP_TIMEOUT", "GDAL_HTTP_CONNECTTIMEOUT", "GDAL_HTTP_MAX_RETRY", "VSI_CACHE", "CPL_VSIL_CURL_NON_CACHED",
+            "GDAL_HTTP_LOW_SPEED_TIME", "GDAL_HTTP_LOW_SPEED_LIMIT")
   old <- Sys.getenv(keys, unset = NA_character_); names(old) <- keys
   on.exit(for (key in keys) {
     if (is.na(old[[key]])) Sys.unsetenv(key) else do.call(Sys.setenv, setNames(list(old[[key]]), key))
   }, add = TRUE)
-  Sys.setenv(GDAL_HTTP_TIMEOUT = "60", GDAL_HTTP_CONNECTTIMEOUT = "15", GDAL_HTTP_MAX_RETRY = "0",
+  Sys.setenv(GDAL_HTTP_LOW_SPEED_TIME = "60", GDAL_HTTP_LOW_SPEED_LIMIT = "1000",
+             GDAL_HTTP_TIMEOUT = as.character(max(1L, as.integer(limit))), GDAL_HTTP_CONNECTTIMEOUT = "15", GDAL_HTTP_MAX_RETRY = "0",
              VSI_CACHE = "FALSE", CPL_VSIL_CURL_NON_CACHED = path)
   read_warnings <- character()
   vals <- withCallingHandlers({
@@ -267,6 +321,8 @@ fetch_soilgrids_vrt <- function(gridfile, id_col, attempts = 3L, retry_delay = 2
   vrt_root <- .cropmodeldata_config_get("soil.soilgrids_online.vrt_root", "https://files.isric.org/soilgrids/latest/data/")
   points <- terra::vect(sf::st_transform(gridfile, 4326))
   ids <- as.character(gridfile[[id_col]])
+  .soilgrids_state$bounded <- !nzchar(cache_dir)
+  on.exit({ .soilgrids_state$bounded <- FALSE; .soilgrids_stop_worker() }, add = TRUE)
   all_data <- list()
   for (prop in props) for (i in seq_along(depths)) {
     depth <- depths[i]
@@ -285,6 +341,10 @@ fetch_soilgrids_vrt <- function(gridfile, id_col, attempts = 3L, retry_delay = 2
       if (inherits(result, "error")) {
         if (nzchar(cache_dir)) stop("Offline SoilGrids cache incomplete or unreadable: ", path, ": ", conditionMessage(result))
         detail <- paste0(class(result)[1], ": ", conditionMessage(result))
+        if (inherits(result, "soilgrids_deadline")) {
+          message(sprintf("[SoilGrids] %s %s: %s; URL=%s", prop, depth, detail, path))
+          break                           # another attempt would only wait as long again
+        }
       } else {
         clean_read <- TRUE
         best[is.finite(result)] <- result[is.finite(result)]
@@ -295,7 +355,7 @@ fetch_soilgrids_vrt <- function(gridfile, id_col, attempts = 3L, retry_delay = 2
       if (attempt < attempts) Sys.sleep(retry_delay * 2^(attempt - 1))
     }
     if (!clean_read) {
-      msg <- sprintf("SoilGrids layer %s %s unavailable after %d attempts: %s; URL=%s", prop, depth, attempts, detail, path)
+      msg <- sprintf("SoilGrids layer %s %s unavailable after %d attempts: %s; URL=%s", prop, depth, attempt, detail, path)
       if (prop %in% required) stop(msg, "; required layer failed, no profiles published. Retry this task.")
       message(msg, "; optional values left missing.")
     }

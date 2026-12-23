@@ -531,13 +531,14 @@ process_weather_nasapower_chirps_v3 <- function(shapefile, start_year, end_year,
 
   export_helpers <- c(".normalize_weather_missing_values", ".weather_log_lines",
                       "merge_rainfall_into_weather", ".chirps_v3_lat_limit",
-                      ".chirps_v3_nodata", "provider_retry")
+                      ".chirps_v3_nodata", "provider_retry", ".weather_trim_latency",
+                      ".weather_file_current", ".weather_latency_days")
   export_helpers <- export_helpers[vapply(export_helpers, exists, logical(1), inherits = TRUE)]
 
   foreach(i = seq_along(ids), .packages = pkgs, .export = export_helpers) %dopar% {
     latitude <- lats[i]; longitude <- lons[i]; point_id <- ids[i]
     output_file <- file.path(output_dir, sprintf("%s.WTH", point_id))
-    if (file.exists(output_file)) return(NULL)
+    if (.weather_file_current(output_file, start_date_str, end_date_str)) return(NULL)
 
     tryCatch({
       power_data <- provider_retry(function() nasapower::get_power(
@@ -568,7 +569,9 @@ process_weather_nasapower_chirps_v3 <- function(shapefile, start_year, end_year,
         source_label = "NASA_POWER_CHIRPS_V3"
       )
 
-      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str, allow_temperature_inversion = TRUE)
+      trimmed <- .weather_trim_latency(weather_data, end_date_str)
+      weather_data <- trimmed$data
+      weather_validate_daily_forcing(weather_data, start_date_str, trimmed$end, allow_temperature_inversion = TRUE)
       weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
       tav <- mean(weather_data$TAVG, na.rm = TRUE)
       monthly_temps <- weather_data %>% dplyr::group_by(YEAR, MM) %>%

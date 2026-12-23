@@ -6,6 +6,39 @@
 # parameter. (RNG streams differ from NumPy/SciPy, so sampling parity is
 # statistical per the agreed policy; the scaling/þstructure is identical.)
 
+# At most `n` grid points that cover the whole box: the largest complete factorial
+# that fits (equal levels, then one more on the first axes while it still fits),
+# or `n` corners, each followed by its opposite, when even 2^d does not fit. Truncating a larger factorial
+# would leave parameters stuck at a bound. Mirrors samplers.py:_grid_unit.
+.grid_unit <- function(n, d) {
+  levels <- rep(1, d); grown <- TRUE
+  while (grown) {
+    grown <- FALSE
+    for (axis in seq_len(d)) {
+      trial <- levels; trial[axis] <- trial[axis] + 1
+      if (prod(trial) > n) break
+      levels <- trial; grown <- TRUE
+    }
+  }
+  if (min(levels) >= 2) {
+    index <- seq_len(prod(levels)) - 1
+  } else {
+    levels <- rep(2, d); half <- 2^(d - 1)
+    gcd <- function(a, b) { while (b > 0) { r <- a %% b; a <- b; b <- r }; a }
+    stride <- max(1, floor(half * 0.6180339887498949))
+    while (gcd(stride, half) != 1) stride <- stride + 1
+    base <- numeric((n + 1) %/% 2)
+    for (k in seq_along(base)[-1]) base[k] <- (base[k - 1L] + stride) %% half
+    index <- as.vector(rbind(base, 2 * half - 1 - base))[seq_len(n)]
+  }
+  unit <- matrix(0, length(index), d)
+  for (axis in rev(seq_len(d))) {
+    unit[, axis] <- (index %% levels[axis]) / (levels[axis] - 1)
+    index <- index %/% levels[axis]
+  }
+  unit
+}
+
 #' Draw `n` parameter sets from `space` using the chosen design engine.
 #' engine: "lhs" | "sobol" | "montecarlo" | "grid". When `include_start`, the
 #' configured start point is prepended as the first row. Mirrors samplers.py:sample.
@@ -26,19 +59,7 @@ sample_design <- function(space, n, engine = "lhs", seed = 42, include_start = T
       if (is.null(dim(m))) matrix(m, ncol = d) else m
     },
     "montecarlo" = matrix(runif(n * d), nrow = n, ncol = d),
-    "grid" = {
-      per <- max(2L, as.integer(ceiling(n^(1.0 / d))))
-      axes <- replicate(d, seq(0, 1, length.out = per), simplify = FALSE)
-      total <- per^d
-      rows <- seq_len(min(n, total)) - 1L
-      g <- matrix(0, nrow = length(rows), ncol = d)
-      for (j in seq_len(d)) {
-        # Matches expand.grid ordering without materialising the full factorial.
-        idx <- (rows %/% (per^(j - 1L))) %% per + 1L
-        g[, j] <- axes[[j]][idx]
-      }
-      g
-    },
+    "grid" = .grid_unit(n, d),
     stop(sprintf("unknown sampler engine: %s", engine))
   )
 

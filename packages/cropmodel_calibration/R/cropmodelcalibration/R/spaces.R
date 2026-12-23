@@ -91,6 +91,34 @@ parameter_space_from_config <- function(cfg) {
   rec
 }
 
+# Seed every parameter's start from an earlier theta, including the scoped names
+# (NAME__EXPERIMENT / NAME__CULTIVAR). Mirrors spaces.py:seed_starts.
+.seed_starts <- function(cfg, theta) {
+  if (!length(theta)) return(cfg)
+  for (group in names(cfg$parameters)) {
+    params <- cfg$parameters[[group]]
+    if (!is.list(params)) next
+    for (name in names(params)) {
+      spec <- params[[name]]
+      if (!is.list(spec)) next
+      if (!is.null(theta[[name]])) spec[["start"]] <- as.numeric(theta[[name]])
+      prefix <- paste0(name, "__")
+      scoped <- names(theta)[startsWith(names(theta), prefix)]
+      if (length(scoped)) {
+        scope <- .scope_of(cfg, modifyList(spec, list(group = group, name = name)))
+        field <- if (scope == "cultivar") "start_by_cultivar" else "start_by_experiment"
+        values <- as.list(spec[[field]])
+        for (key in scoped) values[[substring(key, nchar(prefix) + 1L)]] <- as.numeric(theta[[key]])
+        spec[[field]] <- values
+        # `$start` would partially match `start_by_*` if start were absent.
+        if (is.null(spec[["start"]])) spec[["start"]] <- 0.5 * (as.numeric(spec[["min"]]) + as.numeric(spec[["max"]]))
+      }
+      cfg$parameters[[group]][[name]] <- spec
+    }
+  }
+  cfg
+}
+
 #' Expand active parameter specs into optimizer dimensions.
 #'
 #' A parameter is global by default. With `scope: experiment`, one optimizer
@@ -114,6 +142,8 @@ expand_parameter_specs <- function(cfg, specs) {
         rec$name <- .scoped_name(base, exp_id)
         rec$scope <- "experiment"
         rec$exp_id <- as.character(exp_id)
+        seeded <- rec[["start_by_experiment"]][[as.character(exp_id)]]
+        if (!is.null(seeded)) rec[["start"]] <- seeded
         out[[length(out) + 1L]] <- rec
       }
     } else if (scope == "cultivar") {

@@ -352,9 +352,10 @@ load_existing_points <- function(input_path, output_path,
     if (any(bad)) {
       message("ID column exists but has NA/blank/duplicates; regenerating sequential IDs.")
       pts_ll[[id_col]] <- sprintf("%08d", seq_len(nrow(pts_ll)))
-    } else if (all(grepl("^\\d{1,8}$", ids))) {
+    } else if (all(grepl("^\\d{1,8}$", ids)) && !anyDuplicated(as.integer(ids))) {
       pts_ll[[id_col]] <- sprintf("%08d", as.integer(ids))
     } else {
+      # Includes IDs such as "1" and "01" that zero padding would merge.
       pts_ll[[id_col]] <- sprintf("%08d", match(ids, unique(ids)))
     }
   }
@@ -379,7 +380,12 @@ extend_weather_repeat_single_ignore_partial <- function(f,
                                                         target_end_year,
                                                         verbose = TRUE) {
   lines <- readLines(f, warn = FALSE, encoding = "UTF-8")
-  data_start_idx <- grep("^\\s*[0-9]+", lines)[1]
+  # Daily rows follow the column header that names the date. Searching for the
+  # first digit alone would pick up a station row whose INSI code is numeric.
+  header_at <- grep("^\\s*@\\s*(DATE|YRDOY|YEAR)\\b", lines)
+  header_at <- if (length(header_at)) header_at[1] else 0L
+  numeric_rows <- grep("^\\s*[0-9]+", lines)
+  data_start_idx <- numeric_rows[numeric_rows > header_at][1]
   if (is.na(data_start_idx)) return(NULL)
   header_lines <- lines[1:(data_start_idx - 1)]
   data_lines_raw <- lines[data_start_idx:length(lines)]

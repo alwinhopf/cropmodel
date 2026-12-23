@@ -8,11 +8,15 @@ are scarce.
 
 from __future__ import annotations
 
+import warnings
 from copy import deepcopy
 from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+
+from .config import freeze_parameter
+from .spaces import seed_starts
 
 _PHENOLOGY_HINT = {"CSDL", "PPSEN", "EM-FL", "FL-SD", "SD-PM", "FL-SH", "FL-LF",
                    "PL-EM", "PLEM", "P1", "P2", "P3", "P4", "P5", "P1V", "P1D",
@@ -221,8 +225,8 @@ def _apply_active_subset_local(cfg: dict, keep: list[str]) -> dict:
     out = deepcopy(cfg)
     keep = set(keep)
     for _group, name, spec in _iter_specs(out):
-        if spec.get("active", False):
-            spec["active"] = name in keep
+        if spec.get("active", False) and name not in keep:
+            freeze_parameter(spec)
     return out
 
 
@@ -278,10 +282,7 @@ def calibrate_staged(cfg: dict, *, progress: bool = True):
     prev_theta = None
     for name, stage_cfg in stages:
         stage_cfg = deepcopy(stage_cfg)
-        if prev_theta:
-            for _group, pname, spec in _iter_specs(stage_cfg):
-                if pname in prev_theta:
-                    spec["start"] = float(prev_theta[pname])
+        seed_starts(stage_cfg, prev_theta)
         if progress:
             print(f"[staged] {name}: {len(_active_names(stage_cfg))} active parameter(s)", flush=True)
         res = calibrate(stage_cfg, progress=progress)
@@ -306,7 +307,7 @@ def apply_identifiability_gate(cfg: dict, result, *, max_sd_ratio: float | None 
     frozen = []
     for _group, name, spec in _iter_specs(out):
         if name in weak and spec.get("role") not in protect_roles:
-            spec["active"] = False
+            freeze_parameter(spec)
             frozen.append(name)
     return {"cfg": out, "diagnostics": diag, "frozen": frozen}
 
@@ -322,6 +323,10 @@ def recommend_observations(result, candidates: list[dict] | None = None) -> Obse
     If per-sample residuals are available, variables whose simulations still vary
     strongly across plausible parameter sets receive high utility.  This is a
     lightweight expected-information proxy, not a full decision-theoretic design.
+
+    At least two evaluated samples must have kept their residuals. GLUE keeps only
+    the best one unless ``diagnostics.keep_all_objectives: true``; without them the
+    utility is ``NaN`` (not rankable), never a made-up number.
     """
     cfg = getattr(result, "cfg", {}) or {}
     if candidates is None:
@@ -334,11 +339,15 @@ def recommend_observations(result, candidates: list[dict] | None = None) -> Obse
                 for uv in getattr(ores, "residuals", pd.DataFrame()).get("user_var", pd.Series(dtype=str)).dropna().unique()
             })
         candidates = [{"variable": v} for v in vars_]
-    weights = result.design.get("weight", pd.Series(np.ones(len(result.design)) / max(len(result.design), 1))).to_numpy(dtype=float)
+    design = result.design
+    weight_by_id = {}
+    if "weight" in design:
+        ids = design["sample_id"] if "sample_id" in design else design.index
+        weight_by_id = {int(i): float(w) for i, w in zip(ids, design["weight"])}
     rows = []
     for cand in candidates:
         uv = cand.get("variable")
-        sims, sigmas = [], []
+        sims, sigmas, weights = [], [], []
         for sid, ores in (result.obj_results or {}).items():
             resid = getattr(ores, "residuals", None)
             if resid is None or resid.empty or uv not in set(resid["user_var"]):
@@ -346,15 +355,23 @@ def recommend_observations(result, candidates: list[dict] | None = None) -> Obse
             g = resid[resid["user_var"] == uv]
             sims.append(float(g["sim"].mean()))
             sigmas.append(float(g["sigma"].mean()))
+            weights.append(weight_by_id.get(int(sid), 0.0 if weight_by_id else 1.0))
         if len(sims) >= 2:
-            w = weights[:len(sims)]
+            w = np.nan_to_num(np.asarray(weights, dtype=float))
             w = w / w.sum() if w.sum() > 0 else np.ones(len(sims)) / len(sims)
             mean = float(np.sum(w * np.asarray(sims)))
             var = float(np.sum(w * (np.asarray(sims) - mean) ** 2))
             sigma = float(np.nanmean(sigmas)) if sigmas else 1.0
             utility = var / max(sigma ** 2, 1e-12)
         else:
-            utility = 1.0
+            utility = float("nan")
         rows.append({**cand, "utility": float(utility), "available_samples": len(sims)})
-    table = pd.DataFrame(rows).sort_values("utility", ascending=False).reset_index(drop=True)
+    table = pd.DataFrame(rows)
+    if not table.empty:
+        if table["utility"].isna().all():
+            warnings.warn(
+                "recommend_observations needs residuals from at least two parameter sets; "
+                "set diagnostics.keep_all_objectives: true and recalibrate. "
+                "Utilities are returned as NaN.", RuntimeWarning, stacklevel=2)
+        table = table.sort_values("utility", ascending=False).reset_index(drop=True)
     return ObservationRecommendation(table=table)

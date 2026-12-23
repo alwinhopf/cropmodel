@@ -577,6 +577,21 @@ all layers of regenerated IDs while preserving all layers of other profiles.
 POLARIS mapping publication filters missing or structurally invalid profiles
 and leaves the previous mapping intact if replacement fails.
 
+## Provider delay, GridMET and SoilGrids limits (December 2026)
+
+These rules are the same in R and Python.
+
+- **NASA POWER and POWER+CHIRPS.** The newest days are often incomplete. Trailing days
+  without a core value are left out if they are less than 60 days old; any other gap is
+  still rejected. An existing `.WTH` that starts on time but ends too early is downloaded
+  again, at most once a day. Files with an unrecognised layout are never overwritten.
+- **GridMET.** The former `northwestknowledge.net/metdata` address no longer works. Files
+  come from the university's THREDDS server; `weather.gridmet.url_template` changes it.
+- **SoilGrids online.** `soil.soilgrids_online.vrt_timeout_seconds` (300) limits the whole
+  read of one layer, and a layer that runs out of time is not retried. Each layer starts
+  with a 6 MB index, so on a slow connection use `download_soilgrids_cache()` instead.
+  Python reads in a thread, R in one background process.
+
 ## Optional deterministic input repair
 
 `repair_input_quality` retains its conservative candidate-file behavior by default.

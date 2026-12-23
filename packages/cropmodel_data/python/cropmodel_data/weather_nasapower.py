@@ -105,7 +105,9 @@ def _process_single_point(args: dict) -> None:
     log_file = args["log_file"]
 
     out_path = os.path.join(output_dir, f"{pid}.WTH")
-    if os.path.exists(out_path):
+    from .weather_gridded_common import (trim_latency_days, validate_daily_forcing,
+                                         weather_file_current)
+    if weather_file_current(out_path, start_date, end_date):
         return
 
     try:
@@ -126,8 +128,8 @@ def _process_single_point(args: dict) -> None:
         }
         df = df.rename(columns=rename)
 
-        from .weather_gridded_common import validate_daily_forcing
-        validate_daily_forcing(df, pd.to_datetime(start_date), pd.to_datetime(end_date), allow_temperature_inversion=True)
+        df, last_date = trim_latency_days(df, end_date)
+        validate_daily_forcing(df, pd.to_datetime(start_date), last_date, allow_temperature_inversion=True)
         tav = _calc_tav(df)
         amp = _calc_amp(df)
 

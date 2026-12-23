@@ -91,7 +91,7 @@ run_optimizer <- function(space, score_batch, method = "diffevo", seed = 42,
   st <- new.env()
   st$n <- 0L; st$best_theta <- NULL; st$best_score <- Inf; st$hist <- list()
   note <- function(theta, score) {
-    if (score < st$best_score) { st$best_score <- score; st$best_theta <- theta }
+    if (score < .OPT_FAIL && score < st$best_score) { st$best_score <- score; st$best_theta <- theta }
     st$hist[[length(st$hist) + 1L]] <- list(iter = st$n, score = st$best_score)
   }
   cost_one <- function(x) {
@@ -128,7 +128,11 @@ run_optimizer <- function(space, score_batch, method = "diffevo", seed = 42,
               popsize = if (!is.null(popsize) && popsize > 4) popsize else NULL)
   } else stop(sprintf("unknown optimizer method '%s' (use nelder_mead | diffevo | cmaes)", method))
 
-  if (is.null(st$best_theta)) { st$best_theta <- ps_to_theta(space, space$start); st$best_score <- Inf }
+  if (is.null(st$best_theta)) {
+    stop(structure(class = c("optimization_failed", "error", "condition"), list(message = sprintf(paste(
+      "Optimizer '%s' found no valid candidates: every evaluated score is non-finite.",
+      "Inspect the spawn manifest and per-run model errors."), method), call = NULL)))
+  }
   structure(list(best_theta = st$best_theta, best_score = st$best_score, method = method,
                  n_eval = st$n, history = st$hist), class = "optimizer_result")
 }
@@ -190,13 +194,9 @@ run_optimizer <- function(space, score_batch, method = "diffevo", seed = 42,
 }
 
 .subspace <- function(space_full, names) {
-  keep <- Filter(function(s) s$name %in% names, space_full$specs)
-  structure(list(
-    names = vapply(keep, function(s) s$name, character(1)),
-    low = vapply(keep, function(s) as.numeric(s$min), numeric(1)),
-    high = vapply(keep, function(s) as.numeric(s$max), numeric(1)),
-    start = vapply(keep, function(s) if (!is.null(s$start)) as.numeric(s$start) else 0.5 * (as.numeric(s$min) + as.numeric(s$max)), numeric(1)),
-    specs = keep), class = "parameter_space")
+  # Every per-parameter field is carried over, as in selection.py:_subspace.
+  index <- which(space_full$names %in% names)
+  structure(lapply(unclass(space_full), function(field) field[index]), class = "parameter_space")
 }
 
 #' AgMIP stepwise BIC/AICc parameter selection. Mirrors engines/selection.py.
@@ -205,9 +205,7 @@ stepwise_select <- function(space_full, score_results, criterion = "bic",
                             optimizer = "nelder_mead", optimizer_restarts = 2,
                             maxiter = NULL, min_delta = 0.0, seed = 42, progress = FALSE) {
   criterion <- tolower(criterion)
-  start_full <- setNames(
-    lapply(space_full$specs, function(s) if (!is.null(s$start)) as.numeric(s$start) else 0.5 * (as.numeric(s$min) + as.numeric(s$max))),
-    vapply(space_full$specs, function(s) s$name, character(1)))
+  start_full <- ps_to_theta(space_full, space_full$start)
 
   obligatory <- vapply(space_full$specs, function(s) if (!is.null(s$role) && s$role == "obligatory") s$name else NA_character_, character(1))
   obligatory <- obligatory[!is.na(obligatory)]
@@ -236,7 +234,11 @@ stepwise_select <- function(space_full, score_results, criterion = "bic",
   remaining <- as.list(candidates); step <- 0L
   while (length(remaining) > 0) {
     step <- step + 1L
-    trials <- lapply(remaining, function(cand) { f <- fit(c(unlist(selected), cand)); list(cand = cand, crit = f$crit, theta = f$best_full) })
+    trials <- lapply(remaining, function(cand) {
+      # A candidate that cannot be fitted is not selected; it must not end the search.
+      f <- tryCatch(fit(c(unlist(selected), cand)),
+                    optimization_failed = function(e) list(crit = Inf, best_full = best_full))
+      list(cand = cand, crit = f$crit, theta = f$best_full) })
     best_trial <- trials[[which.min(vapply(trials, function(t) t$crit, numeric(1)))]]
     if (best_trial$crit < best_crit - min_delta) {
       selected[[length(selected) + 1L]] <- best_trial$cand
@@ -834,18 +836,24 @@ run_bayesopt <- function(cfg, score_results, space, progress = TRUE) {
 
   init <- sample_prior_design(space, n_init); X <- as.matrix(init)
   results <- score_results(lapply(seq_len(n_init), function(i) ps_to_theta(space, X[i, ])))
-  y <- vapply(results, function(r) if (is.finite(r$score)) r$score else 1e12, numeric(1))
+  y <- vapply(results, function(r) if (is.finite(r$score)) r$score else Inf, numeric(1))
+  if (!any(is.finite(y))) {
+    stop("Bayesian optimisation found no valid candidates: every score of the initial design ",
+         "is non-finite. Inspect the spawn manifest and per-run model errors.", call. = FALSE)
+  }
 
   for (it in seq_len(n_iter)) {
     Xu <- sweep(sweep(X, 2, low), 2, span, "/")
-    ym <- mean(y); ys <- sqrt(mean((y - ym)^2)); if (!is.finite(ys) || ys == 0) ys <- 1
-    m <- suppressWarnings(DiceKriging::km(design = as.data.frame(Xu), response = (y - ym) / ys,
+    # Failed runs count as the worst valid score, not as an artificial 1e12.
+    y_fit <- ifelse(is.finite(y), y, max(y[is.finite(y)]))
+    ym <- mean(y_fit); ys <- sqrt(mean((y_fit - ym)^2)); if (!is.finite(ys) || ys == 0) ys <- 1
+    m <- suppressWarnings(DiceKriging::km(design = as.data.frame(Xu), response = (y_fit - ym) / ys,
                   covtype = "matern5_2", control = list(trace = FALSE), nugget = 1e-6))
     cand <- matrix(runif(2000 * d), 2000, d)
     pr <- DiceKriging::predict(m, newdata = as.data.frame(cand), type = "UK",
                                checkNames = FALSE)
     mu <- pr$mean * ys + ym; sd_ <- pr$sd * ys
-    best_y <- min(y); imp <- best_y - mu - xi_frac * (max(y) - best_y + 1e-9)
+    best_y <- min(y_fit); imp <- best_y - mu - xi_frac * (max(y_fit) - best_y + 1e-9)
     z <- imp / pmax(sd_, 1e-12)
     ei <- imp * pnorm(z) + pmax(sd_, 1e-12) * dnorm(z)
     # Diversity-filtered batch selection (matches Python's 1e-2 spacing)
@@ -860,7 +868,7 @@ run_bayesopt <- function(cfg, score_results, space, progress = TRUE) {
     }
     newX <- sweep(sweep(cand[picks, , drop = FALSE], 2, span, "*"), 2, low, "+")
     new_res <- score_results(lapply(seq_len(nrow(newX)), function(i) ps_to_theta(space, newX[i, ])))
-    X <- rbind(X, newX); y <- c(y, vapply(new_res, function(r) if (is.finite(r$score)) r$score else 1e12, numeric(1)))
+    X <- rbind(X, newX); y <- c(y, vapply(new_res, function(r) if (is.finite(r$score)) r$score else Inf, numeric(1)))
     results <- c(results, new_res)
   }
   rows <- list(); obj_results <- list()

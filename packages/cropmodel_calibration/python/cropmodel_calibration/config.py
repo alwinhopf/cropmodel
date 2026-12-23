@@ -11,6 +11,7 @@ it round-trips to YAML/JSON unchanged and the manifest of a run is just the dict
 from __future__ import annotations
 
 import os
+import warnings
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -184,16 +185,128 @@ PARAMETER_SCOPES = {
 }
 
 
+# Keys each section understands ("" is the top level, "parameters.*" one parameter).
+# Used only to catch misspellings; keep in step with the R twin's ``.CONFIG_KEYS``.
+CONFIG_KEYS: dict[str, str] = {
+    "": "apsim assimilation calibration_treatments calibration_treatments_by_experiment "
+        "calibrator crops cross_validation diagnostics engine execution experiments "
+        "filex_overrides forecast fusion gating management_options metadata method model "
+        "objective observation_sources parameter_defaults parameters platform runtime soil "
+        "source sparse templates weather",
+    "calibrator": "batch_size cache_evaluations cache_spawns calibration_treatments_by_experiment "
+        "dssat_dir dssat_exe eval_cache_dir evaluation_cache_dir evaluation_cache_salt "
+        "figures_dir keep_run_dirs name num_cores results_dir seed spawn_timeout wls_probe_n workdir",
+    "method": "bayesian multiobjective optimizer preset sample select sensitivity staged staging "
+        "surrogate validation",
+    "method.sample": "active engine include_start n",
+    "method.validation": "k scheme",
+    "method.bayesian": "adapt_interval batch_size behavioural_quantile burn_in engine "
+        "ensemble_size eps ess_frac implausibility implausibility_cutoff iterations "
+        "kernel_floor kernel_scale min_accept move_kernel mutation_scale n n_chains "
+        "n_generations n_init n_iter n_particles n_per_wave n_steps n_walkers oversample "
+        "pad_frac proposal_scale refocus_quantile sampler snooker target_accept thin "
+        "threshold_quantile waves xi",
+    "method.optimizer": "active engine eval_batch_size maxiter popsize restarts tol",
+    "method.multiobjective": "engine n_gen pop_size variables",
+    "method.sensitivity": "active auto_activate engine keep levels n_base rel_threshold trajectories",
+    "method.select": "active engine maxiter optimizer restarts",
+    "method.surrogate": "active engine model n_candidates n_train top_k",
+    "method.staged": "active stages",
+    "method.staging": "freeze_groups freeze_params",
+    "objective": "drop_zero_observations error_model ignore_zero_observations likelihood "
+        "max_bias_penalty missing_simulation_penalty missing_simulation_policy "
+        "missing_simulation_standardized_penalty model_discrepancy obs_autocorr score_metric "
+        "timeseries_after_simulation_policy weighting weights",
+    "objective.likelihood": "delta df nu type",
+    "objective.max_bias_penalty": "lambda power sigma target tolerance variable weight",
+    "objective.model_discrepancy": "default relative value variables",
+    "execution": "backend",
+    "gating": "cultivar ecotype species",
+    "forecast": "active anchor_continuity decay_days n_ensemble treatment variables",
+    "diagnostics": "active keep_all_objectives",
+    "fusion": "conflict_resolution source_priority",
+    "assimilation": "active allow_uncoupled enkf forcing mode recalibration",
+    "assimilation.recalibration": "engine recal_sample_size update_frequency warm_start",
+    "cross_validation": "enabled final_model final_theta k overfit_threshold report seed strategy",
+    "parameters.*": "active apsim_operation apsim_path apsim_type base_name cultivar "
+        "cultivar_anchors cultivar_codes cultivars daily_average description dssat exp_id field "
+        "filex_field filex_section fixed fixed_cultivars group max max_by_cultivar "
+        "maxs_by_cultivar min min_by_cultivar mins_by_cultivar name note notes op operation "
+        "pooling prior reference role scope section series soil sources spe_index spe_key stage "
+        "start start_by_cultivar start_by_experiment starts_by_cultivar step target "
+        "token_index type unit units",
+    "parameters.*.prior": "center dist mean mode mu sd",
+}
+
+
+def _edit_distance(a: str, b: str) -> int:
+    """Edits between two words; swapping two neighbouring letters counts as one."""
+    rows = [list(range(len(b) + 1))]
+    for i, ca in enumerate(a, 1):
+        row = [i]
+        for j, cb in enumerate(b, 1):
+            best = min(rows[-1][j] + 1, row[-1] + 1, rows[-1][j - 1] + (ca != cb))
+            if i > 1 and j > 1 and ca == b[j - 2] and a[i - 2] == cb:
+                best = min(best, rows[-2][j - 2] + 1)
+            row.append(best)
+        rows.append(row)
+    return rows[-1][-1]
+
+
+def _misspelled_keys(cfg: dict) -> tuple[list[str], list[str]]:
+    """``(errors, unknown)``: keys one slip away from a real one, and other unknown keys.
+
+    A near miss (``wieghting``) would silently leave the default in force, so it is an
+    error. A key that resembles nothing may be the user's own annotation.
+    """
+    errors: list[str] = []
+    unknown: list[str] = []
+
+    def check(block, section: str, label: str) -> None:
+        if not isinstance(block, dict):
+            return
+        known = CONFIG_KEYS[section].split()
+        for key in block:
+            key = str(key)
+            if key in known or key.startswith("_"):
+                continue
+            path = f"{label}.{key}" if label else key
+            distance, guess = min((_edit_distance(key.lower(), k), k) for k in known)
+            if len(key) >= 3 and distance <= (2 if len(key) >= 8 else 1):
+                errors.append(f"unknown key '{path}'; did you mean '{guess}'?")
+            else:
+                unknown.append(path)
+
+    for section in CONFIG_KEYS:
+        if section.startswith("parameters."):
+            continue
+        block = cfg
+        for part in filter(None, section.split(".")):
+            block = block.get(part) if isinstance(block, dict) else None
+        check(block, section, section)
+    for group, params in (cfg.get("parameters") or {}).items():
+        for name, spec in (params.items() if isinstance(params, dict) else ()):
+            label = f"parameters.{group}.{name}"
+            check(spec, "parameters.*", label)
+            check(spec.get("prior") if isinstance(spec, dict) else None,
+                  "parameters.*.prior", f"{label}.prior")
+    return errors, unknown
+
+
 def validate_config(cfg: dict) -> dict:
     """Validate a merged config, raising ``ValueError`` listing *all* problems.
 
     Catches the mistakes that would otherwise fail deep in a long run (or, worse,
     run silently wrong): unknown engine/preset/weighting vocabulary, inverted or
     non-numeric parameter bounds, start values outside their bounds, unknown prior
-    distributions, and an empty active-parameter set (nothing to calibrate).
+    distributions, misspelled keys, and an empty active-parameter set (nothing to
+    calibrate). Unknown keys that resemble no known one only raise a warning.
     Returns ``cfg`` unchanged on success so it composes: ``cfg = validate_config(cfg)``.
     """
-    errors: list[str] = []
+    errors, unknown = _misspelled_keys(cfg)
+    if unknown:
+        warnings.warn("Configuration keys that nothing reads: " + ", ".join(unknown),
+                      UserWarning, stacklevel=2)
 
     def _is_num(x) -> bool:
         return isinstance(x, (int, float)) and not isinstance(x, bool)
@@ -400,6 +513,22 @@ def fixed_parameters(cfg: dict) -> list[dict]:
             rec.update(spec)
             out.append(rec)
     return out
+
+
+def freeze_parameter(spec: dict) -> None:
+    """Hold one previously active parameter at its ``start`` value (in place).
+
+    ``active: false`` alone is not enough: an inactive parameter that is not also
+    ``fixed`` is never written to the model, so the run silently falls back to
+    the value in the genotype/template file.
+    """
+    spec["active"] = False
+    spec["fixed"] = True
+    also_fixed = spec.pop("fixed_cultivars", None)
+    if also_fixed and spec.get("cultivars"):
+        cultivars = spec["cultivars"]
+        cultivars = [cultivars] if isinstance(cultivars, str) else list(cultivars)
+        spec["cultivars"] = list(dict.fromkeys([*cultivars, *also_fixed]))
 
 
 def all_parameters(cfg: dict) -> list[dict]:

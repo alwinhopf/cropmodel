@@ -7,7 +7,7 @@ low-discrepancy sequences, plain Monte-Carlo, and a coarse grid. Each returns a
 
 from __future__ import annotations
 
-import itertools
+import math
 
 import numpy as np
 import pandas as pd
@@ -17,6 +17,45 @@ except ImportError:
     qmc = None
 
 from .spaces import ParameterSpace
+
+
+def _grid_unit(n: int, d: int) -> np.ndarray:
+    """At most ``n`` grid points that cover the whole box.
+
+    Uses the largest complete factorial that fits (every axis gets the same number
+    of levels, then the first axes one more while it still fits), so fewer than
+    ``n`` rows can be returned. When even two levels per axis do not fit, ``n``
+    corners of the box are used, each followed by its opposite corner so that every
+    parameter reaches both bounds. Truncating a larger factorial
+    would instead leave the first parameters stuck at their lower bound.
+    """
+    levels = [1] * d
+    grown = True
+    while grown:
+        grown = False
+        for axis in range(d):
+            trial = levels[:axis] + [levels[axis] + 1] + levels[axis + 1:]
+            if math.prod(trial) <= n:
+                levels, grown = trial, True
+            else:
+                break
+    if min(levels) >= 2:
+        total = math.prod(levels)
+        index = range(total)
+    else:
+        levels = [2] * d
+        half = 2 ** (d - 1)
+        stride = max(1, int(half * 0.6180339887498949))
+        while math.gcd(stride, half) != 1:
+            stride += 1
+        index = [(k // 2 * stride) % half for k in range(n)]
+        index = [2 * half - 1 - i if k % 2 else i for k, i in enumerate(index)]
+    unit = np.empty((len(index), d))
+    for row, value in enumerate(index):
+        for axis in range(d - 1, -1, -1):
+            value, digit = divmod(value, levels[axis])
+            unit[row, axis] = digit / (levels[axis] - 1)
+    return unit
 
 
 def sample(space: ParameterSpace, n: int, engine: str = "lhs",
@@ -46,11 +85,7 @@ def sample(space: ParameterSpace, n: int, engine: str = "lhs",
     elif engine == "montecarlo":
         unit = rng.random((n, d))
     elif engine == "grid":
-        per = max(2, int(np.ceil(n ** (1.0 / d))))
-        axes = [np.linspace(0, 1, per) for _ in range(d)]
-        rows = itertools.islice(itertools.product(*axes), n)
-        unit = np.fromiter((value for row in rows for value in row),
-                           dtype=float, count=n * d).reshape(-1, d)
+        unit = _grid_unit(n, d)
     else:
         raise ValueError(f"unknown sampler engine: {engine}")
 

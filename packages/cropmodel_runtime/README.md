@@ -64,6 +64,10 @@ Python/bridge differences. EnKF and forcing remain uncoupled prototypes;
 use parameter recalibration for coupled in-season assimilation. Windows native
 model execution and remote CI require separate validation.
 
+Species values that need more digits grow into the blanks before them; a value that must
+be rounded gives a warning. Genotype and species files keep their original bytes outside
+the edited fields. IDs that differ only by leading zeros ("1" and "01") stay separate.
+
 ## Implementation ownership
 
 The DSSAT implementations were migrated under cropmodel names on 5 October 2026,

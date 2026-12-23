@@ -82,8 +82,11 @@ python workflows/scripts/validate_gridded.py /absolute/path/to/dscsm048 /tmp/new
 Use a new, short output path because DSSAT has fixed-length path buffers. This
 validator rebuilds a committed soil mapping and repairs one missing SRAD day in a
 derived weather copy using the bounded-gap routine. Original fixtures remain
-byte-identical. It compares all 38 result columns and checks that both maps exist.
+byte-identical. It compares all 38 result columns; maps are skipped for a single point.
 The run is synthetic software validation, not a scientific benchmark.
+
+The land-cover helper averages the valid pixels of each block in both languages,
+including incomplete blocks at the right and bottom edges.
 
 ## R/Python parity note
 

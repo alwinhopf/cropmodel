@@ -79,6 +79,29 @@ def _cultivars_for_scope(cfg: dict, spec: dict) -> list[str]:
     return out
 
 
+def seed_starts(cfg: dict, theta: dict | None) -> None:
+    """Seed every parameter's start from an earlier ``theta`` (in place).
+
+    Handles the scoped names (``NAME__EXPERIMENT`` / ``NAME__CULTIVAR``) produced
+    by :func:`expand_parameter_specs` as well as plain global names.
+    """
+    for group, params in (cfg.get("parameters") or {}).items():
+        if not theta or not isinstance(params, dict):
+            continue
+        for name, spec in params.items():
+            if not isinstance(spec, dict):
+                continue
+            if name in theta:
+                spec["start"] = float(theta[name])
+            prefix = f"{name}__"
+            scoped = {str(key)[len(prefix):]: float(value)
+                      for key, value in theta.items() if str(key).startswith(prefix)}
+            if scoped:
+                scope = _scope_of(cfg, {**spec, "group": group, "name": name})
+                field = "start_by_cultivar" if scope == "cultivar" else "start_by_experiment"
+                spec[field] = {**(spec.get(field) or {}), **scoped}
+
+
 def _apply_cultivar_overrides(rec: dict, cultivar: str) -> dict:
     """Apply per-cultivar start/bound overrides to an expanded spec."""
     aliases = {
@@ -118,6 +141,9 @@ def expand_parameter_specs(cfg: dict, specs: list[dict]) -> list[dict]:
                 rec["name"] = _scoped_name(base, str(exp_id))
                 rec["scope"] = "experiment"
                 rec["exp_id"] = str(exp_id)
+                starts = rec.get("start_by_experiment")
+                if isinstance(starts, dict) and str(exp_id) in starts:
+                    rec["start"] = starts[str(exp_id)]
                 out.append(rec)
         elif scope == "cultivar":
             cultivars = _cultivars_for_scope(cfg, spec)

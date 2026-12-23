@@ -91,7 +91,27 @@
 
 .chars <- function(line) strsplit(line, "", fixed = TRUE)[[1]]
 .ljust <- function(line, width) if (nchar(line) < width) paste0(line, strrep(" ", width - nchar(line))) else line
-.write_lines <- function(lines, path) writeLines(lines, con = path, sep = "\n")
+
+# Read/write a fixed-width DSSAT file with one character per byte. DSSAT counts
+# bytes, so this keeps every column where Fortran sees it and returns untouched
+# bytes exactly, whatever encoding names and comments use.
+# Mirrors genotype.py:_read_lines / _write_lines.
+.read_lines <- function(path) {
+  bytes <- readBin(path, "raw", n = file.size(path))
+  if (!length(bytes) || all(bytes < as.raw(0x80))) return(readLines(path, warn = FALSE))
+  text <- gsub("\r\n", "\n", intToUtf8(as.integer(bytes[bytes != as.raw(0L)])), fixed = TRUE)
+  strsplit(text, "\n", fixed = TRUE)[[1]]
+}
+
+.write_lines <- function(lines, path) {
+  if (all(grepl("^[ -~\t]*$", lines, perl = TRUE))) {
+    return(writeLines(lines, con = path, sep = "\n"))
+  }
+  eol <- if (.Platform$OS.type == "windows") "\r\n" else "\n"
+  codes <- utf8ToInt(enc2utf8(paste0(paste(lines, collapse = eol), eol)))
+  if (any(codes > 255L)) stop("DSSAT files can only hold single-byte characters.", call. = FALSE)
+  writeBin(as.raw(codes), path)
+}
 
 # Token start/end (Python 0-indexed: start0, end0 exclusive) for \S+ matches.
 .token_spans <- function(s) {
@@ -107,7 +127,7 @@
 #' Mirrors writers.py:cultivar_field_map.
 #' @export
 cultivar_field_map <- function(cul_path) {
-  lines <- readLines(cul_path, warn = FALSE)
+  lines <- .read_lines(cul_path)
   header <- lines[startsWith(lines, "@VAR#")]
   if (length(header) == 0) stop(sprintf("No '@VAR#' header found in %s", cul_path))
   header <- header[1]
@@ -126,7 +146,7 @@ cultivar_field_map <- function(cul_path) {
 #' Mirrors writers.py:ecotype_field_map.
 #' @export
 ecotype_field_map <- function(eco_path) {
-  lines <- readLines(eco_path, warn = FALSE)
+  lines <- .read_lines(eco_path)
   header <- lines[startsWith(lines, "@ECO#")]
   if (length(header) == 0) stop(sprintf("No '@ECO#' header found in %s", eco_path))
   header <- header[1]
@@ -280,7 +300,7 @@ parse_header_boundaries <- function(header) {
 
 # shared row-editor for tabular genotype files (.CUL/.ECO)
 .edit_tabular_row <- function(path, anchor_code, updates, fmap, what) {
-  lines <- readLines(path, warn = FALSE)
+  lines <- .read_lines(path)
   for (name in names(updates)) {
     if (!(name %in% names(fmap))) {
       stop(sprintf("Coefficient '%s' not a column in %s; known: %s",
@@ -325,7 +345,7 @@ edit_ecotype <- function(eco_path, anchor_code, updates) {
 #' Read current coefficient values for a cultivar row. Mirrors read_cultivar_values.
 #' @export
 read_cultivar_values <- function(cul_path, anchor_code) {
-  lines <- readLines(cul_path, warn = FALSE)
+  lines <- .read_lines(cul_path)
   fmap <- cultivar_field_map(cul_path)
   line <- lines[startsWith(lines, anchor_code) & !startsWith(trimws(lines, which = "left"), "!")]
   if (length(line) == 0) stop(sprintf("Cultivar '%s' not found in %s", anchor_code, basename(cul_path)))
@@ -341,7 +361,7 @@ read_cultivar_values <- function(cul_path, anchor_code) {
 #' Read current coefficient values for an ecotype row. Mirrors read_ecotype_values.
 #' @export
 read_ecotype_values <- function(eco_path, anchor_code) {
-  lines <- readLines(eco_path, warn = FALSE)
+  lines <- .read_lines(eco_path)
   fmap <- ecotype_field_map(eco_path)
   line <- lines[startsWith(lines, anchor_code) & !startsWith(trimws(lines, which = "left"), "!")]
   if (length(line) == 0) stop(sprintf("Ecotype '%s' not found in %s", anchor_code, basename(eco_path)))
@@ -359,7 +379,7 @@ read_ecotype_values <- function(eco_path, anchor_code) {
 #' Mirrors writers.py:edit_filex.
 #' @export
 edit_filex <- function(filex_path, mgt_fields = list(), init_updates = list()) {
-  lines <- readLines(filex_path, warn = FALSE)
+  lines <- .read_lines(filex_path)
   is_data <- function(ln) { t <- trimws(ln); nzchar(t) && grepl("^[0-9]", t) }
 
   generic_updates <- list()
@@ -483,7 +503,7 @@ parse_fields <- function(filex_path) {
     if (val %in% c(-99.0, -999.0)) return(NULL)
     val
   }
-  lines <- readLines(filex_path, warn = FALSE)
+  lines <- .read_lines(filex_path)
   sec <- which(startsWith(lines, "*FIELDS"))
   if (length(sec) == 0) return(list())
   fields <- list(); i <- sec[1] + 1L
@@ -516,7 +536,7 @@ parse_fields <- function(filex_path) {
 #' Mirrors writers.py:extract_soil_profile.
 #' @export
 extract_soil_profile <- function(sol_path, profile_id) {
-  lines <- readLines(sol_path, warn = FALSE)
+  lines <- .read_lines(sol_path)
   out <- character(0); capturing <- FALSE
   for (ln in lines) {
     if (startsWith(ln, "*")) {
@@ -539,7 +559,7 @@ extract_soil_profile <- function(sol_path, profile_id) {
 #' Edit one soil profile in a `.SOL` in place. Mirrors writers.py:edit_soil.
 #' @export
 edit_soil <- function(sol_path, profile_id, layer_mults = list(), profile_sets = list()) {
-  lines <- readLines(sol_path, warn = FALSE)
+  lines <- .read_lines(sol_path)
   start <- NA_integer_
   for (i in seq_along(lines)) {
     ln <- lines[i]
@@ -610,7 +630,7 @@ edit_soil <- function(sol_path, profile_id, layer_mults = list(), profile_sets =
 #' Mirrors writers.py:edit_weather.
 #' @export
 edit_weather <- function(wth_path, ops) {
-  lines <- readLines(wth_path, warn = FALSE)
+  lines <- .read_lines(wth_path)
   hdr_idx <- NA_integer_
   for (i in seq_along(lines)) {
     if (startsWith(trimws(lines[i], which = "left"), "@") && grepl("SRAD", lines[i])) { hdr_idx <- i; break }
@@ -645,11 +665,51 @@ edit_weather <- function(wth_path, ops) {
 
 .NUM_RE <- "-?(?:[0-9]+\\.?[0-9]*|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
 
+# Format a `.SPE` value, borrowing up to `spare` blanks on its left. Keeps the old
+# token's decimal point (Fortran would otherwise apply implied decimals) and warns
+# when the value still loses more than 0.5 %. Mirrors genotype.py:_fmt_species_token.
+.fmt_species_token <- function(value, old, spare) {
+  old_value <- .parse_cell(old)
+  if (!is.na(old_value) && abs(value - old_value) <= max(1e-12, 1e-9 * abs(old_value))) return(old)
+  scale <- max(abs(value), 1e-12)
+  render <- function(decimals, width, compact) {
+    s <- formatC(value, format = "f", digits = decimals)
+    if (decimals == 0 && grepl(".", old, fixed = TRUE)) s <- paste0(s, ".")
+    if (compact || grepl("^-?\\.[0-9]", old)) s <- sub("^(-?)0\\.(?=[0-9])", "\\1.", s, perl = TRUE)
+    if (nchar(s) <= width) s else NULL
+  }
+  loss <- function(s) abs(as.numeric(s) - value) / scale
+  best <- NULL
+  # Drop a leading zero (0.88 -> .88) only when that keeps more precision.
+  for (compact in c(FALSE, TRUE)) {
+    for (decimals in 5:0) {
+      s <- render(decimals, nchar(old), compact)
+      if (!is.null(s)) break
+    }
+    if (!is.null(s) && (is.null(best) || loss(s) < loss(best))) best <- s
+  }
+  if (is.null(best) || loss(best) > 1e-4) {
+    for (decimals in 0:5) {
+      s <- render(decimals, nchar(old) + spare, FALSE)
+      if (!is.null(s) && (is.null(best) || loss(s) < loss(best))) {
+        best <- s
+        if (loss(s) <= 1e-4) break
+      }
+    }
+  }
+  if (is.null(best)) stop(sprintf("Value %s cannot fit the species field holding '%s'", value, old))
+  if (loss(best) > 5e-3) {
+    warning(sprintf("Species value %s was rounded to %s to fit its field", value, best), call. = FALSE)
+  }
+  paste0(strrep(" ", max(nchar(old) - nchar(best), 0L)), best)
+}
+
 #' Best-effort in-place edit of named scalar values in a `.SPE`.
+#' A value that needs more digits grows into the blanks before it.
 #' Mirrors writers.py:edit_species.
 #' @export
 edit_species <- function(spe_path, updates) {
-  lines <- readLines(spe_path, warn = FALSE)
+  lines <- .read_lines(spe_path)
   for (key in names(updates)) {
     val <- updates[[key]]
     token_index <- 0L
@@ -676,8 +736,13 @@ edit_species <- function(spe_path, updates) {
     }
     s0 <- as.integer(all[token_index + 1L]); len <- lens[token_index + 1L]
     old <- substr(ln, s0, s0 + len - 1L)
-    new <- if (len > 0) .fmt_like_token(as.numeric(val), old) else formatC(as.numeric(val), format = "f", digits = 3)
-    lines[i] <- paste0(substr(ln, 1, s0 - 1L), new, substring(ln, s0 + len))
+    head_txt <- substr(ln, 1, s0 - 1L)
+    blanks <- nchar(head_txt) - nchar(sub(" +$", "", head_txt))
+    # Keep one separating blank unless the number starts the line.
+    spare <- if (blanks == nchar(head_txt)) blanks else max(blanks - 1L, 0L)
+    new <- .fmt_species_token(as.numeric(val), old, spare)
+    grown <- nchar(new) - nchar(old)
+    lines[i] <- paste0(substr(head_txt, 1, nchar(head_txt) - grown), new, substring(ln, s0 + len))
   }
   .write_lines(lines, spe_path)
   invisible(NULL)
@@ -687,7 +752,7 @@ edit_species <- function(spe_path, updates) {
 #' per-coefficient bounds. Mirrors writers.py:read_cul_calibration_bounds.
 #' @export
 read_cul_calibration_bounds <- function(cul_path) {
-  lines <- readLines(cul_path, warn = FALSE)
+  lines <- .read_lines(cul_path)
   fmap <- cultivar_field_map(cul_path)
   rows <- list()
   for (ln in lines) {

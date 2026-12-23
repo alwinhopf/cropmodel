@@ -7,8 +7,9 @@
 # bottleneck is I/O, not CPU.
 #
 # GridMET docs: https://www.climatologylab.org/gridmet.html
-# Data URL base: http://www.northwestknowledge.net/metdata/data/
+# Data: University of Idaho THREDDS server (config key weather.gridmet.url_template)
 
+from .config import get_config_value
 from .weather_format import format_wth_value, wind_run
 
 import gc
@@ -53,7 +54,16 @@ _GRIDMET_VARS = {
     "SRAD": "srad",  # W/m²
 }
 
-_GRIDMET_BASE_URL = "http://www.northwestknowledge.net/metdata/data/"
+# The former address www.northwestknowledge.net/metdata/data/ now answers 404.
+_GRIDMET_URL_TEMPLATE = (
+    "https://thredds.northwestknowledge.net/thredds/fileServer/MET/"
+    "{variable}/{variable}_{year}.nc"
+)
+
+
+def _gridmet_url(variable: str, year) -> str:
+    template = str(get_config_value("weather.gridmet.url_template", _GRIDMET_URL_TEMPLATE))
+    return template.replace("{variable}", variable).replace("{year}", str(year))
 
 # The netCDF4/HDF5 stack used by xarray is not safe to open/read from multiple
 # Python threads in all CI environments. Serialize validation reads while still
@@ -247,7 +257,7 @@ def process_weather_gridmet(
         for yr in years_needed:
             fname = f"{abbrev}_{yr}.nc"
             dest = os.path.join(gridmet_cache_dir, fname)
-            url = _GRIDMET_BASE_URL + fname
+            url = _gridmet_url(abbrev, yr)
             tasks.append((var_name, yr, url, dest))
 
     def _download_task(task):
@@ -287,7 +297,10 @@ def process_weather_gridmet(
     first_yr = years_needed[0]
     ref_path = downloaded.get("TMIN", {}).get(first_yr)
     if ref_path is None:
-        raise FileNotFoundError("Cannot find base TMIN NetCDF for spatial reference.")
+        raise FileNotFoundError(
+            "Cannot find base TMIN NetCDF for spatial reference: "
+            f"{_gridmet_url(_GRIDMET_VARS['TMIN'], first_yr)} could not be downloaded. If the "
+            "server moved, set weather.gridmet.url_template in config.yml.")
 
     with xr.open_dataset(ref_path) as ref_ds:
         point_lats = shapefile[lat_col].values.astype(float)

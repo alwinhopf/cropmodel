@@ -73,9 +73,15 @@ def parse_cv_config(cfg: dict) -> dict:
     return parsed
 
 def _overfit_ratio(cal_rmse: float, val_rmse: float) -> float:
-    """Calculate ratio of validation to calibration RMSE safely."""
-    if pd.isna(cal_rmse) or cal_rmse == 0:
+    """Ratio of validation to calibration RMSE; ``nan`` when either is unknown.
+
+    A perfect calibration fit with a validation error is the strongest overfit
+    signal there is, so it gives ``inf`` rather than being left out.
+    """
+    if pd.isna(cal_rmse) or pd.isna(val_rmse):
         return float('nan')
+    if cal_rmse == 0:
+        return 1.0 if val_rmse == 0 else float('inf')
     return float(val_rmse) / float(cal_rmse)
 
 def _aggregate_results(folds: list[FoldResult], cv_cfg: dict) -> tuple[dict, pd.DataFrame]:
@@ -143,7 +149,7 @@ def _aggregate_results(folds: list[FoldResult], cv_cfg: dict) -> tuple[dict, pd.
             }
 
     if pd.isna(overfit_ratio_max):
-        rec = 'good'
+        rec = 'insufficient_data'
     elif overfit_ratio_max <= 1.2:
         rec = 'good'
     elif overfit_ratio_max <= float(cv_cfg['overfit_threshold']):
@@ -287,6 +293,15 @@ def run_cross_validation(cfg: dict, *, progress: bool = True) -> CVResult:
         final_theta_method=final_theta_method
     )
 
+def _json_safe(value):
+    """JSON has no infinity: write it as the string "Inf" (as the R twin does)."""
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, float) and np.isinf(value):
+        return 'Inf' if value > 0 else '-Inf'
+    return value
+
+
 def write_cv_report(result: CVResult, outdir: Path) -> list[Path]:
     """Write cross-validation summary and table to outdir."""
     outdir = Path(outdir)
@@ -300,7 +315,7 @@ def write_cv_report(result: CVResult, outdir: Path) -> list[Path]:
 
     json_path = outdir / 'cv_summary.json'
     with open(json_path, 'w', encoding='utf-8') as f:
-        json.dump(result.summary, f, indent=2, allow_nan=False)
+        json.dump(_json_safe(result.summary), f, indent=2, allow_nan=False)
     paths.append(json_path)
 
     print("\n--- Cross-Validation Summary ---")

@@ -4,6 +4,8 @@ from copy import deepcopy
 from datetime import date
 import pandas as pd
 
+from ..spaces import seed_starts
+
 logger = logging.getLogger(__name__)
 
 class InSeasonRecalibrator:
@@ -47,12 +49,7 @@ class InSeasonRecalibrator:
 
         # Warm start: seed active-parameter start values with the previous best theta.
         if warm_start_theta and recal_cfg.get("warm_start", True):
-            for _group, params in (cfg_updated.get("parameters") or {}).items():
-                if not isinstance(params, dict):
-                    continue
-                for name, spec in params.items():
-                    if isinstance(spec, dict) and name in warm_start_theta:
-                        spec["start"] = float(warm_start_theta[name])
+            seed_starts(cfg_updated, warm_start_theta)
 
         method = cfg_updated.setdefault("method", {})
         method.setdefault("sample", {})["n"] = recal_n

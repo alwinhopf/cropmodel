@@ -8,6 +8,8 @@ cds:
   default_url: "https://cds.climate.copernicus.eu/api"
 
 weather:
+  gridmet:
+    url_template: "https://thredds.northwestknowledge.net/thredds/fileServer/MET/{variable}/{variable}_{year}.nc"
   openmeteo:
     archive_url: "https://archive-api.open-meteo.com/v1/archive"
     # ERA5-Seamless: ERA5-Land temperature/humidity plus ERA5 forcing fields.
@@ -40,6 +42,8 @@ soil:
     missing_predictors: error
   soilgrids_online:
     use_rest_api: false
+    # Overall limit for reading one remote layer. Each layer starts with a 6 MB index.
+    vrt_timeout_seconds: 300
     rest_url: "https://rest.isric.org/soilgrids/v2.0/properties/query"
     vrt_root: "https://files.isric.org/soilgrids/latest/data/"
     rest_max_retries: 5

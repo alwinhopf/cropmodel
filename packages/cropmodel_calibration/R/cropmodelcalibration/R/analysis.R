@@ -5,9 +5,22 @@
 # ---- forecast (LAI nowcast) -----------------------------------------------
 
 #' Daily percentiles of `variable` across an ensemble of PlantGro curves.
+#' Curves that carry a `treatment` column are summarised per treatment (first
+#' column `treatment`); pooling would report treatment differences as uncertainty.
 #' Mirrors forecast.py:ensemble_percentiles.
 #' @export
 ensemble_percentiles <- function(curves, variable = "LAID", quantiles = c(0.1, 0.5, 0.9)) {
+  curves <- Filter(function(c) !is.null(c) && nrow(c) > 0, curves)
+  if (length(curves) && all(vapply(curves, function(c) "treatment" %in% names(c), logical(1)))) {
+    treatments <- sort(unique(unlist(lapply(curves, function(c) as.integer(c$treatment)))))
+    parts <- lapply(treatments, function(trt) {
+      part <- ensemble_percentiles(lapply(curves, function(c)
+        c[as.integer(c$treatment) == trt, setdiff(names(c), "treatment"), drop = FALSE]), variable, quantiles)
+      if (nrow(part)) cbind(data.frame(treatment = trt), part) else NULL
+    })
+    parts <- Filter(Negate(is.null), parts)
+    if (length(parts)) return(do.call(rbind, parts))
+  }
   frames <- list()
   for (c in curves) {
     if (is.null(c) || nrow(c) == 0 || !(variable %in% names(c)) || !("date" %in% names(c))) next
@@ -67,7 +80,7 @@ lead_time_table <- function(forecast, last_obs_date) {
   out$lead_days <- as.integer(out$date - last_obs_date)
   out$spread <- out$p90 - out$p10
   out$rel_spread <- out$spread / ifelse(out$p50 == 0, NA, out$p50)
-  out[, c("lead_days", "date", "p50", "spread", "rel_spread")]
+  out[, c(intersect("treatment", names(out)), "lead_days", "date", "p50", "spread", "rel_spread")]
 }
 
 .behavioural_thetas <- function(result, n) {
@@ -79,6 +92,35 @@ lead_time_table <- function(forecast, last_obs_date) {
   k <- min(n, nrow(ranked))
   thetas <- lapply(seq_len(k), function(i) setNames(as.list(as.numeric(ranked[i, cols])), cols))
   c(list(result$best_theta), thetas)[seq_len(max(n, 1))]
+}
+
+# Anchor each treatment to its own last observation. `last` is a named list by
+# treatment of list(date, value), or one list(date, value) for a single treatment.
+# Mirrors forecast.py:_anchor_by_treatment.
+.anchor_by_treatment <- function(forecast, last, exp, decay) {
+  if (nrow(forecast) == 0) return(forecast)
+  by_treatment <- !is.null(names(last)) && is.list(last[[1]])
+  if (!("treatment" %in% names(forecast))) {
+    lo <- if (by_treatment) last[[1]] else last
+    return(anchor_correction(forecast, lo[[2]], lo[[1]], decay_days = decay))
+  }
+  treatments <- unique(forecast$treatment)
+  if (!by_treatment) {
+    if (length(treatments) > 1L) {
+      warning(sprintf("%s has %d treatments but one last observation without a treatment; anchor correction skipped.",
+                      exp, length(treatments)), call. = FALSE)
+      return(forecast)
+    }
+    last <- setNames(list(last), as.character(treatments))
+  }
+  parts <- lapply(treatments, function(trt) {
+    part <- forecast[forecast$treatment == trt, , drop = FALSE]
+    lo <- last[[as.character(trt)]]
+    if (is.null(lo)) part else anchor_correction(part, lo[[2]], lo[[1]], decay_days = decay)
+  })
+  columns <- unique(unlist(lapply(parts, names)))
+  parts <- lapply(parts, function(part) { part[setdiff(columns, names(part))] <- NA_real_; part[columns] })
+  do.call(rbind, parts)
 }
 
 #' Propagate the calibrated ensemble forward into per-experiment LAI forecasts.
@@ -101,7 +143,7 @@ forecast_lai <- function(cfg, result, last_obs = NULL, variable = "LAID") {
     }
     fc <- ensemble_percentiles(curves, variable = variable)
     if (anchor && !is.null(last_obs[[exp]])) {
-      lo <- last_obs[[exp]]; fc <- anchor_correction(fc, lo[[2]], lo[[1]], decay_days = decay)
+      fc <- .anchor_by_treatment(fc, last_obs[[exp]], exp, decay)
     }
     out[[exp]] <- fc
   }
@@ -109,20 +151,26 @@ forecast_lai <- function(cfg, result, last_obs = NULL, variable = "LAID") {
 }
 
 #' Read native or adapter time series for the shared forecast.
+#' `forecast.treatment` selects one treatment; otherwise all are returned with
+#' their `treatment` column.
 #' @export
 forecast_curve <- function(result, cfg, variable) {
   simulated <- result$simulated
+  treatment <- .cfg_get(.cfg_get(cfg, "forecast", list()), "treatment", NULL)
   if (is.data.frame(simulated) && nrow(simulated)) {
     mapping <- .cfg_get(.cfg_get(cfg, "engine", list()), "timeseries_outputs", list())
     target <- mapping[[variable]] %||% variable
     rows <- simulated[simulated$kind == "timeseries" & simulated$variable == target, , drop=FALSE]
-    treatment <- .cfg_get(.cfg_get(cfg, "forecast", list()), "treatment", NULL)
     if (!is.null(treatment)) rows <- rows[rows$treatment == as.integer(treatment), , drop=FALSE]
-    out <- data.frame(date=as.Date(rows$date), value=suppressWarnings(as.numeric(rows$value)))
-    names(out)[2] <- variable
+    out <- data.frame(treatment=as.integer(rows$treatment), date=as.Date(rows$date),
+                      value=suppressWarnings(as.numeric(rows$value)))
+    names(out)[3] <- variable
     return(out)
   }
-  result$plantgro
+  curve <- result$plantgro
+  if (!is.null(treatment) && !is.null(curve) && "treatment" %in% names(curve))
+    curve <- curve[as.integer(curve$treatment) == as.integer(treatment), , drop = FALSE]
+  curve
 }
 
 # ---- diagnostics ----------------------------------------------------------

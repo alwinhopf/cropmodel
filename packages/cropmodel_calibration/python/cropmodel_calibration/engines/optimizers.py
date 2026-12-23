@@ -38,6 +38,10 @@ import numpy as np
 _FAIL = 1e12  # finite stand-in for a failed/infinite score, so the search continues
 
 
+class OptimizationFailed(ValueError):
+    """No candidate produced a finite score, so there is no best parameter set."""
+
+
 @dataclass
 class OptimizerResult:
     best_theta: dict
@@ -59,7 +63,7 @@ def run_optimizer(space, score_batch: Callable[[list[dict]], list[float]], *,
     state = {"n": 0, "best_theta": None, "best_score": np.inf, "hist": []}
 
     def _note(theta: dict, score: float):
-        if score < state["best_score"]:
+        if score < _FAIL and score < state["best_score"]:
             state["best_score"] = score
             state["best_theta"] = theta
         state["hist"].append({"iter": state["n"], "score": state["best_score"]})
@@ -133,9 +137,10 @@ def run_optimizer(space, score_batch: Callable[[list[dict]], list[float]], *,
     else:
         raise ValueError(f"unknown optimizer method '{method}' (use nelder_mead | diffevo | cmaes)")
 
-    if state["best_theta"] is None:                # nothing scored finitely
-        state["best_theta"] = space.to_theta(space.start)
-        state["best_score"] = float("inf")
+    if state["best_theta"] is None:
+        raise OptimizationFailed(
+            f"Optimizer '{method}' found no valid candidates: every evaluated score is "
+            "non-finite. Inspect the spawn manifest and per-run model errors.")
     return OptimizerResult(best_theta=state["best_theta"], best_score=state["best_score"],
                            method=method, n_eval=state["n"], history=state["hist"])
 

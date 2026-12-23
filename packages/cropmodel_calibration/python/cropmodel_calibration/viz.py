@@ -80,14 +80,14 @@ def plot_score_funnel(result, path):
     glue = result.glue
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4))
 
-    try:
-        if len(scores) > 0 and (scores.max() - scores.min()) > 1e-12:
-            ax1.hist(scores, bins=min(30, max(5, len(scores))), color="#C9C7E8", edgecolor="white")
-        elif len(scores) > 0:
-            ax1.hist(scores, bins=1, color="#C9C7E8", edgecolor="white")
-    except Exception:
-        ax1.text(0.5, 0.5, "Uniform score distribution", ha="center", va="center")
-
+    scores = design["score"].to_numpy(dtype=float)
+    scores = scores[np.isfinite(scores)]
+    if len(scores) == 0:
+        ax1.text(0.5, 0.5, "No finite scores", ha="center", va="center", transform=ax1.transAxes)
+    else:
+        varied = (scores.max() - scores.min()) > 1e-9 * max(1.0, abs(scores.max()))
+        ax1.hist(scores, bins=min(30, max(5, len(scores))) if varied else 1,
+                 color="#C9C7E8", edgecolor="white")
 
     if glue is not None and np.isfinite(glue.threshold):
         ax1.axvline(glue.threshold, color=_OBS, lw=2,

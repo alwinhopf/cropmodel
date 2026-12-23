@@ -14,6 +14,7 @@ from __future__ import annotations
 import gc
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,12 +39,12 @@ def _warn_unmatched(obs, cfg: dict) -> None:
         )
 
 from . import objective as obj
-from .config import crop_for, fixed_parameters, resolve_exe
+from .config import crop_for, fixed_parameters, freeze_parameter, resolve_exe
 from .eval_cache import EvaluationCache
 from .observations import Observations
 from .runner import resolve_cores, run_many
 from .samplers import sample
-from .spaces import ParameterSpace, expand_parameter_specs
+from .spaces import ParameterSpace, expand_parameter_specs, seed_starts
 from .spawn import parse_treatments, spawn_and_run, theta_hash
 
 
@@ -194,6 +195,17 @@ def _obs_table_for_units(obs_table: pd.DataFrame, experiments: list[str], treatm
     return obs_table.loc[mask].copy()
 
 
+def _cacheable(results: dict, scored) -> bool:
+    """Persist only complete evaluations.
+
+    A crash, timeout or missing file can be transient (locked file, full disk,
+    wrong executable). Storing it would make the failure permanent.
+    """
+    return bool(np.isfinite(scored.score)) and all(
+        str(getattr(r, "status", "")).lower() != "error" for r in results.values()
+    )
+
+
 def _score_theta(theta: dict, experiments, *, cfg, crop, specs, run_root, treatments,
                  exe, obs, n_workers) -> obj.ObjectiveResult:
     obs_table = _obs_table_for_units(obs.table, list(experiments), treatments)
@@ -215,7 +227,7 @@ def _score_theta(theta: dict, experiments, *, cfg, crop, specs, run_root, treatm
     results = run_many(jobs, n_workers=n_workers)
     rmap = {k: r for k, r in zip(keys, results)}
     scored = obj.score(rmap, obs_table, cfg)
-    if cache.enabled:
+    if cache.enabled and _cacheable(rmap, scored):
         cache.put(key, scored)
     return scored
 
@@ -288,7 +300,7 @@ def evaluate_thetas(cfg: dict, thetas: list[dict], *, setup=None, n_workers=None
         per_miss[mi][exp] = res
     for mi, key in enumerate(miss_keys):
         scored = obj.score(per_miss[mi], obs_table, cfg)
-        if cache.enabled:
+        if cache.enabled and _cacheable(per_miss[mi], scored):
             cache.put(key, scored)
         for ti in miss_by_key[key]["indices"]:
             out[ti] = scored
@@ -332,7 +344,9 @@ def evaluate_design(cfg: dict, samples: pd.DataFrame, *, progress=True):
         nonlocal best_score, best_obj_res, best_sid
         if keep_all_objectives:
             obj_results[sid] = o
-        if o.score < best_score:
+        # Ties go to the lowest sample id, the same rule GLUE applies to the
+        # sorted design, whatever order cached and new results arrive in.
+        if o.score < best_score or (o.score == best_score and best_sid is not None and sid < best_sid):
             best_score = o.score
             best_obj_res = o
             best_sid = sid
@@ -412,7 +426,7 @@ def evaluate_design(cfg: dict, samples: pd.DataFrame, *, progress=True):
         for mi, rmap in per_miss.items():
             key = miss_keys[mi]
             o = obj.score(rmap, obs_table, cfg)
-            if cache.enabled:
+            if cache.enabled and _cacheable(rmap, o):
                 cache.put(key, o)
             for sid in miss_by_key[key]["sample_ids"]:
                 _record_objective(sid, space.to_theta(samples.loc[sid].to_numpy()), o)
@@ -493,8 +507,7 @@ def _apply_staging(cfg: dict) -> dict:
             continue
         for name, spec in params.items():
             if isinstance(spec, dict) and spec.get("active", False) and (group in fg or name in fp):
-                spec["active"] = False
-                spec["fixed"] = True
+                freeze_parameter(spec)
                 frozen.append(name)
     if frozen:
         logger.info("Staging: froze %d parameter(s): %s", len(frozen), frozen)
@@ -514,8 +527,9 @@ def _apply_active_subset(cfg: dict, keep: list[str]) -> dict:
         if not isinstance(params, dict):
             continue
         for name, spec in params.items():
-            if isinstance(spec, dict) and spec.get("active", False):
-                spec["active"] = name in keep or any(k.startswith(f"{name}__") for k in keep)
+            if (isinstance(spec, dict) and spec.get("active", False)
+                    and name not in keep and not any(k.startswith(f"{name}__") for k in keep)):
+                freeze_parameter(spec)
     return out
 
 
@@ -865,7 +879,10 @@ def _agmip_reweight(cfg: dict, setup, n_workers, seed, progress) -> dict:
     """One-step AgMIP iterative-reweighted least squares (``weighting: agmip_wls``).
 
     Quick OLS-ish pass (a small LHS design), then set each variable group's weight
-    to ``1 / variance(residuals)`` so noisy variables count less — the AgMIP default.
+    to ``1 / mean(z^2)`` of its sigma-standardised residuals ``z`` so noisy variables
+    count less — the AgMIP default. The weights multiply a surface that is already
+    standardised, so they must be dimensionless: raw residual variances would make
+    the result depend on units (kg/ha against days).
     Returns a config copy with the derived ``objective.weights`` baked in.
     """
     from copy import deepcopy
@@ -878,9 +895,14 @@ def _agmip_reweight(cfg: dict, setup, n_workers, seed, progress) -> dict:
     out = deepcopy(cfg)
     weights = dict(out.get("objective", {}).get("weights", {}) or {})
     if not best.residuals.empty:
+        derived = {}
         for uv, g in best.residuals.groupby("user_var"):
-            var = float(np.var(g["resid"])) if len(g) > 1 else float(g["resid"].iloc[0] ** 2)
-            weights[uv] = 1.0 / var if var > 0 else 1.0
+            z2 = float(np.mean((g["resid"] / g["sigma"]) ** 2))
+            derived[uv] = 1.0 / z2 if np.isfinite(z2) and z2 > 1e-12 else None
+        # A perfectly fitted variable has no usable variance estimate: give it the
+        # largest weight found for the others instead of an unbounded one.
+        ceiling = max((w for w in derived.values() if w is not None), default=1.0)
+        weights.update({uv: ceiling if w is None else w for uv, w in derived.items()})
     out.setdefault("objective", {})["weights"] = weights
     out["objective"]["weighting"] = "unified"   # apply the derived weights on the unified surface
     if progress:
@@ -956,14 +978,34 @@ def combine_runs(cfg: dict, run_dirs: list[str | Path]) -> CalibrationResult:
 
 
 def _year_key(exp: str) -> str:
-    # DSSAT experiment codes are SSII<YY><NN> (site/inst, 2-digit year, 2-digit
-    # number), so the year is the FIRST two of the trailing digits, e.g.
-    # "YUKU2101" -> "21".
-    digits = "".join(ch for ch in exp if ch.isdigit())
-    return digits[:2] if len(digits) >= 2 else exp
+    """Four-digit year of an experiment, so keys also sort chronologically.
+
+    DSSAT codes are SSII<YY><NN> (four site characters, which may be digits, then a
+    2-digit year and a 2-digit number): "YUKU2101" -> "2021", "US019801" -> "1998".
+    Other (e.g. APSIM) names use a written-out year if there is one.
+    """
+    exp = str(exp)
+    match = _DSSAT_ID.match(exp)
+    if match is None:
+        written = re.search(r"(?<!\d)(?:19|20)\d{2}(?!\d)", exp)
+        if written:
+            return written.group(0)
+        digits = "".join(ch for ch in exp if ch.isdigit())
+        if len(digits) < 2:
+            return exp
+        yy = int(digits[:2])
+    else:
+        yy = int(match.group(2))
+    return str(2000 + yy if yy < 80 else 1900 + yy)
+
+
+_DSSAT_ID = re.compile(r"^([A-Za-z0-9]{4})(\d{2})\d{2}$")
 
 
 def _site_key(exp: str) -> str:
+    match = _DSSAT_ID.match(str(exp))
+    if match:
+        return match.group(1)
     return "".join(ch for ch in exp if not ch.isdigit()) or exp
 
 
@@ -1088,13 +1130,7 @@ def nowcast(cfg: dict, as_of_date, *, progress=True) -> dict:
 
     work = deepcopy(cfg)
     work["source"] = {**work.get("source", {}), "table": filtered}
-    if prev_theta:                                   # warm start from the last calibration
-        for _g, params in (work.get("parameters") or {}).items():
-            if not isinstance(params, dict):
-                continue
-            for nm, spec in params.items():
-                if isinstance(spec, dict) and nm in prev_theta:
-                    spec["start"] = float(prev_theta[nm])
+    seed_starts(work, prev_theta)                    # warm start from the last calibration
     recal_n = cfg.get("assimilation", {}).get("recalibration", {}).get("recal_sample_size")
     if recal_n:
         work.setdefault("method", {}).setdefault("sample", {})["n"] = int(recal_n)
@@ -1103,12 +1139,14 @@ def nowcast(cfg: dict, as_of_date, *, progress=True) -> dict:
     state_path.write_text(json.dumps({"as_of": str(ts.date()), "theta": result.best_theta},
                                      indent=2, default=str), encoding="utf-8")
 
-    # last LAI observation per experiment, for the anchor-continuity correction
+    # last LAI observation per experiment and treatment, for the anchor-continuity
+    # correction: {exp_id: {treatment: (date, mean of that day's replicates)}}
     last_obs = {}
     lai = filtered[(filtered["variable"] == "LAID") & filtered["date"].notna()]
-    for exp, g in lai.groupby("exp_id"):
-        r = g.sort_values("date").iloc[-1]
-        last_obs[exp] = (pd.Timestamp(r["date"]), float(r["value"]))
+    for (exp, trt), g in lai.groupby(["exp_id", "treatment"]):
+        last_date = g["date"].max()
+        last_obs.setdefault(exp, {})[int(trt)] = (
+            pd.Timestamp(last_date), float(g.loc[g["date"] == last_date, "value"].mean()))
 
     forecasts = {}
     if cfg.get("forecast", {}).get("active", False):
@@ -1117,6 +1155,17 @@ def nowcast(cfg: dict, as_of_date, *, progress=True) -> dict:
 
     return {"as_of": str(ts.date()), "best_theta": result.best_theta,
             "result": result, "forecast": forecasts, "last_obs": last_obs}
+
+
+def _checkpoint_dates(dates: list, freq: str) -> list:
+    """Recalibration checkpoints: every observation date, or the last observation
+    date in each 7-/14-day window counted from the first one."""
+    dates = sorted(dates)
+    window = {"weekly": 7, "biweekly": 14}.get(str(freq).lower())
+    if window is None or not dates:
+        return dates
+    last = {(d - dates[0]).days // window: d for d in dates}
+    return [last[key] for key in sorted(last)]
 
 
 def assimilate(cfg: dict, *, progress=True) -> dict:
@@ -1168,13 +1217,8 @@ def assimilate(cfg: dict, *, progress=True) -> dict:
             return {}
             
         freq = assim_cfg.get("recalibration", {}).get("update_frequency", "on_observation")
-        if freq == "weekly" and len(valid_dates) > 1:
-            resampled = pd.date_range(start=min(valid_dates), end=max(valid_dates), freq="W").date
-            valid_dates = [d for d in resampled if d in set(valid_dates)]
-        elif freq == "biweekly" and len(valid_dates) > 1:
-            resampled = pd.date_range(start=min(valid_dates), end=max(valid_dates), freq="2W").date
-            valid_dates = [d for d in resampled if d in set(valid_dates)]
-            
+        valid_dates = _checkpoint_dates(valid_dates, freq)
+
         engine = InSeasonRecalibrator(cfg)
         warm_start = assim_cfg.get("recalibration", {}).get("warm_start", True)
         trace = []
@@ -1264,13 +1308,8 @@ def combined_mode(cfg: dict, *, progress=True) -> dict:
     from copy import deepcopy
     cfg_assim = deepcopy(cfg)
 
-    for group, params in cfg_assim.get("parameters", {}).items():
-        if not isinstance(params, dict):
-            continue
-        for name, spec in params.items():
-            if isinstance(spec, dict) and name in cal_result.best_theta:
-                spec["start"] = float(cal_result.best_theta[name])
-                
+    seed_starts(cfg_assim, cal_result.best_theta)
+
     assim_results = assimilate(cfg_assim, progress=progress)
     
     return {

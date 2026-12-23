@@ -15,6 +15,7 @@ metrics reuse the gridded tutorial's set: RMSE, nRMSE%, MBE, Willmott d, EF, R²
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -84,14 +85,31 @@ def metrics(obs, sim) -> dict:
     return base
 
 
+def _error_floor(user_var: str, cfg: dict) -> float:
+    """Smallest allowed observation error: ``objective.error_model.<variable>.min``."""
+    spec = (cfg.get("objective", {}).get("error_model", {}) or {}).get(user_var) or {}
+    return float(spec.get("min") or 0.0)
+
+
+def _warn_vanishing_sigma(resid: pd.DataFrame) -> None:
+    """A percentage of a zero observation is no error at all, so that row decides the score."""
+    names = sorted(set(resid.loc[(resid["obs"] == 0) & (resid["sigma"] <= 1e-6), "user_var"].astype(str)))
+    if names:
+        warnings.warn(
+            f"Zero observations of {', '.join(names)} have practically no error and will dominate the "
+            "score. Set objective.error_model.<variable>.min (in the variable's own unit), or list the "
+            "variable in objective.ignore_zero_observations.", RuntimeWarning, stacklevel=3)
+
+
 def _sigma(user_var: str, obs_value: float, cfg: dict) -> float:
     spec = (cfg.get("objective", {}).get("error_model", {}) or {}).get(user_var)
     if spec is None:
         sigma = max(abs(0.10 * obs_value), 1e-6)          # default: 10% relative
     elif str(spec.get("type", "relative")) == "relative":
-        sigma = max(abs(float(spec["value"]) * obs_value), 1e-6)
+        sigma = max(abs(float(spec.get("value", 0.10)) * obs_value), 1e-6)
     else:
         sigma = float(spec["value"])
+    sigma = max(sigma, _error_floor(user_var, cfg))
 
     # Optional model discrepancy: observations can be precise while the selected
     # DSSAT module is still structurally imperfect, especially for new species.
@@ -272,6 +290,10 @@ def build_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.Dat
     rows = []
     seen_scalar = set()
     configured_scalar = set()
+    # A table handed over in the config (in-season recalibration, nowcast) is the
+    # complete set of known observations. Evaluate.OUT still carries the
+    # end-of-season FileA values, which would leak the future into the fit.
+    table_is_complete = isinstance((cfg.get("source") or {}).get("table"), pd.DataFrame)
     if obs_table is not None and not obs_table.empty:
         scalar_obs = obs_table[obs_table["kind"].isin(["scalar", "phenology"])]
         for _, row in scalar_obs.iterrows():
@@ -284,7 +306,6 @@ def build_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.Dat
                         str(row["exp_id"]),
                         int(row["treatment"]),
                         user_var,
-                        str(row["kind"]),
                     )
                 )
 
@@ -299,9 +320,11 @@ def build_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.Dat
             base = r["variable"]
             if base not in sc_inv:
                 continue
-            kind = "phenology" if base in ("ADAP", "EDAP", "MDAP") else "scalar"
-            key = (str(exp), int(r["treatment"]), sc_inv[base], kind)
-            if key in configured_scalar:
+            kind = "phenology" if base in _PHENOLOGY_DAP_OUTPUTS else "scalar"
+            # One vote per target: the key leaves out ``kind``, which readers may
+            # label differently for the same measurement (HDAT, R8).
+            key = (str(exp), int(r["treatment"]), sc_inv[base])
+            if table_is_complete or key in configured_scalar:
                 continue
             sim, meas = r["sim"], r["meas"]
             if pd.isna(sim) or pd.isna(meas):
@@ -343,8 +366,8 @@ def build_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.Dat
             if oavg.empty:
                 continue
             oavg = oavg.dropna(subset=["value"]).groupby(
-                ["treatment", "variable", "dssat", "kind"], as_index=False
-            )["value"].mean()
+                ["treatment", "variable", "dssat"], as_index=False
+            ).agg(value=("value", "mean"), kind=("kind", "first"))
             for _, r in oavg.iterrows():
                 user_var = r["variable"]
                 dssat_var = r["dssat"]
@@ -354,7 +377,7 @@ def build_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.Dat
                 if dssat_var not in available:
                     if pd.isna(r["value"]):
                         continue
-                    key = (exp, int(r["treatment"]), user_var, r["kind"])
+                    key = (str(exp), int(r["treatment"]), user_var)
                     if key in seen_scalar:
                         continue
                     rows.append(dict(exp_id=exp, treatment=int(r["treatment"]),
@@ -364,7 +387,7 @@ def build_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.Dat
                                      missing_simulation=True))
                     seen_scalar.add(key)
                     continue
-                key = (exp, int(r["treatment"]), user_var, r["kind"])
+                key = (str(exp), int(r["treatment"]), user_var)
                 if key in seen_scalar:
                     continue
                 sub = ev[(ev["treatment"] == r["treatment"]) & (ev["variable"] == dssat_var)]
@@ -436,13 +459,20 @@ def build_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.Dat
         lookup_values = {}
         for _, r in obs_table.iterrows():
             obs_var = str(r["variable"])
-            if str(r.get("kind", "")) in ("scalar", "phenology"):
+            weight = r["weight"]
+            seasonal = str(r.get("kind", "")) in ("scalar", "phenology")
+            if seasonal:
                 _, obs_var = _scalar_observation_mapping(obs_var, sc_map, sc_inv)
-            if pd.isna(r["date"]):
+                # 1.0 is what the readers fill in, not a choice made for this event.
+                if pd.notna(r["date"]) and weight == 1.0:
+                    weight = np.nan
+            # Residual rows of end-of-season targets are undated, also when the
+            # observation is an event with a date.
+            if seasonal or pd.isna(r["date"]):
                 key = (r["exp_id"], int(r["treatment"]), obs_var)
             else:
                 key = (r["exp_id"], int(r["treatment"]), obs_var, pd.Timestamp(r["date"]).date())
-            lookup_values.setdefault(key, []).append((r["sigma"], r["weight"]))
+            lookup_values.setdefault(key, []).append((r["sigma"], weight))
         lookup = {}
         for key, values in lookup_values.items():
             sigmas = np.array([v[0] for v in values], dtype=float)
@@ -466,6 +496,8 @@ def build_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.Dat
                 sig, wt = val
                 if pd.isna(sig):
                     sig = _sigma(row["user_var"], row["obs"], cfg)
+                else:
+                    sig = max(sig, _error_floor(row["user_var"], cfg))
                 if pd.isna(wt):
                     wts = cfg.get("objective", {}).get("weights", {}) or {}
                     wt = float(wts.get(row["user_var"], 1.0))
@@ -536,6 +568,7 @@ def score(results: dict, obs_table: pd.DataFrame, cfg: dict) -> ObjectiveResult:
         return ObjectiveResult(score=float("inf"), loglik=float("-inf"),
                                residuals=resid, per_var={}, per_exp_var=pd.DataFrame())
 
+    _warn_vanishing_sigma(resid)
     weighting = cfg.get("objective", {}).get("weighting", "unified")
     wts = cfg.get("objective", {}).get("weights", {}) or {}
 

@@ -90,30 +90,28 @@ def raster_to_cropland_points(
     agg_factor = max(1, round(grid_resolution_m / res_x))
     print(f"Aggregating raster (factor = {agg_factor})...")
 
+    # Block mean over the valid pixels, like terra::aggregate(fun = "mean", na.rm = TRUE):
+    # incomplete blocks at the right and bottom edge count too, and a block is
+    # missing only when all of its pixels are.
     n_rows, n_cols = data.shape
-    new_rows = n_rows // agg_factor
-    new_cols = n_cols // agg_factor
+    row_starts = np.arange(0, n_rows, agg_factor)
+    col_starts = np.arange(0, n_cols, agg_factor)
 
-    # Trim to exact multiple
-    data_trim = data[:new_rows * agg_factor, :new_cols * agg_factor]
+    def block_sum(values):
+        return np.add.reduceat(np.add.reduceat(values, row_starts, axis=0), col_starts, axis=1)
 
-    # Block-mean aggregation (equivalent to terra::aggregate with fun="mean")
-    agg_data = (
-        data_trim
-        .reshape(new_rows, agg_factor, new_cols, agg_factor)
-        .mean(axis=(1, 3))
-    )  # shape: (new_rows, new_cols)
+    valid = np.isfinite(data)
+    counts = block_sum(valid.astype(float))
+    with np.errstate(invalid="ignore"):
+        agg_data = block_sum(np.where(valid, data, 0.0)) / counts
 
     # -----------------------------------------------------------------------
     # Compute cell centre coordinates in the raster CRS
     # -----------------------------------------------------------------------
-    # New transform after aggregation
-    new_res = res_x * agg_factor
-    orig_left = transform.c       # x of left edge
-    orig_top  = transform.f       # y of top edge
+    # Edge cells keep the full cell size, as in terra.
     agg_transform = rasterio.transform.Affine(
-        new_res, 0, orig_left,
-        0, -new_res, orig_top
+        res_x * agg_factor, 0, transform.c,
+        0, -res_y * agg_factor, transform.f
     )
 
     row_indices, col_indices = np.where(~np.isnan(agg_data))

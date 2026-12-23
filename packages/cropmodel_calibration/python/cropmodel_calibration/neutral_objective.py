@@ -1,6 +1,6 @@
 import numpy as np
 import pandas as pd
-from .objective import _sigma
+from .objective import _error_floor, _sigma
 
 def _has_simulated(results: dict) -> bool:
     return any(
@@ -74,7 +74,8 @@ def _adapter_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.
         if missing:
             sim_value = obs_value + missing_penalty
         raw_sigma = observation.get("sigma", np.nan)
-        sigma = float(raw_sigma) if pd.notna(raw_sigma) and float(raw_sigma) > 0 else _sigma(user_var, obs_value, cfg)
+        sigma = (max(float(raw_sigma), _error_floor(user_var, cfg)) if pd.notna(raw_sigma) and float(raw_sigma) > 0
+                 else _sigma(user_var, obs_value, cfg))
         raw_weight = observation.get("weight", np.nan)
         weight = float(raw_weight) if pd.notna(raw_weight) else float(weights.get(user_var, 1.0))
         rows.append({

@@ -43,8 +43,22 @@ def ensemble_percentiles(curves: list[pd.DataFrame], variable: str = "LAID",
     """Daily percentiles of ``variable`` across an ensemble of PlantGro curves.
 
     Each curve is a PlantGro DataFrame with ``date`` and ``variable`` columns.
-    Returns a tidy frame: ``date | p10 | p50 | p90 | mean | n``.
+    Returns a tidy frame: ``date | p10 | p50 | p90 | mean | n``. Curves that carry a
+    ``treatment`` column are summarised per treatment (first column ``treatment``):
+    pooling treatments would report their difference as forecast uncertainty.
     """
+    curves = [c for c in curves if c is not None and not c.empty]
+    if curves and all("treatment" in c.columns for c in curves):
+        parts = []
+        for trt in sorted({t for c in curves for t in c["treatment"].dropna().unique()}):
+            part = ensemble_percentiles(
+                [c.loc[c["treatment"] == trt].drop(columns="treatment") for c in curves],
+                variable=variable, quantiles=quantiles)
+            part.insert(0, "treatment", int(trt))
+            parts.append(part)
+        parts = [part for part in parts if not part.empty]
+        if parts:
+            return pd.concat(parts, ignore_index=True)
     frames = []
     for c in curves:
         if c is None or c.empty or variable not in c.columns or "date" not in c.columns:
@@ -119,7 +133,8 @@ def lead_time_table(forecast: pd.DataFrame, last_obs_date) -> pd.DataFrame:
     out["lead_days"] = (out["date"] - last_obs_date).dt.days
     out["spread"] = out["p90"] - out["p10"]
     out["rel_spread"] = out["spread"] / out["p50"].replace(0, np.nan)
-    return out[["lead_days", "date", "p50", "spread", "rel_spread"]].reset_index(drop=True)
+    cols = [c for c in ("treatment",) if c in out.columns]
+    return out[cols + ["lead_days", "date", "p50", "spread", "rel_spread"]].reset_index(drop=True)
 
 
 def _behavioural_thetas(result, n: int) -> list[dict]:
@@ -150,8 +165,9 @@ def forecast_lai(cfg: dict, result, *, last_obs: dict | None = None,
     Parameters
     ----------
     last_obs
-        optional ``{exp_id: (date, value)}`` of the last observation used for the
-        anchor-continuity correction.
+        optional last observation used for the anchor-continuity correction:
+        ``{exp_id: {treatment: (date, value)}}``, or ``{exp_id: (date, value)}`` for
+        an experiment with a single treatment.
 
     Returns ``{exp_id: forecast_df}``. Requires DSSAT (runs the ensemble); the
     numeric post-processing is the unit-tested part above.
@@ -177,23 +193,52 @@ def forecast_lai(cfg: dict, result, *, last_obs: dict | None = None,
                 curves.append(pg)
         fc = ensemble_percentiles(curves, variable=variable)
         if anchor and exp in last_obs:
-            d, v = last_obs[exp]
-            fc = anchor_correction(fc, v, d, decay_days=decay)
+            fc = _anchor_by_treatment(fc, last_obs[exp], exp, decay)
         out[exp] = fc
     return out
 
 
+def _anchor_by_treatment(forecast: pd.DataFrame, last, exp: str, decay: int) -> pd.DataFrame:
+    """Anchor each treatment to its own last observation."""
+    if forecast.empty:
+        return forecast
+    if "treatment" not in forecast.columns:
+        d, v = next(iter(last.values())) if isinstance(last, dict) else last
+        return anchor_correction(forecast, v, d, decay_days=decay)
+    treatments = forecast["treatment"].unique()
+    if not isinstance(last, dict):
+        if len(treatments) > 1:
+            logger.warning("%s has %d treatments but one untreated last observation; "
+                           "anchor correction skipped.", exp, len(treatments))
+            return forecast
+        last = {int(treatments[0]): last}
+    parts = []
+    for trt, part in forecast.groupby("treatment", sort=False):
+        if int(trt) in last:
+            d, v = last[int(trt)]
+            part = anchor_correction(part, v, d, decay_days=decay)
+        parts.append(part)
+    return pd.concat(parts, ignore_index=True)
+
+
 def forecast_curve(result, cfg, variable):
-    """Read a native DSSAT curve or the equivalent normalized adapter output."""
+    """Read a native DSSAT curve or the equivalent normalized adapter output.
+
+    ``forecast.treatment`` selects one treatment; otherwise all are returned with
+    their ``treatment`` column.
+    """
+    treatment = (cfg.get('forecast') or {}).get('treatment')
     simulated = getattr(result, 'simulated', None)
     if isinstance(simulated, pd.DataFrame) and not simulated.empty:
         mapping = (cfg.get('engine') or {}).get('timeseries_outputs', {}) or {}
         target = mapping.get(variable, variable)
         rows = simulated[(simulated['kind'] == 'timeseries') & (simulated['variable'] == target)].copy()
-        treatment = (cfg.get('forecast') or {}).get('treatment')
         if treatment is not None:
             rows = rows[rows.treatment == int(treatment)]
         rows['date'] = pd.to_datetime(rows['date'], errors='coerce')
         rows[variable] = pd.to_numeric(rows['value'], errors='coerce')
-        return rows[['date', variable]]
-    return result.plantgro
+        return rows[['treatment', 'date', variable]]
+    curve = result.plantgro
+    if treatment is not None and curve is not None and 'treatment' in curve:
+        curve = curve[pd.to_numeric(curve['treatment'], errors='coerce') == int(treatment)]
+    return curve

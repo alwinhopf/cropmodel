@@ -194,7 +194,6 @@ testthat::test_that("native macOS app layout is discovered", {
 })
 
 test_that("standard calibration and evaluation cache use the APSIM adapter", {
-  skip_on_os("windows")
   root <- tempfile("apsim-calibration-"); dir.create(root)
   cfg <- make_apsim_cfg(root)
   cfg$method$sample$n <- 3L

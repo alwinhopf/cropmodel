@@ -382,6 +382,58 @@ def validate_daily_forcing(df, start=None, end=None, allow_missing_srad=False,
     return df
 
 
+# Satellite products reach NASA POWER with a delay (solar radiation the longest).
+LATENCY_WINDOW_DAYS = 60
+
+
+def trim_latency_days(df, end):
+    """Drop the trailing days a provider has not published yet.
+
+    Returns ``(frame, last_date)``. Only days missing a core forcing at the very end
+    of the record *and* within ``LATENCY_WINDOW_DAYS`` of today are dropped; gaps
+    anywhere else stay in place so that ``validate_daily_forcing`` rejects them.
+    """
+    end = pd.Timestamp(end)
+    recent = pd.Timestamp(date.today()) - pd.Timedelta(days=LATENCY_WINDOW_DAYS)
+    if end <= recent or df.empty:
+        return df, end
+    core = df[["TMAX", "TMIN", "RAIN", "SRAD"]].apply(pd.to_numeric, errors="coerce")
+    complete = (np.isfinite(core) & ~core.isin([-99, -999, -9999])).all(axis=1).to_numpy()
+    times = pd.to_datetime(df["DATE"].astype(str), format="%Y%j")
+    keep = np.ones(len(df), dtype=bool)
+    for i in range(len(df) - 1, -1, -1):
+        if complete[i] or times.iloc[i] <= recent:
+            break
+        keep[i] = False
+    if keep.all() or not keep.any():
+        return df, end
+    out = df.loc[keep].reset_index(drop=True)
+    last = times[keep].iloc[-1]
+    print(f"NOTICE: provider data end at {last.date()}; "
+          f"{int((~keep).sum())} later day(s) are not published yet.")
+    return out, last
+
+
+def weather_file_current(path, start, end) -> bool:
+    """Whether an existing ``.WTH`` is kept instead of downloading again.
+
+    Only a readable file that starts on time but ends too early is refreshed, for
+    example one written while the provider had not published the last days yet
+    (reused for the rest of that day). Anything else, including a file in a layout
+    we do not recognise, may be the user's own and is never overwritten.
+    """
+    from .weather_validation import is_wth_valid
+    if not os.path.exists(path):
+        return False
+    start, end = pd.Timestamp(start).date(), pd.Timestamp(end).date()
+    if (is_wth_valid(path, start_date=start, end_date=end, allow_temperature_inversion=True)
+            or not is_wth_valid(path, start_date=start, allow_temperature_inversion=True)):
+        return True
+    today = date.today()
+    return ((today - end).days < LATENCY_WINDOW_DAYS
+            and date.fromtimestamp(os.path.getmtime(path)) == today)
+
+
 def atomic_write_weather(path, content):
     directory = os.path.dirname(path) or "."
     handle, stage = tempfile.mkstemp(prefix=".weather-", dir=directory)

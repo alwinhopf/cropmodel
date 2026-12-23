@@ -56,14 +56,14 @@ process_weather_nasapower <- function(shapefile, start_year, end_year, output_di
     "WS2M"               # Wind speed at 2 m height (m/s)
   )
   
-  foreach(i = 1:nrow(shapefile), .export = c(".format_wth_value", ".weather_wind_run", "weather_validate_daily_forcing", "weather_atomic_write"), .packages = c("nasapower", "lubridate", "dplyr")) %dopar% {
+  foreach(i = 1:nrow(shapefile), .export = c(".format_wth_value", ".weather_wind_run", "weather_validate_daily_forcing", "weather_atomic_write", ".weather_trim_latency", ".weather_file_current", ".weather_latency_days", "is_wth_valid"), .packages = c("nasapower", "lubridate", "dplyr")) %dopar% {
     
     latitude  <- lats[i]
     longitude <- lons[i]
     point_id  <- ids[i]
     output_file <- file.path(output_dir, sprintf("%s.WTH", point_id))
     
-    if (file.exists(output_file)) {
+    if (.weather_file_current(output_file, start_date_str, end_date_str)) {
       return(NULL)
     }
     
@@ -108,9 +108,12 @@ process_weather_nasapower <- function(shapefile, start_year, end_year, output_di
         source_label = "NASA_POWER"
       )
       
+      trimmed <- .weather_trim_latency(weather_data, end_date_str)
+      weather_data <- trimmed$data
+
       # Calculate TAV and AMP
       weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
-      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str, allow_temperature_inversion = TRUE)
+      weather_validate_daily_forcing(weather_data, start_date_str, trimmed$end, allow_temperature_inversion = TRUE)
       tav <- mean(weather_data$TAVG, na.rm = TRUE)
       
       monthly_temps <- weather_data %>%

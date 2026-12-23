@@ -77,6 +77,13 @@ src_error_model.field_measurements <- function(src, variable, value, metadata) {
   } else {
     kind <- "relative"; val <- 0.15
   }
+  if (variable %in% .DATE_COLS && kind == "relative") {
+    # The value is a YYDDD date code; a percentage of it is meaningless.
+    if (!is.null(cfg_models[[variable]])) {
+      warning(sprintf("error_model.%s: a relative error cannot apply to a date; using 3 days.", variable), call. = FALSE)
+    }
+    return(3.0)
+  }
   if (kind == "relative") return(max(abs(val * value), 1e-6))
   as.numeric(val)
 }

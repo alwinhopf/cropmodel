@@ -610,7 +610,7 @@ spawn_and_run <- function(theta, exp_id, cfg, crop, param_specs, run_root,
         if (!is.null(spec$op) && spec$op == "set") profile_sets[[spec$dssat]] <- soil_updates[[name]]
         else layer_mults[[spec$dssat]] <- soil_updates[[name]]
       }
-      cat(profile_text, file = local_sol)
+      .write_lines(strsplit(profile_text, "\n", fixed = TRUE)[[1]], local_sol)
       edit_soil(local_sol, pid, layer_mults = layer_mults, profile_sets = profile_sets)
     }
     if (length(weather_updates) > 0 && !is.null(fields$wsta)) {

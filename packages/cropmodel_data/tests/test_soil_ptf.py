@@ -128,6 +128,11 @@ def test_metrics_weight_groups_not_replicate_count():
 
 @pytest.mark.slow
 def test_real_euptf_singleton_matches_batch():
-    single=predict_soil_hydraulics(soil(),"euptfv2")
+    try:
+        single=predict_soil_hydraulics(soil(),"euptfv2")
+    except RuntimeError as exc:
+        if "optional euptf2" not in str(exc):
+            raise
+        pytest.skip("optional R package euptf2 is not installed")
     batch=predict_soil_hydraulics(pd.concat([soil(),soil()],ignore_index=True),"euptfv2")
     np.testing.assert_allclose(single[["SLLL","SDUL","SSAT","SSKS"]],batch.iloc[:1][["SLLL","SDUL","SSAT","SSKS"]])

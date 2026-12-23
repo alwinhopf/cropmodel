@@ -142,14 +142,16 @@ parse_evaluate <- function(path) {
                         stringsAsFactors = FALSE)
   names(wide) <- cols
 
-  id_cols <- c("RUN", "EXCODE", "TN", "RN", "CR")
+  id_cols <- c("RUN", "EXCODE", "TRNO", "TN", "RN", "CR")
+  # DSSAT names the treatment column TRNO (older builds: TN).
+  trt_col <- intersect(c("TRNO", "TN"), cols)
   sim_cols <- cols[endsWith(cols, "S") &
                      (paste0(substr(cols, 1, nchar(cols) - 1L), "M") %in% cols) &
                      !(cols %in% id_cols)]
   recs <- list()
   for (i in seq_len(nrow(wide))) {
     row <- wide[i, ]
-    trt <- suppressWarnings(as.numeric(if (!is.null(row[["TN"]])) row[["TN"]] else NA))
+    trt <- suppressWarnings(as.numeric(if (length(trt_col)) row[[trt_col[1]]] else NA))
     run <- suppressWarnings(as.numeric(if (!is.null(row[["RUN"]])) row[["RUN"]] else NA))
     for (sc in sim_cols) {
       base <- substr(sc, 1, nchar(sc) - 1L)
@@ -168,12 +170,26 @@ parse_evaluate <- function(path) {
   out
 }
 
-# Summary.OUT numeric columns of interest (TNAM/FNAM have spaces, so read by
-# left header index for the numeric tail). Mirrors dssat_io.py:_SUMMARY_NUM.
+# Summary.OUT numeric columns of interest. Mirrors dssat_io.py:_SUMMARY_NUM.
 .SUMMARY_NUM <- c("RUNNO", "TRNO", "CWAM", "HWAM", "HWAH", "BWAH", "PWAM", "LAIX",
                   "ADAT", "MDAT", "EDAT", "PDAT", "HDAT")
 
-#' Best-effort parse of `Summary.OUT` numeric columns by header name.
+# Character span (1-indexed, inclusive) of every column under an `@` header.
+# DSSAT right-justifies fields to their header token, and text headers are padded
+# with dots, so a field runs from the end of the previous token to its own end.
+# Mirrors dssat_io.py:_header_spans.
+.header_spans <- function(header_line) {
+  masked <- sub("@", " ", header_line, fixed = TRUE)
+  m <- gregexpr("\\S+", masked)[[1]]
+  ends <- as.integer(m) + attr(m, "match.length") - 1L
+  list(name = substring(masked, as.integer(m), ends),
+       start = c(1L, head(ends, -1L) + 1L), end = ends)
+}
+
+#' Parse the `Summary.OUT` numeric columns listed in `.SUMMARY_NUM`.
+#'
+#' Columns are read by character position, so treatment and field names that
+#' contain spaces cannot shift the values after them.
 #' Mirrors dssat_io.py:parse_summary.
 #' @export
 parse_summary <- function(path) {
@@ -182,22 +198,16 @@ parse_summary <- function(path) {
   hdr_idx <- which(startsWith(trimws(lines, which = "left"), "@") & grepl("RUNNO", lines))
   if (length(hdr_idx) == 0) return(data.frame())
   hdr_idx <- hdr_idx[1]
-  header <- strsplit(sub("^@+", "", lines[hdr_idx]), "\\s+")[[1]]
-  header <- header[header != ""]
-  recs <- list()
-  for (ln in lines[(hdr_idx + 1L):length(lines)]) {
-    if (!grepl("^\\s*\\d", ln)) next
-    parts <- strsplit(trimws(ln), "\\s+")[[1]]
-    row <- list()
-    for (col in .SUMMARY_NUM) {
-      if (col %in% header) {
-        idx <- match(col, header)
-        if (idx <= length(parts)) row[[col]] <- parts[idx]
-      }
-    }
-    recs[[length(recs) + 1L]] <- as.data.frame(row, stringsAsFactors = FALSE)
-  }
-  if (length(recs) == 0) return(data.frame())
-  df <- .rbind_union(recs)
-  .to_numeric(df)
+  spans <- .header_spans(lines[hdr_idx])
+  data_lines <- lines[-seq_len(hdr_idx)]
+  data_lines <- data_lines[grepl("^\\s*\\d", data_lines)]
+  if (length(data_lines) == 0) return(data.frame())
+  cols <- .SUMMARY_NUM[.SUMMARY_NUM %in% spans$name]
+  out <- lapply(cols, function(col) {
+    i <- match(col, spans$name)
+    stop_at <- if (i == length(spans$name)) nchar(data_lines) else spans$end[i]
+    trimws(substr(data_lines, spans$start[i], stop_at))
+  })
+  names(out) <- cols
+  .to_numeric(as.data.frame(out, stringsAsFactors = FALSE))
 }

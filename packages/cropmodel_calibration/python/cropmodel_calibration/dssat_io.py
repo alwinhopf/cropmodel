@@ -183,13 +183,15 @@ def parse_evaluate(path: str | Path) -> pd.DataFrame:
     cols = (header + [f"COL_{i}" for i in range(len(header), len(data[0]))])[: len(data[0])]
     wide = pd.DataFrame(data, columns=cols)
 
-    id_cols = {"RUN", "EXCODE", "TN", "RN", "CR"}
+    id_cols = {"RUN", "EXCODE", "TRNO", "TN", "RN", "CR"}
     sim_cols = [c for c in wide.columns if c.endswith("S") and c[:-1] + "M" in wide.columns
                 and c not in id_cols]
 
+    # DSSAT names the treatment column TRNO (older builds: TN).
+    trt_col = "TRNO" if "TRNO" in wide.columns else ("TN" if "TN" in wide.columns else None)
     recs = []
     for _, row in wide.iterrows():
-        trt = pd.to_numeric(row.get("TN"), errors="coerce")
+        trt = pd.to_numeric(row.get(trt_col), errors="coerce") if trt_col else np.nan
         run = pd.to_numeric(row.get("RUN"), errors="coerce")
         for sc in sim_cols:
             base = sc[:-1]
@@ -206,23 +208,41 @@ def parse_evaluate(path: str | Path) -> pd.DataFrame:
 # --------------------------------------------------------------------------- #
 #  Summary.OUT  (end-of-season; fixed columns because TNAM has spaces)        #
 # --------------------------------------------------------------------------- #
-# Map of the summary columns we care about -> dtype hint. Parsed by name from
-# the header token list, but values are read by splitting on whitespace AFTER
-# the TNAM/FNAM text columns, which we skip via the leading numeric run number.
+# Summary columns we care about. Values are sliced by the header's character
+# spans: TNAM/FNAM contain spaces, so whitespace tokens do not line up.
 _SUMMARY_NUM = [
     "RUNNO", "TRNO", "CWAM", "HWAM", "HWAH", "BWAH", "PWAM", "LAIX",
     "ADAT", "MDAT", "EDAT", "PDAT", "HDAT",
 ]
 
 
-def parse_summary(path: str | Path) -> pd.DataFrame:
-    """Best-effort parse of ``Summary.OUT`` numeric columns by header name.
+def _header_spans(header_line: str) -> list[tuple[str, int, int]]:
+    """``(name, start, end)`` character span of every column under an ``@`` header.
 
-    The TNAM/FNAM text columns contain spaces, so we locate each requested
-    column's position in the header and read the corresponding whitespace token
-    from each data row only where that is unambiguous (numeric columns after the
-    text block). Prefer :func:`parse_evaluate` for scalar fitting; this is a
-    convenience/fallback.
+    DSSAT right-justifies each field to the end of its header token and pads
+    text headers with dots (``TNAM.....``), so a field runs from the end of the
+    previous token to the end of its own.
+    """
+    masked = header_line.replace("@", " ", 1)
+    spans, prev = [], 0
+    for m in re.finditer(r"\S+", masked):
+        spans.append((m.group(0), prev, m.end()))
+        prev = m.end()
+    return spans
+
+
+def _slice_spans(line: str, spans: list[tuple[str, int, int]]) -> list[str]:
+    """Cut one data row by header spans (the last field keeps any overhang)."""
+    last = len(spans) - 1
+    return [line[s:(len(line) if i == last else e)].strip()
+            for i, (_name, s, e) in enumerate(spans)]
+
+
+def parse_summary(path: str | Path) -> pd.DataFrame:
+    """Parse the ``Summary.OUT`` numeric columns listed in ``_SUMMARY_NUM``.
+
+    Columns are read by character position, so treatment and field names that
+    contain spaces cannot shift the values after them.
     """
     p = Path(path)
     if not p.exists():
@@ -231,22 +251,13 @@ def parse_summary(path: str | Path) -> pd.DataFrame:
     hdr_idx = next((i for i, ln in enumerate(lines) if ln.lstrip().startswith("@") and "RUNNO" in ln), None)
     if hdr_idx is None:
         return pd.DataFrame()
-    header = lines[hdr_idx].lstrip("@").split()
+    spans = _header_spans(lines[hdr_idx])
     recs = []
     for ln in lines[hdr_idx + 1:]:
         if not re.match(r"\s*\d", ln):
             continue
-        parts = ln.split()
-        # Align from the RIGHT for numeric tail columns (robust to spacey TNAM).
-        row = {}
-        for col in _SUMMARY_NUM:
-            if col in header:
-                # position from the right is stable for the numeric tail
-                idx_from_left = header.index(col)
-                # only trust columns whose left index maps cleanly (no spacey col before)
-                if idx_from_left < len(parts):
-                    row[col] = parts[idx_from_left]
-        recs.append(row)
+        cells = {name: cell for (name, _s, _e), cell in zip(spans, _slice_spans(ln, spans))}
+        recs.append({col: cells[col] for col in _SUMMARY_NUM if col in cells})
     df = pd.DataFrame(recs)
     return _to_numeric(df) if not df.empty else df
 
@@ -268,6 +279,7 @@ def parse_dssat_output_tables(path: str | Path) -> pd.DataFrame:
     lines = p.read_text(errors="replace", encoding="utf-8").splitlines()
     frames: list[pd.DataFrame] = []
     header: list[str] | None = None
+    spans: list[tuple[str, int, int]] | None = None
     rows: list[list[str]] = []
     section = -1
 
@@ -292,10 +304,12 @@ def parse_dssat_output_tables(path: str | Path) -> pd.DataFrame:
             flush()
             section += 1
             header = stripped.lstrip("@").split()
+            # Summary-type tables carry a treatment name with embedded spaces.
+            spans = _header_spans(ln) if any(h.startswith("TNAM") for h in header) else None
             rows = []
             continue
         if header is not None and _looks_like_data_row(ln):
-            parts = ln.split()
+            parts = _slice_spans(ln, spans) if spans else ln.split()
             if parts:
                 rows.append(parts)
     flush()

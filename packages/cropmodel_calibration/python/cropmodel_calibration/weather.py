@@ -41,6 +41,7 @@ extra is installed; ``provider: nasa_power`` remains the zero-dependency fallbac
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -112,7 +113,12 @@ def _date_from_dssat_code(code: str) -> pd.Timestamp:
 def read_wth(path: str | Path) -> pd.DataFrame:
     """Read a DSSAT `.WTH` file into ``date`` + ``SRAD/TMAX/TMIN/RAIN``."""
     rows = []
-    for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+    lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    # Daily rows follow the column header that names the date; a numeric station
+    # code in the row above it must not be read as a day.
+    header_at = next((i for i, line in enumerate(lines)
+                      if re.match(r"\s*@\s*(DATE|YRDOY|YEAR)\b", line)), -1)
+    for line in lines[header_at + 1:]:
         parts = line.split()
         if not parts or not parts[0].isdigit():
             continue
@@ -132,42 +138,45 @@ def fill_gap(df: pd.DataFrame, end_date, *, method: str = "none",
              window: int = 7) -> pd.DataFrame:
     """Extend a daily weather record forward to ``end_date``.
 
-    ``persistence`` repeats the mean of the trailing ``window`` days; ``climatology``
-    uses the day-of-year mean over the whole record. Returns the record with the
-    appended (synthetic) days flagged in a ``filled`` boolean column.
+    Each variable is filled from the day after its own last observation, because
+    providers publish recent days as rows of missing values and solar radiation lags
+    behind temperature. Gaps before that day are left alone. ``persistence`` repeats
+    the mean of the trailing ``window`` observed days; ``climatology`` uses the
+    day-of-year mean over the whole record. Days with any synthetic value are flagged
+    in a ``filled`` boolean column.
     """
-    if method in (None, "none") or df.empty:
-        out = df.copy()
-        out["filled"] = False
-        return out
-
-    df = df.sort_values("date").reset_index(drop=True)
-    df["date"] = pd.to_datetime(df["date"])
-    last = df["date"].max()
-    end_date = pd.Timestamp(end_date)
-    if end_date <= last:
-        out = df.copy()
-        out["filled"] = False
-        return out
-
-    future = pd.date_range(last + pd.Timedelta(days=1), end_date, freq="D")
-    rows = []
-    if method == "climatology":
-        doy_mean = df.groupby(df["date"].dt.day_of_year)[WTH_COLS].mean()
-        for d in future:
-            base = doy_mean.reindex([d.day_of_year]).iloc[0] if d.day_of_year in doy_mean.index else df[WTH_COLS].mean()
-            rows.append({"date": d, **{c: base.get(c, np.nan) for c in WTH_COLS}})
-    elif method == "persistence":
-        tail = df.tail(window)[WTH_COLS].mean()
-        for d in future:
-            rows.append({"date": d, **{c: tail.get(c, np.nan) for c in WTH_COLS}})
-    else:
+    if method not in (None, "none", "climatology", "persistence"):
         raise ValueError(f"Unknown gap_fill method '{method}'")
+    out = df.copy()
+    if method in (None, "none") or df.empty:
+        out["filled"] = False
+        return out
 
-    filled = pd.DataFrame(rows)
-    df["filled"] = False
-    filled["filled"] = True
-    return pd.concat([df, filled], ignore_index=True)
+    out["date"] = pd.to_datetime(out["date"])
+    out = out.sort_values("date").reset_index(drop=True)
+    end_date = pd.Timestamp(end_date)
+    future = pd.date_range(out["date"].max() + pd.Timedelta(days=1), end_date, freq="D")
+    if len(future):
+        out = pd.concat([out, pd.DataFrame({"date": future})], ignore_index=True)
+    filled = np.zeros(len(out), dtype=bool)
+    doy = out["date"].dt.day_of_year
+    for col in WTH_COLS:
+        if col not in out:
+            out[col] = np.nan
+        known = out[col].notna()
+        if not known.any():
+            logger.warning("gap_fill: %s has no observed value to fill from", col)
+            continue
+        tail = (out["date"] > out.loc[known, "date"].max()) & (out["date"] <= end_date)
+        if method == "climatology":
+            by_doy = out.loc[known, col].groupby(doy[known]).mean()
+            values = doy[tail].map(by_doy).fillna(out.loc[known, col].mean())
+        else:
+            values = out.loc[known, col].tail(window).mean()
+        out.loc[tail, col] = values
+        filled |= tail.to_numpy()
+    out["filled"] = filled
+    return out
 
 
 @dataclass
@@ -199,21 +208,38 @@ class NasaPowerProvider(WeatherProvider):
         import urllib.request
 
         start = pd.Timestamp(start)
-        end = pd.Timestamp(end)
+        # The API has no future days; gap_fill covers the horizon.
+        end = min(pd.Timestamp(end), pd.Timestamp.today().normalize())
         cache_dir = Path(self.cfg.get("weather", {}).get("cache_dir", "weather_cache"))
         cache_dir.mkdir(parents=True, exist_ok=True)
         cache = cache_dir / f"power_{lat:.3f}_{lon:.3f}_{start:%Y%m%d}_{end:%Y%m%d}.json"
 
-        if cache.exists():
-            payload = json.loads(cache.read_text(encoding="utf-8"))
-        else:
-            url = self.URL.format(params=",".join(_POWER_MAP), lon=lon, lat=lat,
-                                  start=start.strftime("%Y%m%d"), end=end.strftime("%Y%m%d"))
-            logger.info("Fetching NASA POWER: %s", url)
+        cached = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else None
+        if cached is not None:
+            # A response whose last days were still unpublished is reused for the rest
+            # of the day only; keeping it would freeze those days as missing.
+            fetched = pd.Timestamp.fromtimestamp(cache.stat().st_mtime).normalize()
+            if not self._tail_missing(cached) or fetched == pd.Timestamp.today().normalize():
+                return self._parse_power(cached)
+        url = self.URL.format(params=",".join(_POWER_MAP), lon=lon, lat=lat,
+                              start=start.strftime("%Y%m%d"), end=end.strftime("%Y%m%d"))
+        logger.info("Fetching NASA POWER: %s", url)
+        try:
             with urllib.request.urlopen(url, timeout=60) as resp:
                 payload = json.loads(resp.read().decode())
-            cache.write_text(json.dumps(payload), encoding="utf-8")
+        except OSError as exc:
+            if cached is None:
+                raise
+            logger.warning("NASA POWER refresh failed (%s); using the incomplete cached record", exc)
+            return self._parse_power(cached)
+        cache.write_text(json.dumps(payload), encoding="utf-8")
         return self._parse_power(payload)
+
+    @classmethod
+    def _tail_missing(cls, payload: dict) -> bool:
+        """Whether the last day of a response lacks a value we use."""
+        record = cls._parse_power(payload)
+        return record.empty or bool(record[WTH_COLS].iloc[-1].isna().any())
 
     @staticmethod
     def _parse_power(payload: dict) -> pd.DataFrame:
@@ -260,7 +286,7 @@ class DssatutilsWeatherProvider(WeatherProvider):
         getattr(cropmodel_data, fn_name)(
             gdf,
             start_year=start.year,
-            end_year=end.year,
+            end_year=min(end.year, pd.Timestamp.today().year),   # later days are gap-filled
             output_dir=str(cache_dir),
             id_col="ID",
             lat_col="LAT",

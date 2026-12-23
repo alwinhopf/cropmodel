@@ -99,6 +99,8 @@ def _decode_scalar(value: Any) -> Any:
     if isinstance(value, dict) and "__float__" in value:
         tag = value["__float__"]
         return float("inf") if tag == "inf" else float("-inf") if tag == "-inf" else float("nan")
+    if isinstance(value, dict):
+        return {k: _decode_scalar(v) for k, v in value.items()}
     return value
 
 
@@ -329,7 +331,7 @@ class EvaluationCache:
                 score=_decode_float(payload["score"]),
                 loglik=_decode_float(payload["loglik"]),
                 residuals=_records_to_frame(payload.get("residuals", [])),
-                per_var=payload.get("per_var", {}) or {},
+                per_var=_decode_scalar(payload.get("per_var", {}) or {}),
                 per_exp_var=_records_to_frame(payload.get("per_exp_var", [])),
             )
         except Exception:

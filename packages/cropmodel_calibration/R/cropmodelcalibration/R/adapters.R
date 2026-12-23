@@ -397,8 +397,10 @@ spawn_and_run_apsim <- function(theta, exp_id, cfg, crop, param_specs, run_root,
     }
   }
   unlink(list.files(run_dir, full.names = TRUE), recursive = TRUE)
+  # Compare with forward slashes on both sides: Windows paths can carry either.
+  base <- paste0(normalizePath(dirname(source_file), winslash = "/", mustWork = TRUE), "/")
   for (input in names(provenance$inputs)) {
-    base <- paste0(dirname(source_file), "/")
+    input <- normalizePath(input, winslash = "/", mustWork = TRUE)
     if (startsWith(input, base)) {
       destination <- file.path(run_dir, substring(input, nchar(base) + 1L))
       dir.create(dirname(destination), recursive = TRUE, showWarnings = FALSE)

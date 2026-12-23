@@ -67,6 +67,25 @@ metrics <- function(obs, sim) {
   base
 }
 
+# Smallest allowed observation error: objective.error_model.<variable>.min.
+.obj_error_floor <- function(user_var, cfg) {
+  floor <- cfg$objective$error_model[[user_var]][["min"]]
+  if (is.null(floor)) 0 else as.numeric(floor)
+}
+
+# A percentage of a zero observation is no error at all, so that row decides the
+# score. Warns once per session and variable. Mirrors _warn_vanishing_sigma.
+.sigma_warned <- new.env(parent = emptyenv())
+.warn_vanishing_sigma <- function(resid) {
+  names <- sort(unique(as.character(resid$user_var[which(resid$obs == 0 & resid$sigma <= 1e-6)])))
+  names <- names[!vapply(names, exists, logical(1), envir = .sigma_warned, inherits = FALSE)]
+  if (!length(names)) return(invisible())
+  for (name in names) assign(name, TRUE, envir = .sigma_warned)
+  warning("Zero observations of ", paste(names, collapse = ", "), " have practically no error and will ",
+          "dominate the score. Set objective.error_model.<variable>.min (in the variable's own unit), or ",
+          "list the variable in objective.ignore_zero_observations.", call. = FALSE)
+}
+
 .obj_sigma <- function(user_var, obs_value, cfg) {
   em <- if (!is.null(cfg$objective$error_model)) cfg$objective$error_model else list()
   spec <- em[[user_var]]
@@ -74,7 +93,9 @@ metrics <- function(obs, sim) {
     sigma <- max(abs(0.10 * obs_value), 1e-6)   # default: 10% relative
   } else {
     type <- if (!is.null(spec$type)) as.character(spec$type) else "relative"
-    sigma <- if (type == "relative") max(abs(as.numeric(spec$value) * obs_value), 1e-6) else as.numeric(spec$value)
+    value <- if (is.null(spec$value) && type == "relative") 0.10 else as.numeric(spec$value)
+    sigma <- if (type == "relative") max(abs(value * obs_value), 1e-6) else value
+    sigma <- max(sigma, .obj_error_floor(user_var, cfg))
   }
   disc_cfg <- if (!is.null(cfg$objective$model_discrepancy)) cfg$objective$model_discrepancy else list()
   disc <- as.numeric(.cfg_get(disc_cfg, "default", .cfg_get(disc_cfg, "value", 0.0)))
@@ -241,8 +262,26 @@ build_residuals <- function(results, obs_table, cfg) {
   ts_inv <- vm$ts_inv; sc_inv <- vm$sc_inv; sc_map <- vm$sc
   rows <- list()
   add <- function(r) rows[[length(rows) + 1L]] <<- r
-  pheno <- c("ADAP", "EDAP", "MDAP")
+  pheno <- .PHENOLOGY_DAP_OUTPUTS
+  # One vote per target: the key leaves out `kind`, which readers may label
+  # differently for the same measurement (HDAT, R8).
+  scalar_key <- function(exp, treatment, user_var) paste(exp, as.integer(treatment), user_var, sep = "\r")
   seen_scalar <- character(0)
+  # Targets in the central table take precedence over Evaluate.OUT, so corrected or
+  # fused observations are not silently replaced by FileA measurements.
+  configured_scalar <- character(0)
+  if (!is.null(obs_table) && nrow(obs_table) > 0) {
+    central <- obs_table[obs_table$kind %in% c("scalar", "phenology"), , drop = FALSE]
+    for (j in seq_len(nrow(central))) {
+      mapping <- .scalar_observation_mapping(central$variable[j], sc_map, sc_inv)
+      if (!is.null(sc_inv[[mapping$dssat_var]]))
+        configured_scalar <- c(configured_scalar, scalar_key(central$exp_id[j], central$treatment[j], mapping$user_var))
+    }
+  }
+  # A table handed over in the config (in-season recalibration, nowcast) is the
+  # complete set of known observations. Evaluate.OUT still carries the
+  # end-of-season FileA values, which would leak the future into the fit.
+  table_is_complete <- is.data.frame(.cfg_get(cfg, "source", list())[["table"]])
 
   # scalars / phenology from Evaluate.OUT
   for (exp in names(results)) {
@@ -252,6 +291,8 @@ build_residuals <- function(results, obs_table, cfg) {
       r <- ev[i, ]
       base_var <- r$variable
       if (!base_var %in% names(sc_inv)) next
+      key <- scalar_key(exp, r$treatment, sc_inv[[base_var]])
+      if (table_is_complete || key %in% configured_scalar) next
       sim <- r$sim; meas <- r$meas
       if (is.na(sim) || is.na(meas)) {
         if (!is.na(meas) && is.na(sim)) {
@@ -261,9 +302,7 @@ build_residuals <- function(results, obs_table, cfg) {
                          user_var = sc_inv[[base_var]], dssat = base_var, kind = kind,
                          date = as.Date(NA), obs = as.numeric(meas),
                          sim = as.numeric(penalty_sim), stringsAsFactors = FALSE))
-          seen_scalar <- c(seen_scalar, paste(
-            exp, as.integer(r$treatment), sc_inv[[base_var]], kind, sep = "\r"
-          ))
+          seen_scalar <- c(seen_scalar, key)
         }
         next
       }
@@ -272,7 +311,7 @@ build_residuals <- function(results, obs_table, cfg) {
                      user_var = sc_inv[[base_var]], dssat = base_var, kind = kind,
                      date = as.Date(NA), obs = as.numeric(meas), sim = as.numeric(sim),
                      stringsAsFactors = FALSE))
-      seen_scalar <- c(seen_scalar, paste(exp, as.integer(r$treatment), sc_inv[[base_var]], kind, sep = "\r"))
+      seen_scalar <- c(seen_scalar, key)
     }
   }
 
@@ -300,14 +339,16 @@ build_residuals <- function(results, obs_table, cfg) {
       computed <- do.call(rbind, computed)
       computed <- computed[is.finite(computed$value), , drop = FALSE]
       if (nrow(computed) == 0) next
-      agg <- aggregate(value ~ treatment + variable + dssat + kind, data = computed, FUN = mean)
+      agg <- aggregate(value ~ treatment + variable + dssat, data = computed, FUN = mean)
+      agg$kind <- computed$kind[match(paste(agg$treatment, agg$variable, agg$dssat),
+                                      paste(computed$treatment, computed$variable, computed$dssat))]
       for (i in seq_len(nrow(agg))) {
         r <- agg[i, ]
         user_var <- as.character(r$variable)
         dssat_var <- as.character(r$dssat)
         obs_value <- as.numeric(r$value)
         if (is.na(obs_value) || is.null(sc_inv[[dssat_var]])) next
-        key <- paste(exp, as.integer(r$treatment), user_var, r$kind, sep = "\r")
+        key <- scalar_key(exp, r$treatment, user_var)
         if (key %in% seen_scalar) next
         sub <- if (nrow(ev) && all(c("treatment", "variable", "sim") %in% names(ev))) {
           ev[ev$treatment == r$treatment & ev$variable == dssat_var, , drop = FALSE]
@@ -377,20 +418,33 @@ build_residuals <- function(results, obs_table, cfg) {
     for (i in seq_len(nrow(obs_table))) {
       r <- obs_table[i, , drop = FALSE]
       obs_var <- as.character(r$variable)
+      wt <- if ("weight" %in% names(r)) suppressWarnings(as.numeric(r$weight)) else NA_real_
+      key_date <- r$date
       if (as.character(r$kind) %in% c("scalar", "phenology")) {
         obs_var <- .scalar_observation_mapping(obs_var, sc_map, sc_inv)$dssat_var
+        # 1.0 is what the readers fill in, not a choice made for this event.
+        if (!is.na(r$date) && isTRUE(wt == 1.0)) wt <- NA_real_
+        # Residual rows of end-of-season targets are undated, also for dated events.
+        key_date <- as.Date(NA)
       }
-      key <- lookup_key(r$exp_id, r$treatment, obs_var, r$date)
-      wt <- if ("weight" %in% names(r)) r$weight else NA_real_
-      assign(key, list(sigma = suppressWarnings(as.numeric(r$sigma)),
-                       weight = suppressWarnings(as.numeric(wt))), envir = lookup)
+      key <- lookup_key(r$exp_id, r$treatment, obs_var, key_date)
+      old <- if (exists(key, envir = lookup, inherits = FALSE)) get(key, envir = lookup) else NULL
+      assign(key, list(sigma = c(old$sigma, suppressWarnings(as.numeric(r$sigma))),
+                       weight = c(old$weight, wt)), envir = lookup)
+    }
+    # Replicates were averaged above, so their errors combine as the error of a mean.
+    for (key in ls(lookup, all.names = TRUE)) {
+      v <- get(key, envir = lookup); finite <- v$weight[is.finite(v$weight)]
+      assign(key, list(
+        sigma = if (all(is.finite(v$sigma))) sqrt(sum(v$sigma^2)) / length(v$sigma) else NA_real_,
+        weight = if (length(finite)) mean(finite) else NA_real_), envir = lookup)
     }
     params <- lapply(seq_len(nrow(df)), function(i) {
       r <- df[i, , drop = FALSE]
       key <- lookup_key(r$exp_id, r$treatment, r$dssat, r$date)
       val <- if (exists(key, envir = lookup, inherits = FALSE)) get(key, envir = lookup) else NULL
       sigma <- if (!is.null(val) && length(val$sigma) && !is.na(val$sigma)) {
-        val$sigma
+        max(val$sigma, .obj_error_floor(as.character(r$user_var), cfg))
       } else .obj_sigma(r$user_var, r$obs, cfg)
       weight <- if (!is.null(val) && length(val$weight) && !is.na(val$weight)) {
         val$weight
@@ -421,6 +475,7 @@ score <- function(results, obs_table, cfg) {
                           per_var = list(), per_exp_var = data.frame()),
                      class = "objective_result"))
   }
+  .warn_vanishing_sigma(resid)
   weighting <- if (!is.null(cfg$objective$weighting)) cfg$objective$weighting else "unified"
   wts <- if (!is.null(cfg$objective$weights)) cfg$objective$weights else list()
   w <- function(uv) if (!is.null(wts[[uv]])) as.numeric(wts[[uv]]) else 1.0

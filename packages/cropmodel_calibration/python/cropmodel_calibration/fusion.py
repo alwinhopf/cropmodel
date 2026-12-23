@@ -75,9 +75,11 @@ class ObservationFuser:
     def _inverse_variance_merge(self, df: pd.DataFrame) -> pd.DataFrame:
         """Merge coincident observations using inverse-variance weighting."""
         df_copy = df.copy()
-        df_copy["date_key"] = df_copy["date"].dt.date
+        df_copy["date_key"] = pd.to_datetime(df_copy["date"]).dt.normalize()
         
-        groups = df_copy.groupby(["exp_id", "treatment", "variable", "date_key"])
+        # dropna=False: end-of-season scalars have no date and must survive the merge.
+        groups = df_copy.groupby(
+            ["exp_id", "treatment", "variable", "date_key"], dropna=False)
         merged = []
         for key, g in groups:
             if len(g) == 1:
@@ -112,7 +114,7 @@ class ObservationFuser:
         p_map = {name: i for i, name in enumerate(priority_list)}
         
         df_copy = df.copy()
-        df_copy["date_key"] = df_copy["date"].dt.date
+        df_copy["date_key"] = pd.to_datetime(df_copy["date"]).dt.normalize()
         df_copy["priority_rank"] = df_copy["source"].map(lambda x: p_map.get(x, 9999))
         
         df_copy = df_copy.sort_values("priority_rank")

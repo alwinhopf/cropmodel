@@ -81,7 +81,11 @@ def run_bayesopt(cfg: dict, score_results, space, *, progress: bool = True) -> B
     X = np.array([init.iloc[i].to_numpy(dtype=float) for i in range(n_init)])
     thetas = [space.to_theta(X[i]) for i in range(n_init)]
     results = list(score_results(thetas))
-    y = np.array([r.score if np.isfinite(r.score) else 1e12 for r in results])
+    y = np.array([r.score if np.isfinite(r.score) else np.inf for r in results])
+    if not np.isfinite(y).any():
+        raise ValueError(
+            "Bayesian optimisation found no valid candidates: every score of the initial "
+            "design is non-finite. Inspect the spawn manifest and per-run model errors.")
 
     if progress:
         print(f"Running Bayesian optimisation: {n_init} init + {n_iter}x{batch} "
@@ -92,21 +96,24 @@ def run_bayesopt(cfg: dict, score_results, space, *, progress: bool = True) -> B
 
     for it in range(n_iter):
         Xu = to_unit(X)
-        ymean, ystd = y.mean(), (y.std() or 1.0)
+        # Failed runs count as the worst valid score: bad enough to be avoided,
+        # without an artificial 1e12 flattening the surrogate everywhere else.
+        y_fit = np.where(np.isfinite(y), y, y[np.isfinite(y)].max())
+        ymean, ystd = y_fit.mean(), (y_fit.std() or 1.0)
         gp = GaussianProcessRegressor(kernel=kernel, normalize_y=False,
                                       n_restarts_optimizer=2, random_state=seed + it)
         import warnings
         with warnings.catch_warnings():            # GP hyper-fit can warn on flat data
             warnings.simplefilter("ignore")
-            gp.fit(Xu, (y - ymean) / ystd)
+            gp.fit(Xu, (y_fit - ymean) / ystd)
 
         # Maximise EI over a large random candidate pool (gradient-free, cheap).
         cand = rng.uniform(0, 1, size=(2000, space.ndim))
         mu, sd = gp.predict(cand, return_std=True)
         mu = mu * ystd + ymean
         sd = sd * ystd
-        best_y = y.min()
-        ei = _expected_improvement(mu, sd, best_y, xi_frac * (y.max() - best_y + 1e-9))
+        best_y = y_fit.min()
+        ei = _expected_improvement(mu, sd, best_y, xi_frac * (y_fit.max() - best_y + 1e-9))
 
         # Take the top-``batch`` distinct candidates this round (parallel batch).
         picks = []
@@ -118,7 +125,7 @@ def run_bayesopt(cfg: dict, score_results, space, *, progress: bool = True) -> B
                 break
         new_thetas = [to_theta_unit(cand[j]) for j in picks]
         new_res = list(score_results(new_thetas))
-        new_y = np.array([r.score if np.isfinite(r.score) else 1e12 for r in new_res])
+        new_y = np.array([r.score if np.isfinite(r.score) else np.inf for r in new_res])
 
         X = np.vstack([X, np.array([low + np.clip(cand[j], 0, 1) * span for j in picks])])
         y = np.concatenate([y, new_y])
@@ -136,7 +143,7 @@ def run_bayesopt(cfg: dict, score_results, space, *, progress: bool = True) -> B
     design["weight"] = 0.0
     best_sample_id = int(np.argmin(y))
     design.loc[best_sample_id, "weight"] = 1.0
-    best_theta = {n: float(X[best_sample_id][i]) for i, n in enumerate(names)}
+    best_theta = space.to_theta(X[best_sample_id])      # the values that were simulated
     best = obj_results[best_sample_id]
 
     return BayesOptResult(design=design, obj_results=obj_results, best_theta=best_theta,

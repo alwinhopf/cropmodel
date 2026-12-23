@@ -69,7 +69,7 @@ class SmcResult:
 
 def run_smc_pf(cfg: dict, progress: bool = True) -> SmcResult:
     # 1. Setup
-    from ..orchestrator import _setup
+    from ..orchestrator import _obs_table_for_units, _setup
     space, crop, exe, specs, run_root, obs, experiments, treatments = _setup(cfg)
     n_workers = resolve_cores(cfg["calibrator"].get("num_cores", 0))
 
@@ -131,6 +131,10 @@ def run_smc_pf(cfg: dict, progress: bool = True) -> SmcResult:
 
     results = run_many(jobs, n_workers=n_workers, on_done=_cb if progress else None)
 
+    # One observation table for every step: the initial weights, the move step and the
+    # final score must all condition on the same data.
+    selected_obs = _obs_table_for_units(obs.table, experiments, treatments)
+
     # Group initial results by particle
     particles = []
     for sid in range(n_particles):
@@ -140,13 +144,6 @@ def run_smc_pf(cfg: dict, progress: bool = True) -> SmcResult:
                 p_results[exp] = res
         
         theta = space.to_theta(samples.loc[sid].to_numpy())
-        selected_obs = obs.table.copy()
-        if {"exp_id", "treatment"}.issubset(selected_obs.columns):
-            keep = pd.Series(False, index=selected_obs.index)
-            for exp, trts in treatments.items():
-                keep |= ((selected_obs["exp_id"].astype(str) == str(exp)) &
-                         pd.to_numeric(selected_obs["treatment"], errors="coerce").isin(trts))
-            selected_obs = selected_obs[keep]
         resid_df = obj.build_residuals(p_results, selected_obs, cfg)
         
         particles.append({
@@ -328,7 +325,7 @@ def run_smc_pf(cfg: dict, progress: bool = True) -> SmcResult:
                 
                 accepted = False
                 if succeeded:
-                    mut_resids = obj.build_residuals(p_mut_results, obs.table, cfg)
+                    mut_resids = obj.build_residuals(p_mut_results, selected_obs, cfg)
                     # Move targets the posterior given ALL data up to the current step,
                     # so both candidate and parent must be scored over the *full* history
                     # 0..step_idx. (loglik_accum is reset at each resample and only holds
@@ -382,7 +379,7 @@ def run_smc_pf(cfg: dict, progress: bool = True) -> SmcResult:
 
     for i in range(n_particles):
         p = particles[i]
-        o = obj.score(p["results"], obs.table, cfg)
+        o = obj.score(p["results"], selected_obs, cfg)
         obj_results[i] = o
         rec = {"sample_id": i, **p["theta"],
                "score": o.score, "loglik": o.loglik, "n_obs": len(o.residuals)}

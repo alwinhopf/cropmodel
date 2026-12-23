@@ -4,6 +4,7 @@ Weather: live NASA POWER or saved responses. Soil: explicitly labelled scenarios
 based on the supplied APSIM profile, not measured soils for these coordinates.
 """
 import argparse
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 import dataclasses
 import hashlib
@@ -61,7 +62,9 @@ def prepare(engine,out,live=False):
         (folder/'Wheat.apsimx').write_text(json.dumps(staged,indent=2))
         cfg=json.loads((EXAMPLE/'task.json').read_text());cfg['task_id']=name;cfg['template_dir']=str(folder)
         cfg['command']=json.loads((Path(engine)/'command.json').read_text())
-        cfg['runtime_files']=[str((Path(engine)/'opt/apsim').resolve()),str((Path(engine)/'usr/share/dotnet').resolve())]
+        # Only the Linux engine bundle ships .NET separately.
+        cfg['runtime_files']=[str((Path(engine)/part).resolve()) for part in ('opt/apsim','usr/share/dotnet')
+                              if part=='opt/apsim' or (Path(engine)/part).is_dir()]
         cfg['metadata']={'site_id':name,'scenario_id':'wheat-2000','latitude':lat,'longitude':lon}
         cfg['options']={'output_checks':[
             {'table':'Daily','simulations':[1],'date_column':'Date','start':'2000-01-01','end':'2000-12-31','rows':366,'finite_columns':['LAI','Biomass','Zadok']},
@@ -75,7 +78,7 @@ def oracle(spec,result):
         native=Path(tmp)/'native';shutil.copytree(spec.template_dir,native)
         proc=subprocess.run(spec.command+['Wheat.apsimx','--cpu-count=1'],cwd=native,capture_output=True,text=True,timeout=60)
         assert proc.returncode==0,proc.stdout+proc.stderr
-        with sqlite3.connect(native/'Wheat.db') as con:
+        with closing(sqlite3.connect(native/'Wheat.db')) as con:   # Windows cannot delete an open file
             # Independent direct SQL oracle: does not use the adapter normalization code.
             expected={}
             for table,kind,columns in [('Daily','daily',{'LAI':'lai','Biomass':'biomass','Zadok':'zadok'}),

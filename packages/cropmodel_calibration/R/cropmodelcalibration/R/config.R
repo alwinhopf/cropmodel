@@ -133,6 +133,111 @@ load_config <- function(path, validate = TRUE) {
   cfg
 }
 
+# Keys each section understands ("(top)" is the top level, "parameters.*" one
+# parameter). Used only to catch misspellings; keep in step with CONFIG_KEYS in
+# config.py (tests/test_review_fixes.py compares the two).
+.CONFIG_KEYS <- list(
+  `(top)` = "apsim assimilation calibration_treatments calibration_treatments_by_experiment
+    calibrator crops cross_validation diagnostics engine execution experiments
+    filex_overrides forecast fusion gating management_options metadata method model
+    objective observation_sources parameter_defaults parameters platform runtime
+    soil source sparse templates weather",
+  `calibrator` = "batch_size cache_evaluations cache_spawns calibration_treatments_by_experiment
+    dssat_dir dssat_exe eval_cache_dir evaluation_cache_dir evaluation_cache_salt
+    figures_dir keep_run_dirs name num_cores results_dir seed spawn_timeout
+    wls_probe_n workdir",
+  `method` = "bayesian multiobjective optimizer preset sample select sensitivity staged
+    staging surrogate validation",
+  `method.sample` = "active engine include_start n",
+  `method.validation` = "k scheme",
+  `method.bayesian` = "adapt_interval batch_size behavioural_quantile burn_in engine ensemble_size eps
+    ess_frac implausibility implausibility_cutoff iterations kernel_floor
+    kernel_scale min_accept move_kernel mutation_scale n n_chains n_generations
+    n_init n_iter n_particles n_per_wave n_steps n_walkers oversample pad_frac
+    proposal_scale refocus_quantile sampler snooker target_accept thin
+    threshold_quantile waves xi",
+  `method.optimizer` = "active engine eval_batch_size maxiter popsize restarts tol",
+  `method.multiobjective` = "engine n_gen pop_size variables",
+  `method.sensitivity` = "active auto_activate engine keep levels n_base rel_threshold trajectories",
+  `method.select` = "active engine maxiter optimizer restarts",
+  `method.surrogate` = "active engine model n_candidates n_train top_k",
+  `method.staged` = "active stages",
+  `method.staging` = "freeze_groups freeze_params",
+  `objective` = "drop_zero_observations error_model ignore_zero_observations likelihood
+    max_bias_penalty missing_simulation_penalty missing_simulation_policy
+    missing_simulation_standardized_penalty model_discrepancy obs_autocorr
+    score_metric timeseries_after_simulation_policy weighting weights",
+  `objective.likelihood` = "delta df nu type",
+  `objective.max_bias_penalty` = "lambda power sigma target tolerance variable weight",
+  `objective.model_discrepancy` = "default relative value variables",
+  `execution` = "backend",
+  `gating` = "cultivar ecotype species",
+  `forecast` = "active anchor_continuity decay_days n_ensemble treatment variables",
+  `diagnostics` = "active keep_all_objectives",
+  `fusion` = "conflict_resolution source_priority",
+  `assimilation` = "active allow_uncoupled enkf forcing mode recalibration",
+  `assimilation.recalibration` = "engine recal_sample_size update_frequency warm_start",
+  `cross_validation` = "enabled final_model final_theta k overfit_threshold report seed strategy",
+  `parameters.*` = "active apsim_operation apsim_path apsim_type base_name cultivar cultivar_anchors
+    cultivar_codes cultivars daily_average description dssat exp_id field
+    filex_field filex_section fixed fixed_cultivars group max max_by_cultivar
+    maxs_by_cultivar min min_by_cultivar mins_by_cultivar name note notes op
+    operation pooling prior reference role scope section series soil sources
+    spe_index spe_key stage start start_by_cultivar start_by_experiment
+    starts_by_cultivar step target token_index type unit units",
+  `parameters.*.prior` = "center dist mean mode mu sd"
+)
+
+# Edits between two words; swapping two neighbouring letters counts as one.
+.edit_distance <- function(a, b) {
+  a <- strsplit(a, "")[[1]]; b <- strsplit(b, "")[[1]]
+  m <- matrix(0, length(a) + 1L, length(b) + 1L)
+  m[, 1] <- seq_len(nrow(m)) - 1; m[1, ] <- seq_len(ncol(m)) - 1
+  for (i in seq_along(a)) for (j in seq_along(b)) {
+    best <- min(m[i, j + 1L] + 1, m[i + 1L, j] + 1, m[i, j] + (a[i] != b[j]))
+    if (i > 1L && j > 1L && a[i] == b[j - 1L] && a[i - 1L] == b[j])
+      best <- min(best, m[i - 1L, j - 1L] + 1)
+    m[i + 1L, j + 1L] <- best
+  }
+  m[nrow(m), ncol(m)]
+}
+
+# Mirrors config.py:_misspelled_keys. A near miss would silently leave the
+# default in force, so it is an error; other unknown keys may be annotations.
+.misspelled_keys <- function(cfg) {
+  errors <- character(0); unknown <- character(0)
+  check <- function(block, section, label) {
+    if (!is.list(block) || is.null(names(block))) return(invisible())
+    known <- sort(strsplit(trimws(.CONFIG_KEYS[[section]]), "\\s+")[[1]])
+    for (key in names(block)) {
+      if (!nzchar(key) || key %in% known || startsWith(key, "_")) next
+      path <- if (nzchar(label)) paste0(label, ".", key) else key
+      d <- vapply(known, function(k) .edit_distance(tolower(key), k), numeric(1))
+      if (nchar(key) >= 3L && min(d) <= (if (nchar(key) >= 8L) 2 else 1)) {
+        errors <<- c(errors, sprintf("unknown key '%s'; did you mean '%s'?", path, known[which.min(d)]))
+      } else unknown <<- c(unknown, path)
+    }
+  }
+  check(cfg, "(top)", "")
+  for (section in names(.CONFIG_KEYS)) {
+    if (section == "(top)" || startsWith(section, "parameters.")) next
+    block <- cfg
+    for (part in strsplit(section, ".", fixed = TRUE)[[1]])
+      block <- if (is.list(block)) block[[part]] else NULL
+    check(block, section, section)
+  }
+  for (group in names(cfg$parameters)) {
+    params <- cfg$parameters[[group]]
+    if (!is.list(params)) next
+    for (name in names(params)) {
+      label <- paste("parameters", group, name, sep = ".")
+      check(params[[name]], "parameters.*", label)
+      if (is.list(params[[name]])) check(params[[name]][["prior"]], "parameters.*.prior", paste0(label, ".prior"))
+    }
+  }
+  list(errors = errors, unknown = unknown)
+}
+
 #' Validate a merged config, stopping with ALL problems listed.
 #'
 #' R twin of config.py:validate_config. Catches unknown engine/preset/weighting
@@ -162,7 +267,11 @@ validate_config <- function(cfg) {
                           "cultivar", "cultivars", "per_cultivar", "per-cultivar",
                           "cultivar_specific", "cultivar-specific")
 
-  errors <- character(0)
+  spelling <- .misspelled_keys(cfg)
+  errors <- spelling$errors
+  if (length(spelling$unknown)) {
+    warning("Configuration keys that nothing reads: ", paste(spelling$unknown, collapse = ", "), call. = FALSE)
+  }
   is_num <- function(x) is.numeric(x) && length(x) == 1L
 
   preset <- toupper(as.character(.cfg_get(cfg$method, "preset", "C")))
@@ -309,6 +418,20 @@ fixed_parameters <- function(cfg) {
     }
   }
   out
+}
+
+# Hold one previously active parameter at its start value. `active = FALSE` alone
+# would drop it from the run, which then falls back to the genotype/template file.
+# Mirrors config.py:freeze_parameter.
+.freeze_parameter <- function(spec) {
+  spec[["active"]] <- FALSE
+  spec[["fixed"]] <- TRUE
+  also_fixed <- unlist(spec[["fixed_cultivars"]])
+  spec[["fixed_cultivars"]] <- NULL
+  if (length(also_fixed) && length(spec[["cultivars"]])) {
+    spec[["cultivars"]] <- as.list(unique(c(unlist(spec[["cultivars"]]), also_fixed)))
+  }
+  spec
 }
 
 #' Every declared parameter (active or not). Mirrors config.py:all_parameters.

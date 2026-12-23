@@ -57,8 +57,9 @@ parse_cv_config <- function(cfg) {
 
 .cv_overfit_ratio <- function(cal_rmse, val_rmse) {
   cal_rmse <- as.numeric(cal_rmse); val_rmse <- as.numeric(val_rmse)
-  if (!length(cal_rmse) || !length(val_rmse) || !is.finite(cal_rmse) ||
-      !is.finite(val_rmse) || cal_rmse == 0) return(NA_real_)
+  if (!length(cal_rmse) || !length(val_rmse) || is.na(cal_rmse) || is.na(val_rmse)) return(NA_real_)
+  # A perfect calibration fit with a validation error is the strongest signal there is.
+  if (cal_rmse == 0) return(if (val_rmse == 0) 1.0 else Inf)
   val_rmse / cal_rmse
 }
 
@@ -98,7 +99,7 @@ parse_cv_config <- function(cfg) {
       row[[paste0("cal_d_", v)]] <- .cv_metric(f$cal_obj, v, "d")
       row[[paste0("val_d_", v)]] <- .cv_metric(f$val_obj, v, "d")
       ratio <- .cv_overfit_ratio(cal_rmse, val_rmse)
-      if (is.finite(ratio)) ratios <- c(ratios, ratio)
+      if (!is.na(ratio)) ratios <- c(ratios, ratio)
     }
     row$overfit_ratio <- if (length(ratios)) max(ratios) else NA_real_
     as.data.frame(row, stringsAsFactors = FALSE, check.names = FALSE)
@@ -113,7 +114,9 @@ parse_cv_config <- function(cfg) {
   }), all_vars)
   max_ratio <- if (all(is.na(report_df$overfit_ratio))) NA_real_ else
     max(report_df$overfit_ratio, na.rm = TRUE)
-  recommendation <- if (is.na(max_ratio) || max_ratio <= 1.2) {
+  recommendation <- if (is.na(max_ratio)) {
+    "insufficient_data"
+  } else if (max_ratio <= 1.2) {
     "good"
   } else if (max_ratio <= cv_cfg$overfit_threshold) {
     "mild_overfit"

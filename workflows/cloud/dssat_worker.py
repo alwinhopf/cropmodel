@@ -536,17 +536,23 @@ def consolidate(work, meta, points, outcomes):
     results = work / "results"
     output = results / meta["output_name"]
     temp = Path(str(output) + ".tmp")
-    writer = None
     successful = []
+    # Treatments and points can report different columns, so the header is the union.
+    columns = {}
+    for point in points:
+        record = checkpoint_valid(results / "checkpoints" / f"{point}.json.gz", meta, point)
+        if record:
+            for row in record["rows"]:
+                columns.update(dict.fromkeys(row))
     with temp.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(columns))
+        if columns:
+            writer.writeheader()
         for point in points:
             record = checkpoint_valid(results / "checkpoints" / f"{point}.json.gz", meta, point)
             if not record:
                 continue
             successful.append(point)
-            if writer is None:
-                writer = csv.DictWriter(stream, fieldnames=list(record["rows"][0]))
-                writer.writeheader()
             writer.writerows(record["rows"])
     os.replace(temp, output)
     if meta.get("save_raw_summaries"):

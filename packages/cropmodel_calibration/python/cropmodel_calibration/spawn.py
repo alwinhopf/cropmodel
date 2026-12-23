@@ -303,10 +303,10 @@ def _rewrite_dssat_profile_paths(run_dir: Path, root: Path) -> None:
         path = run_dir / name
         if not path.exists():
             continue
-        text = path.read_text(errors="replace", encoding="utf-8")
+        text = path.read_text(errors="surrogateescape", encoding="utf-8")
         for old, new in replacements.items():
             text = text.replace(old, new)
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, errors="surrogateescape", encoding="utf-8")
 
 
 def _weather_window(cfg: dict) -> tuple[pd.Timestamp, pd.Timestamp]:
@@ -786,7 +786,7 @@ def spawn_and_run(
                     if not spec or "dssat" not in spec:
                         continue
                     (profile_sets if spec.get("op") == "set" else layer_mults)[spec["dssat"]] = val
-                local_sol.write_text(profile_text, encoding="utf-8")
+                local_sol.write_text(profile_text, encoding="latin-1")
                 edit_soil(local_sol, pid, layer_mults=layer_mults, profile_sets=profile_sets)
 
             if weather_updates and fields.get("wsta"):

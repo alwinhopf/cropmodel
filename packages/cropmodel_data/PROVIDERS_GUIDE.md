@@ -470,7 +470,7 @@ profile 100 km away is representative. More distant requests fail explicitly;
 mapping provenance sidecars record selected source profiles and distances.
 
 SoilGrids VRT reads now retry errors and partial missing samples up to three
-times, with 60-second network timeouts and fresh layer handles. Finite values
+times, with one overall limit per layer (`vrt_timeout_seconds`, 300) and fresh layer handles. Finite values
 recovered across attempts are retained. Diagnostics identify property, depth,
 URL, attempt and read error; transport-related GDAL warnings trigger retries.
 A required sand/clay/SOC/density layer that never reads successfully aborts

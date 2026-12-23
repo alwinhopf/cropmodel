@@ -1,5 +1,6 @@
 """Real APSIM integration validation; observations below are synthetic smoke data."""
 import argparse
+from contextlib import closing
 import dataclasses
 import json
 from pathlib import Path
@@ -29,7 +30,7 @@ def validate(engine, output, calibrate_n=4):
         native=subprocess.run(spec.command+['Wheat.apsimx','--cpu-count=1'],cwd=work,capture_output=True,text=True,timeout=60)
         (output/'native-execution.log').write_text(native.stdout+native.stderr)
         assert native.returncode==0,native.stdout+native.stderr
-        with sqlite3.connect(work/'Wheat.db') as con:
+        with closing(sqlite3.connect(work/'Wheat.db')) as con:   # Windows cannot delete an open file
             tables={name:pd.read_sql_query('SELECT * FROM "'+name+'"',con) for name in ('Daily','Seasonal')}
         expected=_records(spec,tables)
     result=run(spec,output/'cache');assert result.status in ('success','cached'),result.message

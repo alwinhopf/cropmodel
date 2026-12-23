@@ -275,6 +275,38 @@ weather_validate_daily_forcing <- function(df, start = NULL, end = NULL, allow_m
   invisible(df)
 }
 
+# Drop trailing days a provider has not published yet: list(data, end). Gaps that
+# are older or not at the end stay, so validation still rejects them.
+# Mirrors weather_gridded_common.py:trim_latency_days.
+.weather_latency_days <- 60L
+.weather_trim_latency <- function(df, end) {
+  end <- as.Date(end); recent <- Sys.Date() - .weather_latency_days
+  if (end <= recent || !nrow(df)) return(list(data = df, end = end))
+  core <- vapply(c("TMAX", "TMIN", "RAIN", "SRAD"), function(column) {
+    x <- suppressWarnings(as.numeric(as.character(df[[column]])))
+    is.finite(x) & !(x %in% c(-99, -999, -9999))
+  }, logical(nrow(df)))
+  complete <- rowSums(matrix(core, nrow = nrow(df))) == 4L
+  times <- as.Date(as.character(df$DATE), "%Y%j")
+  last_kept <- max(0L, which(complete | times <= recent))
+  if (last_kept == nrow(df) || last_kept == 0L) return(list(data = df, end = end))
+  message(sprintf("NOTICE: provider data end at %s; %d later day(s) are not published yet.",
+                  times[last_kept], nrow(df) - last_kept))
+  list(data = df[seq_len(last_kept), , drop = FALSE], end = times[last_kept])
+}
+
+# Whether an existing .WTH is kept instead of downloading again. Only a readable
+# file that starts on time but ends too early is refreshed (and one cut short by
+# provider latency is reused for the rest of that day). Anything else may be the
+# user's own and is never overwritten. Mirrors weather_file_current in Python.
+.weather_file_current <- function(path, start, end) {
+  if (!file.exists(path)) return(FALSE)
+  start <- as.Date(start); end <- as.Date(end)
+  valid <- function(...) is_wth_valid(path, start_date = start, ..., allow_temperature_inversion = TRUE)
+  if (valid(end_date = end) || !valid()) return(TRUE)
+  Sys.Date() - end < .weather_latency_days && as.Date(file.mtime(path), tz = "") == Sys.Date()
+}
+
 weather_atomic_write <- function(content, path) {
   stage <- tempfile(".weather-", tmpdir = dirname(path))
   on.exit(unlink(stage), add = TRUE)

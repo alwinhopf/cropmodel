@@ -91,6 +91,13 @@ observations_from_sources <- function(cfg, experiments) {
   observations(if (length(frames)) do.call(rbind, frames) else .empty_extended())
 }
 
+# Persist only complete evaluations: a crash or timeout can be transient, and
+# storing it would make the failure permanent. Mirrors orchestrator.py:_cacheable.
+.cacheable <- function(results, scored) {
+  is.finite(scored$score) &&
+    !any(vapply(results, function(r) identical(tolower(as.character(r$status)), "error"), logical(1)))
+}
+
 # Score many parameter sets in ONE parallel batch — the shared engine primitive.
 #' @export
 evaluate_thetas <- function(cfg, thetas, setup = NULL, n_workers = NULL, progress = FALSE) {
@@ -134,7 +141,7 @@ evaluate_thetas <- function(cfg, thetas, setup = NULL, n_workers = NULL, progres
   for (mi in seq_along(miss_keys)) {
     key <- miss_keys[[mi]]
     scored <- score(per_miss[[mi]], setup$obs$table, cfg)
-    if (isTRUE(cache$enabled)) .eval_cache_put(cache, key, scored)
+    if (isTRUE(cache$enabled) && .cacheable(per_miss[[mi]], scored)) .eval_cache_put(cache, key, scored)
     for (ti in miss_by_key[[key]]$indices) out[[ti]] <- scored
   }
   list(results = out, setup = setup)
@@ -147,11 +154,14 @@ evaluate_design <- function(cfg, samples, progress = TRUE) {
   n_workers <- resolve_cores(.cfg_get(cfg$calibrator, "num_cores", 0))
   rows <- list(); obj_results <- list()
   best_score <- Inf; best_obj_res <- NULL; best_sid <- NULL
+  keep_all <- isTRUE(.cfg_get(.cfg_get(cfg, "diagnostics", list()), "keep_all_objectives", FALSE))
   cache <- .evaluation_cache_from_setup(cfg, setup$crop, setup$specs, setup$experiments,
                                         setup$treatments, setup$obs$table, setup$exe)
   miss_by_key <- list(); miss_keys <- character(0)
   record_objective <- function(sid, theta, o) {
-    if (o$score < best_score) {
+    if (keep_all) obj_results[[as.character(sid)]] <<- o
+    # Ties go to the lowest sample id, the rule GLUE applies to the sorted design.
+    if (o$score < best_score || (o$score == best_score && !is.null(best_sid) && sid < best_sid)) {
       best_score <<- o$score; best_obj_res <<- o; best_sid <<- as.integer(sid)
     }
     rows[[length(rows) + 1L]] <<- c(list(sample_id = as.integer(sid)), theta,
@@ -193,7 +203,7 @@ evaluate_design <- function(cfg, samples, progress = TRUE) {
     mi <- as.integer(mi_name)
     key <- miss_keys[[mi]]
     o <- score(per_miss[[mi_name]], setup$obs$table, cfg)
-    if (isTRUE(cache$enabled)) .eval_cache_put(cache, key, o)
+    if (isTRUE(cache$enabled) && .cacheable(per_miss[[mi_name]], o)) .eval_cache_put(cache, key, o)
     for (sid in miss_by_key[[key]]$sample_ids) {
       theta <- ps_to_theta(setup$space, as.numeric(samples[as.integer(sid) + 1L, ]))
       record_objective(sid, theta, o)
@@ -238,7 +248,7 @@ evaluate_design <- function(cfg, samples, progress = TRUE) {
     for (name in names(params)) {
       spec <- params[[name]]
       if (is.list(spec) && isTRUE(spec$active) && (group %in% fg || name %in% fp)) {
-        cfg$parameters[[group]][[name]]$active <- FALSE
+        cfg$parameters[[group]][[name]] <- .freeze_parameter(spec)
       }
     }
   }
@@ -252,7 +262,8 @@ evaluate_design <- function(cfg, samples, progress = TRUE) {
     if (!is.list(params)) next
     for (name in names(params)) {
       spec <- params[[name]]
-      if (is.list(spec) && isTRUE(spec$active)) cfg$parameters[[group]][[name]]$active <- name %in% keep
+      kept <- name %in% keep || any(startsWith(as.character(keep), paste0(name, "__")))
+      if (is.list(spec) && isTRUE(spec$active) && !kept) cfg$parameters[[group]][[name]] <- .freeze_parameter(spec)
     }
   }
   cfg
@@ -457,6 +468,9 @@ calibrate <- function(cfg, progress = TRUE) {
                  nsga2 = NULL, extras = extras), class = "calibration_result")
 }
 
+# One-step AgMIP reweighting: weight = 1 / mean(z^2) of the sigma-standardised
+# residuals. The weights multiply an already standardised surface, so raw residual
+# variances would make the result depend on units. Mirrors orchestrator.py.
 .agmip_reweight <- function(cfg, setup, n_workers, seed, progress) {
   space <- setup$space
   samples <- sample_design(space, n = as.integer(.cfg_get(cfg$calibrator, "wls_probe_n", 40)),
@@ -467,11 +481,11 @@ calibrate <- function(cfg, progress = TRUE) {
   best <- results[[which.min(scores)]]
   weights <- .cfg_get(.cfg_get(cfg, "objective", list()), "weights", list())
   if (nrow(best$residuals) > 0) {
-    for (uv in unique(best$residuals$user_var)) {
-      g <- best$residuals[best$residuals$user_var == uv, ]
-      v <- if (nrow(g) > 1) var(g$resid) else g$resid[1]^2
-      weights[[uv]] <- if (v > 0) 1.0 / v else 1.0
-    }
+    z2 <- tapply((best$residuals$resid / best$residuals$sigma)^2, best$residuals$user_var, mean)
+    usable <- is.finite(z2) & z2 > 1e-12
+    # A perfectly fitted variable gets the largest weight found for the others.
+    ceiling_w <- if (any(usable)) max(1.0 / z2[usable]) else 1.0
+    for (uv in names(z2)) weights[[uv]] <- if (usable[[uv]]) 1.0 / z2[[uv]] else ceiling_w
   }
   if (is.null(cfg$objective)) cfg$objective <- list()
   cfg$objective$weights <- weights; cfg$objective$weighting <- "unified"
@@ -647,17 +661,14 @@ run_smc_pf <- function(cfg, progress = TRUE) {
 #' @export
 recalibrate <- function(cfg, obs_df, current_date, warm_start_theta = NULL) {
   ts_limit <- as.Date(current_date)
-  filtered <- obs_df[is.na(obs_df$date) | obs_df$date <= ts_limit, , drop = FALSE]
+  # Undated scalars are end-of-season outcomes, unavailable at an in-season checkpoint.
+  filtered <- obs_df[!is.na(obs_df$date) & obs_df$date <= ts_limit, , drop = FALSE]
   cfg2 <- cfg
   cfg2$source <- modifyList(.cfg_get(cfg2, "source", list()), list(table = filtered))
   recal_cfg <- .cfg_get(.cfg_get(cfg, "assimilation", list()), "recalibration", list())
   recal_n <- .cfg_get(recal_cfg, "recal_sample_size", 100)
   if (!is.null(warm_start_theta) && isTRUE(.cfg_get(recal_cfg, "warm_start", TRUE))) {
-    for (group in names(cfg2$parameters)) {
-      params <- cfg2$parameters[[group]]; if (!is.list(params)) next
-      for (name in names(params)) if (is.list(params[[name]]) && !is.null(warm_start_theta[[name]]))
-        cfg2$parameters[[group]][[name]]$start <- as.numeric(warm_start_theta[[name]])
-    }
+    cfg2 <- .seed_starts(cfg2, warm_start_theta)
   }
   if (is.null(cfg2$method)) cfg2$method <- list()
   if (is.null(cfg2$method$sample)) cfg2$method$sample <- list()
@@ -668,6 +679,16 @@ recalibrate <- function(cfg, obs_df, current_date, warm_start_theta = NULL) {
     cfg2$method$bayesian$engine <- engine
   }
   calibrate(cfg2, progress = FALSE)$best_theta
+}
+
+# Recalibration checkpoints: every observation date, or the last observation date
+# in each 7-/14-day window from the first one. Mirrors orchestrator.py.
+.checkpoint_dates <- function(dates, freq) {
+  dates <- sort(unique(as.Date(dates)))
+  window <- switch(tolower(as.character(freq)), weekly = 7L, biweekly = 14L, NA_integer_)
+  if (is.na(window) || !length(dates)) return(dates)
+  block <- as.integer(dates - dates[1]) %/% window
+  dates[!duplicated(block, fromLast = TRUE)]
 }
 
 #' Run in-season data assimilation. modes: recalibration | enkf | forcing.
@@ -685,11 +706,14 @@ assimilate <- function(cfg, progress = TRUE) {
   setup <- .setup(cfg); obs <- setup$obs
   if (mode == "recalibration") {
     obs_df <- obs$table
-    valid_dates <- sort(unique(obs_df$date[!is.na(obs_df$date)]))
+    valid_dates <- obs_df$date[!is.na(obs_df$date)]
     if (length(valid_dates) == 0) return(list())
+    valid_dates <- .checkpoint_dates(valid_dates, .cfg_get(
+      .cfg_get(assim_cfg, "recalibration", list()), "update_frequency", "on_observation"))
     warm_start <- isTRUE(.cfg_get(.cfg_get(assim_cfg, "recalibration", list()), "warm_start", TRUE))
     trace <- list(); prev_theta <- NULL
-    for (d in valid_dates) {
+    for (i in seq_along(valid_dates)) {
+      d <- valid_dates[i]     # `for (d in dates)` would drop the Date class
       best_theta <- recalibrate(cfg, obs_df, d, warm_start_theta = if (warm_start) prev_theta else NULL)
       trace[[length(trace) + 1L]] <- list(date = d, theta = best_theta); prev_theta <- best_theta
     }
@@ -730,11 +754,7 @@ assimilate <- function(cfg, progress = TRUE) {
 combined_mode <- function(cfg, progress = TRUE) {
   cal_result <- calibrate(cfg, progress = progress)
   cfg_assim <- cfg
-  for (group in names(cfg_assim$parameters)) {
-    params <- cfg_assim$parameters[[group]]; if (!is.list(params)) next
-    for (name in names(params)) if (is.list(params[[name]]) && !is.null(cal_result$best_theta[[name]]))
-      cfg_assim$parameters[[group]][[name]]$start <- as.numeric(cal_result$best_theta[[name]])
-  }
+  cfg_assim <- .seed_starts(cfg_assim, cal_result$best_theta)
   list(calibration = cal_result, assimilation = assimilate(cfg_assim, progress = progress))
 }
 
@@ -753,7 +773,7 @@ combined_mode <- function(cfg, progress = TRUE) {
   results <- run_many(jobs, n_workers = n_workers)
   rmap <- setNames(results, experiments)
   scored <- score(rmap, obs$table, cfg)
-  if (isTRUE(cache$enabled)) .eval_cache_put(cache, key, scored)
+  if (isTRUE(cache$enabled) && .cacheable(rmap, scored)) .eval_cache_put(cache, key, scored)
   scored
 }
 
@@ -796,8 +816,27 @@ combine_runs <- function(cfg, run_dirs) {
                 setNames(list(best), as.character(glue$best_sample_id)), glue$best_theta, best, glue, list())
 }
 
-.year_key <- function(exp) { d <- gsub("[^0-9]", "", exp); if (nchar(d) >= 2) substr(d, 1, 2) else exp }
-.site_key <- function(exp) { s <- gsub("[0-9]", "", exp); if (nzchar(s)) s else exp }
+# DSSAT codes are SSII<YY><NN>: four site characters (which may be digits), a
+# 2-digit year and a 2-digit number. Mirrors orchestrator.py:_year_key/_site_key.
+.DSSAT_ID <- "^([A-Za-z0-9]{4})([0-9]{2})[0-9]{2}$"
+.year_key <- function(exp) {
+  exp <- as.character(exp)
+  if (grepl(.DSSAT_ID, exp)) {
+    yy <- as.integer(sub(.DSSAT_ID, "\\2", exp))
+  } else {
+    written <- regmatches(exp, regexpr("(?<![0-9])(19|20)[0-9]{2}(?![0-9])", exp, perl = TRUE))
+    if (length(written)) return(written[[1]])
+    d <- gsub("[^0-9]", "", exp)
+    if (nchar(d) < 2) return(exp)
+    yy <- as.integer(substr(d, 1, 2))
+  }
+  as.character(if (yy < 80) 2000L + yy else 1900L + yy)
+}
+.site_key <- function(exp) {
+  if (grepl(.DSSAT_ID, exp)) return(sub(.DSSAT_ID, "\\1", exp))
+  s <- gsub("[0-9]", "", exp)
+  if (nzchar(s)) s else exp
+}
 
 .make_folds <- function(experiments, scheme, seed, k = 5L) {
   exps <- experiments
@@ -868,25 +907,25 @@ nowcast <- function(cfg, as_of_date, progress = TRUE) {
   }
   obs_all <- .setup(cfg)$obs$table
   ts <- as.Date(as_of_date)
-  filtered <- obs_all[is.na(obs_all$date) | obs_all$date <= ts, , drop = FALSE]
+  # Undated FileA scalars are end-of-season outcomes; they must not leak into a nowcast.
+  filtered <- obs_all[!is.na(obs_all$date) & obs_all$date <= ts, , drop = FALSE]
   work <- cfg; work$source <- modifyList(.cfg_get(work, "source", list()), list(table = filtered))
-  if (!is.null(prev_theta)) {
-    for (group in names(work$parameters)) {
-      params <- work$parameters[[group]]; if (!is.list(params)) next
-      for (nm in names(params)) if (is.list(params[[nm]]) && !is.null(prev_theta[[nm]])) work$parameters[[group]][[nm]]$start <- as.numeric(prev_theta[[nm]])
-    }
-  }
+  work <- .seed_starts(work, prev_theta)
   recal_n <- .cfg_get(.cfg_get(.cfg_get(cfg, "assimilation", list()), "recalibration", list()), "recal_sample_size", NULL)
   if (!is.null(recal_n)) { if (is.null(work$method)) work$method <- list(); if (is.null(work$method$sample)) work$method$sample <- list(); work$method$sample$n <- as.integer(recal_n) }
   result <- calibrate(work, progress = progress)
   if (requireNamespace("jsonlite", quietly = TRUE)) {
     writeLines(jsonlite::toJSON(list(as_of = as.character(ts), theta = result$best_theta), auto_unbox = TRUE), state_path)
   }
+  # {exp: {treatment: (date, mean of that day's replicates)}}
   last_obs <- list()
   lai <- filtered[filtered$variable == "LAID" & !is.na(filtered$date), , drop = FALSE]
   for (exp in unique(lai$exp_id)) {
-    g <- lai[lai$exp_id == exp, ]; g <- g[order(g$date), ]; r <- g[nrow(g), ]
-    last_obs[[exp]] <- list(as.Date(r$date), as.numeric(r$value))
+    for (trt in unique(lai$treatment[lai$exp_id == exp])) {
+      g <- lai[lai$exp_id == exp & lai$treatment == trt, , drop = FALSE]
+      last_date <- max(g$date)
+      last_obs[[exp]][[as.character(trt)]] <- list(as.Date(last_date), mean(as.numeric(g$value[g$date == last_date])))
+    }
   }
   forecasts <- list()
   if (isTRUE(.cfg_get(.cfg_get(cfg, "forecast", list()), "active", FALSE))) {

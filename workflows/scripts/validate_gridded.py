@@ -93,13 +93,15 @@ def validate(binary, output, rscript=None):
             raise AssertionError(f"Expected one result table from {language}, got {csv}")
         results[language] = pd.read_csv(csv[0])
         assert len(results[language]) == 1
-        assert list((out / language / "results").glob("*yield_map*.png"))
+        # Both drivers skip the spatial map for a single point.
+        if list((out / language / "results").glob("*yield_map*.png")):
+            raise AssertionError(f"{language} drew a yield map for a single point")
     pd.testing.assert_frame_equal(results["python"], results["r"], check_dtype=False)
     report = {
         "passed": True, "scope": "Complete R/Python one-point DSSAT pipelines; synthetic inputs",
         "matching_columns": len(results["python"].columns),
         "yield_kg_ha": float(results["python"].final_grain_kg_ha.iloc[0]),
-        "both_maps_created": True,
+        "single_point_maps_skipped": True,
         "input_note": "Committed soil mapping rebuilt; one missing SRAD day repaired in derived weather only",
     }
     (out / "gridded-validation.json").write_text(json.dumps(report, indent=2))

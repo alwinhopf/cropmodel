@@ -6,6 +6,7 @@ import math
 import subprocess
 import platform
 import shutil
+import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -167,7 +168,7 @@ def create_grid_points(boundary_shape: gpd.GeoDataFrame,
     inside[LONG_COLUMN]     = inside.geometry.x.round(6)
     inside[POINT_ID_COLUMN] = [f"{i+1:08d}" for i in range(len(inside))]
 
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     inside.to_file(output_path)
     return inside
 
@@ -402,13 +403,14 @@ def load_existing_points(input_path: str, output_path: str) -> gpd.GeoDataFrame:
         pts[POINT_ID_COLUMN] = [f"{i+1:08d}" for i in range(len(pts))]
     else:
         ids = pts[POINT_ID_COLUMN].astype(str)
-        bad = ids.isna() | (ids == "") | ids.duplicated()
+        bad = pts[POINT_ID_COLUMN].isna() | (ids == "") | ids.duplicated()
         if bad.any():
             print("ID column has NA/blank/duplicates; regenerating sequential IDs.")
             pts[POINT_ID_COLUMN] = [f"{i+1:08d}" for i in range(len(pts))]
-        elif ids.str.match(r"^\d{1,8}$").all():
+        elif ids.str.match(r"^\d{1,8}$").all() and not ids.str.zfill(8).duplicated().any():
             pts[POINT_ID_COLUMN] = ids.map(lambda x: f"{int(x):08d}")
         else:
+            # Includes IDs such as "1" and "01" that zero padding would merge.
             unique_order = dict(zip(ids.unique(), range(len(ids.unique()))))
             pts[POINT_ID_COLUMN] = ids.map(lambda x: f"{unique_order[x]+1:08d}")
 
@@ -425,8 +427,12 @@ def _read_wth_file(path: str):
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         lines = fh.readlines()
 
+    # Daily rows follow the column header that names the date. Searching for the
+    # first digit alone would pick up a station row whose INSI code is numeric.
+    header_at = next(
+        (i for i, ln in enumerate(lines) if re.match(r"^\s*@\s*(DATE|YRDOY|YEAR)\b", ln)), -1)
     data_start = next(
-        (i for i, ln in enumerate(lines) if re.match(r"^\s*\d", ln)),
+        (i for i, ln in enumerate(lines) if i > header_at and re.match(r"^\s*\d", ln)),
         None
     )
 
@@ -467,7 +473,7 @@ def _make_date_code(year: int, doy: int, year_format: str) -> int:
 def _format_wth_row(date_code: int, vals: np.ndarray, year_format: str) -> str:
     fmt_date  = f"{date_code:07d}" if year_format == "YYYYDDD" else f"{date_code:05d}"
     num_parts = "".join(f"{v:6.1f}" for v in vals)
-    return f"{fmt_date:>7s}{num_parts}".replace(" -99.0", "  -99")
+    return f"{fmt_date:>7s}{num_parts}".replace(" -99.0", "   -99")
 
 def extend_weather_repeat_single_ignore_partial(
     path: str,
@@ -563,7 +569,7 @@ def extend_weather_repeat_single_ignore_partial(
         lambda col: col.fillna(-99.0).map(lambda v: f"{v:6.1f}"), axis=0
     )
     rows_out = date_strs.str.rjust(7) + val_strs.apply(lambda r: "".join(r.values), axis=1)
-    rows_out = rows_out.str.replace(" -99.0", "  -99")
+    rows_out = rows_out.str.replace(" -99.0", "   -99", regex=False)
 
     import tempfile
     target = Path(path)

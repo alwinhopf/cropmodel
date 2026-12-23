@@ -13,6 +13,7 @@ Run: pytest tests/test_e2e_comprehensive.py -v
 import io
 import os
 import sqlite3
+from contextlib import closing
 import sys
 import tempfile
 import time
@@ -551,7 +552,7 @@ class TestSoilSources:
         ) as dst:
             dst.write(np.ones((10, 10), dtype="int16"), 1)
         database = sol_dir / "dummy_hwsd.sqlite"
-        with sqlite3.connect(database) as con:
+        with closing(sqlite3.connect(database)) as con, con:   # commit, then close
             con.execute(
                 "CREATE TABLE HWSD2_LAYERS (HWSD2_SMU_ID INTEGER, SEQUENCE INTEGER, "
                 "SHARE REAL, TOPDEP REAL, BOTDEP REAL, SAND REAL, CLAY REAL, SILT REAL, "

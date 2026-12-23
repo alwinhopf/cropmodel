@@ -38,7 +38,7 @@ from typing import Callable
 import numpy as np
 
 from ..spaces import ParameterSpace
-from .optimizers import run_optimizer
+from .optimizers import OptimizationFailed, run_optimizer
 
 
 @dataclass
@@ -61,14 +61,15 @@ def _criterion(name: str, loglik: float, k: int, n: int) -> float:
 
 
 def _subspace(space_full: ParameterSpace, names: list[str]) -> ParameterSpace:
-    """A ParameterSpace restricted to a subset of parameter names (same bounds)."""
-    keep = [s for s in space_full.specs if s["name"] in set(names)]
+    """A ParameterSpace restricted to a subset of names (same bounds, start and step)."""
+    index = [i for i, name in enumerate(space_full.names) if name in set(names)]
     return ParameterSpace(
-        names=[s["name"] for s in keep],
-        low=np.array([float(s["min"]) for s in keep]),
-        high=np.array([float(s["max"]) for s in keep]),
-        start=np.array([float(s.get("start", 0.5 * (float(s["min"]) + float(s["max"])))) for s in keep]),
-        specs=keep,
+        names=[space_full.names[i] for i in index],
+        low=space_full.low[index],
+        high=space_full.high[index],
+        start=space_full.start[index],
+        specs=[space_full.specs[i] for i in index],
+        step=None if space_full.step is None else space_full.step[index],
     )
 
 
@@ -92,8 +93,7 @@ def stepwise_select(space_full: ParameterSpace,
         and ``.residuals`` (whose length is ``n``).
     """
     criterion = criterion.lower()
-    start_full = {s["name"]: float(s.get("start", 0.5 * (float(s["min"]) + float(s["max"]))))
-                  for s in space_full.specs}
+    start_full = space_full.to_theta(space_full.start)
 
     obligatory = [s["name"] for s in space_full.specs if str(s.get("role", "candidate")) == "obligatory"]
     candidates = [s["name"] for s in space_full.specs if s["name"] not in obligatory]
@@ -133,7 +133,10 @@ def stepwise_select(space_full: ParameterSpace,
         step += 1
         trials = []
         for cand in remaining:
-            theta_c, crit_c, n_c = _fit(selected + [cand])
+            try:
+                theta_c, crit_c, n_c = _fit(selected + [cand])
+            except OptimizationFailed:      # not selectable, but no reason to stop the search
+                theta_c, crit_c = best_full, float("inf")
             trials.append((cand, crit_c, theta_c))
             if progress:
                 print(f"[select] try +{cand}: {criterion.upper()}={crit_c:.3f} "

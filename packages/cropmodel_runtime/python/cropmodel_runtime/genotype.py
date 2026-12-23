@@ -16,7 +16,26 @@ variable-width spacing):
 from __future__ import annotations
 
 import re
+import warnings
 from pathlib import Path
+
+
+def _read_lines(path: str | Path) -> list[str]:
+    """Read a fixed-width DSSAT file with one character per byte.
+
+    DSSAT counts bytes, so Latin-1 keeps every column where Fortran sees it and
+    lets :func:`_write_lines` return untouched bytes exactly as they were,
+    whatever encoding the names and comments use. Only newlines split lines:
+    ``str.splitlines`` would also break on bytes such as 0x85.
+    """
+    lines = Path(path).read_text(encoding="latin-1").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _write_lines(path: str | Path, lines: list[str]) -> None:
+    Path(path).write_text("\n".join(lines) + "\n", encoding="latin-1")
 
 
 def _fmt(value: float, width: int) -> str:
@@ -94,7 +113,7 @@ def _fmt_filex_value(value, width: int, old_cell: str = "", *, force_text: bool 
 
 def cultivar_field_map(cul_path: str | Path) -> dict[str, tuple[int, int]]:
     """Return {coefficient_name: (start_col, end_col)} from the ``@VAR#`` header."""
-    lines = Path(cul_path).read_text(errors="replace", encoding="utf-8").splitlines()
+    lines = _read_lines(cul_path)
     header = next((ln for ln in lines if ln.startswith("@VAR#")), None)
     if header is None:
         raise ValueError(f"No '@VAR#' header found in {cul_path}")
@@ -117,7 +136,7 @@ def edit_cultivar(cul_path: str | Path, anchor_code: str, updates: dict[str, flo
     (non-commented) row whose VAR# equals ``anchor_code`` is modified.
     """
     cul_path = Path(cul_path)
-    lines = cul_path.read_text(errors="replace", encoding="utf-8").splitlines()
+    lines = _read_lines(cul_path)
     fmap = cultivar_field_map(cul_path)
     for name in updates:
         if name not in fmap:
@@ -142,13 +161,13 @@ def edit_cultivar(cul_path: str | Path, anchor_code: str, updates: dict[str, flo
             old_cell = "".join(chars[lo:hi])
             chars[lo:hi] = list(_fmt_like_token(float(updates[name]), old_cell))
     lines[target_idx] = "".join(chars)
-    cul_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_lines(cul_path, lines)
 
 
 def read_cultivar_values(cul_path: str | Path, anchor_code: str) -> dict[str, float]:
     """Read the current coefficient values for a cultivar row (for verification)."""
     cul_path = Path(cul_path)
-    lines = cul_path.read_text(errors="replace", encoding="utf-8").splitlines()
+    lines = _read_lines(cul_path)
     fmap = cultivar_field_map(cul_path)
     line = next((ln for ln in lines
                  if ln.startswith(anchor_code) and not ln.lstrip().startswith("!")), None)
@@ -321,7 +340,7 @@ def edit_filex(
     ``*INITIAL CONDITIONS`` field updates such as ``SH2O`` or ``SNH4``.
     """
     filex_path = Path(filex_path)
-    lines = filex_path.read_text(errors="replace", encoding="utf-8").splitlines()
+    lines = _read_lines(filex_path)
 
     generic_updates = list(section_updates or [])
     planting_fields = {}
@@ -448,7 +467,7 @@ def edit_filex(
                             except ValueError:
                                 pass
 
-    filex_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_lines(filex_path, lines)
 
 
 def parse_fields(filex_path: str | Path) -> dict:
@@ -470,7 +489,7 @@ def parse_fields(filex_path: str | Path) -> dict:
             return None
         return None if val in (-99.0, -999.0) else val
 
-    lines = Path(filex_path).read_text(errors="replace", encoding="utf-8").splitlines()
+    lines = _read_lines(filex_path)
     try:
         sec = next(i for i, ln in enumerate(lines) if ln.startswith("*FIELDS"))
     except StopIteration:
@@ -511,8 +530,12 @@ def parse_fields(filex_path: str | Path) -> dict:
 
 
 def extract_soil_profile(sol_path: str | Path, profile_id: str) -> str:
-    """Return the single ``*<profile_id>`` block from a (multi-profile) ``.SOL`` file."""
-    lines = Path(sol_path).read_text(errors="replace", encoding="utf-8").splitlines()
+    """Return the single ``*<profile_id>`` block from a (multi-profile) ``.SOL`` file.
+
+    The text holds one character per source byte; write it with
+    ``encoding="latin-1"`` to reproduce the original bytes and columns.
+    """
+    lines = _read_lines(sol_path)
     out, capturing = [], False
     for ln in lines:
         if ln.startswith("*"):
@@ -543,7 +566,7 @@ def edit_soil(sol_path: str | Path, profile_id: str,
     layer_mults = layer_mults or {}
     profile_sets = profile_sets or {}
     sol_path = Path(sol_path)
-    lines = sol_path.read_text(errors="replace", encoding="utf-8").splitlines()
+    lines = _read_lines(sol_path)
 
     start = next((i for i, ln in enumerate(lines)
                   if ln.startswith("*") and len(ln) > 1 and ln[1:].split()
@@ -618,7 +641,7 @@ def edit_soil(sol_path: str | Path, profile_id: str,
                         )
             break
 
-    sol_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_lines(sol_path, lines)
 
 
 def edit_weather(wth_path: str | Path, ops: dict) -> None:
@@ -627,7 +650,7 @@ def edit_weather(wth_path: str | Path, ops: dict) -> None:
     offset), e.g. ``{"SRAD": ("mult", 1.1), "TMAX": ("off", -1.0)}``. Missing
     (-99) cells are left untouched."""
     wth_path = Path(wth_path)
-    lines = wth_path.read_text(errors="replace", encoding="utf-8").splitlines()
+    lines = _read_lines(wth_path)
     hdr_idx = next((i for i, ln in enumerate(lines)
                     if ln.lstrip().startswith("@") and "SRAD" in ln), None)
     if hdr_idx is None:
@@ -666,12 +689,12 @@ def edit_weather(wth_path: str | Path, ops: dict) -> None:
             if values.get(name) not in (None, -99) and values[name] < 0:
                 raise ValueError(f"Weather edit makes {name} negative on data row {i + 1}")
         lines[i] = "".join(chars)
-    wth_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_lines(wth_path, lines)
 
 
 def ecotype_field_map(eco_path: str | Path) -> dict[str, tuple[int, int]]:
     """Return {coefficient_name: (start_col, end_col)} from the ``@ECO#`` header."""
-    lines = Path(eco_path).read_text(errors="replace", encoding="utf-8").splitlines()
+    lines = _read_lines(eco_path)
     header = next((ln for ln in lines if ln.startswith("@ECO#")), None)
     if header is None:
         raise ValueError(f"No '@ECO#' header found in {eco_path}")
@@ -691,7 +714,7 @@ def edit_ecotype(eco_path: str | Path, anchor_code: str, updates: dict[str, floa
     ``updates`` maps coefficient names to new values. Unlisted coefficients are preserved exactly.
     """
     eco_path = Path(eco_path)
-    lines = eco_path.read_text(errors="replace", encoding="utf-8").splitlines()
+    lines = _read_lines(eco_path)
     fmap = ecotype_field_map(eco_path)
     for name in updates:
         if name not in fmap:
@@ -716,10 +739,56 @@ def edit_ecotype(eco_path: str | Path, anchor_code: str, updates: dict[str, floa
             old_cell = "".join(chars[lo:hi])
             chars[lo:hi] = list(_fmt_like_token(float(updates[name]), old_cell))
     lines[target_idx] = "".join(chars)
-    eco_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_lines(eco_path, lines)
 
 
 _NUM_RE = re.compile(r"-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def _fmt_species_token(value: float, old: str, spare: int) -> str:
+    """Format a ``.SPE`` value, borrowing up to ``spare`` blanks on its left.
+
+    ``.SPE`` numbers are right-justified in fields wider than the number, so a
+    value that needs more digits than the old token grows into the blanks in
+    front of it. A decimal point in the old token is always kept: without one,
+    Fortran would apply the field's implied decimals. Warns when the value still
+    loses more than 0.5 %.
+    """
+    old_value = _parse(old)
+    if old_value is not None and abs(value - old_value) <= max(1e-12, 1e-9 * abs(old_value)):
+        return old
+    scale = max(abs(value), 1e-12)
+
+    def render(decimals: int, width: int, compact: bool) -> str | None:
+        s = f"{value:.{decimals}f}"
+        if decimals == 0 and "." in old:
+            s += "."
+        if compact or re.match(r"^-?\.\d", old):
+            s = re.sub(r"^(-?)0\.(?=\d)", r"\1.", s)
+        return s if len(s) <= width else None
+
+    def loss(s: str) -> float:
+        return abs(float(s) - value) / scale
+
+    # Drop a leading zero (0.88 -> .88) only when that keeps more precision.
+    best = None
+    for compact in (False, True):
+        fits = [s for s in (render(d, len(old), compact) for d in range(5, -1, -1)) if s is not None]
+        if fits and (best is None or loss(fits[0]) < loss(best)):
+            best = fits[0]
+    if best is None or loss(best) > 1e-4:
+        for decimals in range(6):
+            s = render(decimals, len(old) + spare, False)
+            if s is not None and (best is None or loss(s) < loss(best)):
+                best = s
+                if loss(s) <= 1e-4:
+                    break
+    if best is None:
+        raise OverflowError(f"Value {value!r} cannot fit the species field holding '{old}'")
+    if loss(best) > 5e-3:
+        warnings.warn(f"Species value {value!r} was rounded to {best.strip()} to fit its field",
+                      RuntimeWarning, stacklevel=3)
+    return best.rjust(len(old))
 
 
 def edit_species(spe_path: str | Path, updates: dict[str, float | dict]) -> None:
@@ -729,7 +798,8 @@ def edit_species(spe_path: str | Path, updates: dict[str, float | dict]) -> None
     is deliberately conservative: ``updates`` maps a **line key** (a substring that
     uniquely identifies the target line, usually the trailing ``!`` label or the
     leading label token) to a new value, and the **first numeric token** on the
-    matched line is replaced in place, preserving width where possible. Species
+    matched line is replaced in place. A value that needs more digits grows into
+    the blanks before it, and a remaining loss above 0.5 % warns. Species
     coefficients are physiology-defining, so this is gated (``gating.species:
     free``) and intended for new-species adaptation from an analog template only.
 
@@ -737,7 +807,7 @@ def edit_species(spe_path: str | Path, updates: dict[str, float | dict]) -> None
     never silently edits the wrong constant.
     """
     spe_path = Path(spe_path)
-    lines = spe_path.read_text(errors="replace", encoding="utf-8").splitlines()
+    lines = _read_lines(spe_path)
     for key, val in updates.items():
         token_index = 0
         if isinstance(val, dict):
@@ -756,10 +826,14 @@ def edit_species(spe_path: str | Path, updates: dict[str, float | dict]) -> None
             raise KeyError(f"Species key '{key}' token index {token_index} out of range "
                            f"for {spe_path.name} (found {len(nums)} numeric tokens).")
         m = nums[token_index]
-        old = m.group(0)
-        new = _fmt_like_token(float(val), old) if old else f"{float(val):.3f}"
-        lines[i] = ln[:m.start()] + new + ln[m.end():]
-    spe_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        head = ln[:m.start()]
+        blanks = len(head) - len(head.rstrip(" "))
+        # Keep one separating blank unless the number starts the line.
+        spare = blanks if blanks == len(head) else max(blanks - 1, 0)
+        new = _fmt_species_token(float(val), m.group(0), spare)
+        grown = len(new) - len(m.group(0))
+        lines[i] = head[:len(head) - grown] + new + ln[m.end():]
+    _write_lines(spe_path, lines)
 
 
 def read_cul_calibration_bounds(cul_path: str | Path) -> dict[str, dict[str, float]]:
@@ -770,7 +844,7 @@ def read_cul_calibration_bounds(cul_path: str | Path) -> dict[str, dict[str, flo
     coefficients present in both rows. Empty if the file has no such rows.
     """
     cul_path = Path(cul_path)
-    lines = cul_path.read_text(errors="replace", encoding="utf-8").splitlines()
+    lines = _read_lines(cul_path)
     fmap = cultivar_field_map(cul_path)
     rows = {}
     for ln in lines:
@@ -794,7 +868,7 @@ def read_cul_calibration_bounds(cul_path: str | Path) -> dict[str, dict[str, flo
 def read_ecotype_values(eco_path: str | Path, anchor_code: str) -> dict[str, float]:
     """Read the current coefficient values for an ecotype row (for verification)."""
     eco_path = Path(eco_path)
-    lines = eco_path.read_text(errors="replace", encoding="utf-8").splitlines()
+    lines = _read_lines(eco_path)
     fmap = ecotype_field_map(eco_path)
     line = next((ln for ln in lines
                  if ln.startswith(anchor_code) and not ln.lstrip().startswith("!")), None)

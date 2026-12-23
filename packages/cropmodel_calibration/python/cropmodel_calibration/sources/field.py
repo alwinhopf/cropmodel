@@ -1,9 +1,13 @@
+import warnings
 from datetime import date
 from pathlib import Path
 import pandas as pd
 import numpy as np
 from .base import ObservationSource
-from ..observations import read_filea, read_filet
+from ..observations import _DATE_COLS, read_filea, read_filet
+
+_DATE_SIGMA_DAYS = 3.0
+
 
 class FieldMeasurementSource(ObservationSource):
     """Traditional field measurements (FileA / FileT)."""
@@ -64,6 +68,14 @@ class FieldMeasurementSource(ObservationSource):
         else:
             kind, val = error_models.get(variable, ("relative", 0.15))
             
+        if variable in _DATE_COLS and kind == "relative":
+            # The value is a YYDDD date code; a percentage of it is meaningless
+            # (15% of 21200 would be 3,180 "days").
+            if variable in cfg_models:
+                warnings.warn(f"error_model.{variable}: a relative error cannot apply to a date; "
+                              f"using {_DATE_SIGMA_DAYS:g} days.", RuntimeWarning, stacklevel=2)
+            return _DATE_SIGMA_DAYS
+
         if kind == "relative":
             return max(abs(val * value), 1e-6)
         return val

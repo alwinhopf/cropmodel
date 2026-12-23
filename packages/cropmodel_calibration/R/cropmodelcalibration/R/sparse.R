@@ -175,8 +175,10 @@ calibrate_quick <- function(cfg, n = NULL, progress = TRUE) calibrate(make_quick
   out <- cfg; keep <- unlist(keep)
   for (group in names(out$parameters)) {
     params <- out$parameters[[group]]; if (!is.list(params)) next
-    for (name in names(params)) if (is.list(params[[name]]) && isTRUE(params[[name]]$active))
-      out$parameters[[group]][[name]]$active <- name %in% keep
+    for (name in names(params)) {
+      if (is.list(params[[name]]) && isTRUE(params[[name]]$active) && !(name %in% keep))
+        out$parameters[[group]][[name]] <- .freeze_parameter(params[[name]])
+    }
   }
   out
 }
@@ -250,10 +252,7 @@ calibrate_staged <- function(cfg, progress = TRUE) {
   results <- list(); prev_theta <- list()
   for (st in stages) {
     scfg <- st$cfg
-    for (group in names(scfg$parameters)) {
-      params <- scfg$parameters[[group]]; if (!is.list(params)) next
-      for (name in names(params)) if (!is.null(prev_theta[[name]])) scfg$parameters[[group]][[name]]$start <- as.numeric(prev_theta[[name]])
-    }
+    scfg <- .seed_starts(scfg, prev_theta)
     if (isTRUE(progress)) message(sprintf("[staged] %s: %d active parameter(s)", st$name, length(.param_names_active(scfg))))
     res <- calibrate(scfg, progress = progress)
     results[[length(results) + 1L]] <- list(stage = st$name, result = res, active = .param_names_active(scfg))
@@ -345,7 +344,47 @@ run_history_matching <- function(cfg, score_results, space, progress = TRUE) {
                  waves = wave_info), class = "history_result")
 }
 
+# Component-wise truncated-normal kernel and importance weights for ABC-SMC
+# (Beaumont et al. 2009). Mirrors engines/abc_smc.py.
+.abc_kernel_sd <- function(space, particles, weights) {
+  centre <- colSums(particles * weights)
+  spread <- colSums(sweep(particles, 2, centre)^2 * weights)
+  pmax(sqrt(2 * spread), 0.01 * (space$high - space$low))
+}
+
+.abc_propose <- function(space, particles, weights, sdv, n) {
+  parent <- sample.int(nrow(particles), n, replace = TRUE, prob = weights)
+  out <- matrix(0, n, ncol(particles))
+  for (j in seq_len(ncol(particles))) {
+    base <- particles[parent, j]
+    u <- runif(n, pnorm((space$low[j] - base) / sdv[j]), pnorm((space$high[j] - base) / sdv[j]))
+    out[, j] <- pmin(pmax(base + sdv[j] * qnorm(u), space$low[j]), space$high[j])
+  }
+  out
+}
+
+.abc_importance_weights <- function(space, new, old, old_weights, sdv) {
+  log_k <- matrix(0, nrow(new), nrow(old))
+  for (j in seq_len(ncol(old))) {
+    mass <- log(pnorm((space$high[j] - old[, j]) / sdv[j]) - pnorm((space$low[j] - old[, j]) / sdv[j]))
+    log_k <- log_k - 0.5 * (outer(new[, j], old[, j], "-") / sdv[j])^2 -
+      matrix(mass, nrow(new), nrow(old), byrow = TRUE)
+  }
+  log_k <- sweep(log_k, 2, log(old_weights), "+")
+  top <- apply(log_k, 1, max)
+  log_mix <- top + log(rowSums(exp(log_k - top)))
+  log_prior <- apply(new, 1, function(x) log_prior_vec(space, setNames(as.list(x), space$names)))
+  log_w <- log_prior - log_mix
+  if (!any(is.finite(log_w))) return(rep(1 / nrow(new), nrow(new)))
+  w <- exp(log_w - max(log_w[is.finite(log_w)]))
+  w / sum(w)
+}
+
 #' Run ABC-SMC.
+#'
+#' Accepted particles are resampled by weight, moved with a truncated-normal
+#' kernel and corrected by prior / kernel mixture, so the population stays an
+#' approximation of the posterior in every wave.
 #' @export
 run_abc_smc <- function(cfg, score_results, space, progress = TRUE) {
   bcfg <- .cfg_get(.cfg_get(cfg, "method", list()), "bayesian", list())
@@ -356,21 +395,22 @@ run_abc_smc <- function(cfg, score_results, space, progress = TRUE) {
   sampler <- .sparse_sampler_engine(.cfg_get(bcfg, "sampler", "lhs"))
   seed <- as.integer(.cfg_get(cfg$calibrator, "seed", 42))
   set.seed(seed)
-  init <- sample_design(space, n = n_particles * oversample, engine = sampler, seed = seed, include_start = TRUE)
-  accepted <- lapply(seq_len(nrow(init)), function(i) ps_to_theta(space, as.numeric(init[i, ])))
-  accepted_scores <- rep(Inf, length(accepted))
+  min_accept <- as.integer(.cfg_get(bcfg, "min_accept", max(8L, n_particles %/% 4L)))
+  if (has_informative_prior(space)) {
+    start_row <- as.data.frame(as.list(space$start)); names(start_row) <- space$names
+    init <- rbind(start_row, sample_prior_design(space, n_particles * oversample))
+  } else {
+    init <- sample_design(space, n = n_particles * oversample, engine = sampler, seed = seed, include_start = TRUE)
+  }
+  proposals <- unname(as.matrix(init))
   rows <- list(); obj_results <- list(); sid <- 0L; thresholds <- numeric(0)
+  particles <- NULL; weights <- NULL; final_ids <- integer(0)
   for (wave in seq_len(waves) - 1L) {
-    if (wave == 0L) {
-      candidates <- accepted
-    } else {
-      sdv <- pmax((space$high - space$low) * 0.05, 1e-9)
-      candidates <- lapply(seq_len(n_particles * oversample), function(i) {
-        parent <- accepted[[sample(seq_along(accepted), 1)]]
-        vals <- pmin(pmax(as.numeric(unlist(parent[space$names])) + rnorm(length(space$names), 0, sdv), space$low), space$high)
-        ps_to_theta(space, vals)
-      })
+    if (wave > 0L) {
+      sdv <- .abc_kernel_sd(space, particles, weights)
+      proposals <- .abc_propose(space, particles, weights, sdv, n_particles * oversample)
     }
+    candidates <- lapply(seq_len(nrow(proposals)), function(i) ps_to_theta(space, proposals[i, ]))
     results <- score_results(candidates)
     scores <- vapply(results, function(r) if (is.finite(r$score)) r$score else Inf, numeric(1))
     finite <- scores[is.finite(scores)]
@@ -380,12 +420,21 @@ run_abc_smc <- function(cfg, score_results, space, progress = TRUE) {
         "Inspect the spawn manifest and per-run DSSAT errors."
       ), call. = FALSE)
     }
-    eps <- as.numeric(quantile(finite, q, names = FALSE))
+    eps <- as.numeric(quantile(finite, min(max(q, 0), 1), names = FALSE))
     if (length(thresholds)) eps <- min(eps, tail(thresholds, 1))
-    keep <- which(scores <= eps)
-    if (length(keep) < max(8L, n_particles %/% 4L)) keep <- order(scores)[seq_len(min(length(scores), n_particles))]
-    keep <- keep[order(scores[keep])][seq_len(min(length(keep), n_particles))]
-    accepted <- candidates[keep]; accepted_scores <- scores[keep]; thresholds <- c(thresholds, eps)
+    ranked <- order(scores)
+    ranked <- ranked[is.finite(scores[ranked])]
+    # The configured start point is not a draw from the prior.
+    if (wave == 0L && length(ranked) > 1L) ranked <- ranked[ranked != 1L]
+    keep <- ranked[scores[ranked] <= eps]
+    if (length(keep) < min_accept) keep <- head(ranked, max(min_accept, n_particles))
+    keep <- head(keep, n_particles)
+    eps <- scores[tail(keep, 1)]   # the tolerance the kept particles really met
+    accepted_x <- proposals[keep, , drop = FALSE]
+    weights <- if (wave == 0L) rep(1 / length(keep), length(keep)) else
+      .abc_importance_weights(space, accepted_x, particles, weights, sdv)
+    particles <- accepted_x; thresholds <- c(thresholds, eps)
+    final_ids <- sid + keep - 1L
     keep_set <- keep
     for (i in seq_along(candidates)) {
       obj_results[[as.character(sid)]] <- results[[i]]
@@ -403,8 +452,8 @@ run_abc_smc <- function(cfg, score_results, space, progress = TRUE) {
   }
   if ("accepted" %in% names(design)) design$accepted <- as.logical(design$accepted)
   design$weight <- 0.0
-  final <- design[design$wave == max(design$wave) & as.logical(design$accepted), , drop = FALSE]
-  if (nrow(final) > 0) design$weight[design$wave == max(design$wave) & as.logical(design$accepted)] <- 1.0 / nrow(final)
+  design$weight[match(final_ids, design$sample_id)] <- weights
+  final <- design[design$sample_id %in% final_ids, , drop = FALSE]
   valid <- which(is.finite(design$score))
   if (!length(valid)) {
     stop(paste(
@@ -417,7 +466,7 @@ run_abc_smc <- function(cfg, score_results, space, progress = TRUE) {
   best <- obj_results[[as.character(best_sample_id)]]
   structure(list(design = design, behavioural = final, best_theta = best_theta,
                  best_sample_id = best_sample_id, threshold = tail(thresholds, 1),
-                 ess = nrow(final), obj_results = obj_results, best = best,
+                 ess = 1.0 / sum(weights^2), obj_results = obj_results, best = best,
                  thresholds = thresholds, initial_design = init), class = "abc_smc_result")
 }
 
@@ -432,13 +481,17 @@ apply_identifiability_gate <- function(cfg, result, max_sd_ratio = NULL, protect
   for (group in names(out$parameters)) {
     params <- out$parameters[[group]]; if (!is.list(params)) next
     for (name in names(params)) if (name %in% weak && !(params[[name]]$role %in% protect_roles)) {
-      out$parameters[[group]][[name]]$active <- FALSE; frozen <- c(frozen, name)
+      out$parameters[[group]][[name]] <- .freeze_parameter(params[[name]]); frozen <- c(frozen, name)
     }
   }
   list(cfg = out, diagnostics = diag, frozen = frozen)
 }
 
 #' Rank candidate next observations by a posterior-spread proxy.
+#'
+#' Needs residuals from at least two evaluated samples (GLUE keeps only the best
+#' one unless `diagnostics$keep_all_objectives` is TRUE); otherwise the utility is
+#' NA. Mirrors sparse.py:recommend_observations.
 #' @export
 recommend_observations <- function(result, candidates = NULL) {
   cfg <- result$cfg
@@ -448,17 +501,31 @@ recommend_observations <- function(result, candidates = NULL) {
     candidates <- lapply(vars, function(v) list(variable = v))
   }
   rows <- list()
+  design <- result$design
+  weight_of <- function(sid) {
+    if (is.null(design) || !all(c("sample_id", "weight") %in% names(design))) return(1.0)
+    w <- design$weight[match(as.numeric(sid), design$sample_id)]
+    if (length(w) && is.finite(w)) w else 0.0
+  }
   for (cand in candidates) {
-    uv <- cand$variable; sims <- numeric(0); sigmas <- numeric(0)
-    for (ores in result$obj_results) {
-      resid <- ores$residuals
+    uv <- cand$variable; sims <- numeric(0); sigmas <- numeric(0); weights <- numeric(0)
+    for (sid in names(result$obj_results)) {
+      resid <- result$obj_results[[sid]]$residuals
       if (is.null(resid) || nrow(resid) == 0 || !(uv %in% resid$user_var)) next
       g <- resid[resid$user_var == uv, , drop = FALSE]
-      sims <- c(sims, mean(g$sim)); sigmas <- c(sigmas, mean(g$sigma))
+      sims <- c(sims, mean(g$sim)); sigmas <- c(sigmas, mean(g$sigma)); weights <- c(weights, weight_of(sid))
     }
-    utility <- if (length(sims) >= 2) var(sims) / max(mean(sigmas)^2, 1e-12) else 1.0
+    utility <- if (length(sims) >= 2) {
+      w <- if (sum(weights) > 0) weights / sum(weights) else rep(1 / length(sims), length(sims))
+      sum(w * (sims - sum(w * sims))^2) / max(mean(sigmas, na.rm = TRUE)^2, 1e-12)
+    } else NA_real_
     rows[[length(rows) + 1L]] <- as.data.frame(c(cand, list(utility = utility, available_samples = length(sims))), stringsAsFactors = FALSE)
   }
   out <- do.call(rbind, rows)
+  if (!is.null(out) && all(is.na(out$utility))) {
+    warning("recommend_observations needs residuals from at least two parameter sets; ",
+            "set diagnostics.keep_all_objectives: true and recalibrate. ",
+            "Utilities are returned as NA.", call. = FALSE)
+  }
   out[order(-out$utility), , drop = FALSE]
 }

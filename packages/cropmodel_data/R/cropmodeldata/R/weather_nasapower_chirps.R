@@ -160,7 +160,7 @@
   for (i in seq_len(nrow(shapefile))) {
     latitude  <- lats[i]; longitude <- lons[i]; point_id <- ids[i]
     output_file <- file.path(output_dir, sprintf("%s.WTH", point_id))
-    if (is_wth_valid(output_file, start_date=as.Date(start_date_str), end_date=as.Date(end_date_str), required_columns=c("SRAD", "TMAX", "TMIN", "RAIN"))) next
+    if (.weather_file_current(output_file, start_date_str, end_date_str)) next
 
     tryCatch({
       weather_data <- .hybrid_cached_power(output_dir, point_id, latitude, longitude, start_date_str, end_date_str)
@@ -204,7 +204,9 @@
         sprintf("CHIRPS(%s) where available, %d days; NASA-POWER otherwise", res, n_chirps)
       else "NASA-POWER (CHIRPS unavailable here)"
 
-      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str, allow_temperature_inversion = TRUE)
+      trimmed <- .weather_trim_latency(weather_data, end_date_str)
+      weather_data <- trimmed$data
+      weather_validate_daily_forcing(weather_data, start_date_str, trimmed$end, allow_temperature_inversion = TRUE)
       weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
       tav <- mean(weather_data$TAVG, na.rm = TRUE)
       monthly_temps <- weather_data %>% dplyr::group_by(YEAR, MM) %>%
@@ -244,7 +246,9 @@ process_weather_nasapower_chirps <- function(shapefile, start_year, end_year,
     timeout = NULL, chunk_size = 128L) {
   if (length(chunk_size) != 1L || !is.finite(chunk_size) || chunk_size < 1L || chunk_size != floor(chunk_size))
     stop("chunk_size must be a positive integer")
-  pending <- which(!file.exists(file.path(output_dir, paste0(shapefile[[id_col]], ".WTH"))))
+  last_day <- if (end_year == as.integer(format(Sys.Date(), "%Y"))) Sys.Date() - 2 else as.Date(paste0(end_year, "-12-31"))
+  pending <- which(!vapply(file.path(output_dir, paste0(shapefile[[id_col]], ".WTH")), .weather_file_current,
+                           logical(1), start = paste0(start_year, "-01-01"), end = last_day))
   checked <- new.env(parent = emptyenv())
   for (batch in split(pending, ceiling(seq_along(pending) / chunk_size))) {
     .process_weather_nasapower_chirps_batch(shapefile[batch, , drop = FALSE], start_year, end_year,

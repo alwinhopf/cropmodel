@@ -88,7 +88,7 @@
       sim_value <- obs_value + missing_penalty
     }
     raw_sigma <- if ("sigma" %in% names(obs_row)) suppressWarnings(as.numeric(obs_row$sigma)) else NA_real_
-    sigma <- if (!is.na(raw_sigma) && raw_sigma > 0) raw_sigma else cropmodelcalibration::adapter_sigma(user_var, obs_value, cfg)
+    sigma <- if (!is.na(raw_sigma) && raw_sigma > 0) max(raw_sigma, .obj_error_floor(user_var, cfg)) else cropmodelcalibration::adapter_sigma(user_var, obs_value, cfg)
     raw_weight <- if ("weight" %in% names(obs_row)) suppressWarnings(as.numeric(obs_row$weight)) else NA_real_
     weight <- if (!is.na(raw_weight)) raw_weight else as.numeric(weights[[user_var]] %||% 1.0)
     resid_val <- sim_value - obs_value

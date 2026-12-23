@@ -205,12 +205,12 @@ def test_planting_dates_from_obs():
 def test_folds_and_staging():
     from cropmodel_calibration.orchestrator import _make_folds, _apply_staging, _year_key, _site_key
     exps = ["YUKU2101", "YUKU2201", "YUFE2101"]
-    assert _year_key("YUKU2101") == "21"
+    assert _year_key("YUKU2101") == "2021"
     assert _site_key("YUKU2101") == "YUKU"
     loeo = _make_folds(exps, "loeo", 42)
     assert len(loeo) == 3
     years = dict(_make_folds(exps, "year", 42))
-    assert set(years) == {"year_21", "year_22"}             # YUKU2101/YUFE2101 vs YUKU2201
+    assert set(years) == {"year_2021", "year_2022"}           # YUKU2101/YUFE2101 vs YUKU2201
 
     cfg = {"method": {"staging": {"freeze_groups": ["genetic_ecotype"], "freeze_params": ["XFRT"]}},
            "parameters": {

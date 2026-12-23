@@ -199,6 +199,17 @@ def test_ninety_five_percent_is_not_full_completion(sequence, monkeypatch):
     assert report['status'] == 'INCOMPLETE' and report['successful_points'] == 19
 
 
+def test_result_header_covers_every_column(sequence, monkeypatch):
+    work, _, meta, _ = sequence
+    rows = {'00000001': [{'point_id': '00000001', 'yield': 1}],
+            '00000002': [{'point_id': '00000002', 'yield': 2, 'n2o': 3}]}
+    monkeypatch.setattr(worker, 'checkpoint_valid', lambda path, meta, point: {'rows': rows[point]})
+    worker.consolidate(work, meta, list(rows), [(p, True, 'completed') for p in rows])
+    written = pd.read_csv(work / 'results' / meta['output_name'])
+    assert list(written) == ['point_id', 'yield', 'n2o']
+    assert pd.isna(written['n2o'][0]) and written['n2o'][1] == 3
+
+
 def test_signed_soc_delta_of_minus_99_is_preserved_not_masked_as_sentinel(sequence):
     work, summary, meta, spatial = sequence
     summary.to_csv(work / 'summary.csv', index=False)
