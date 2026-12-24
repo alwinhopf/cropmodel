@@ -179,6 +179,9 @@ def run_smc_pf(cfg: dict, progress: bool = True) -> SmcResult:
               f"({len(unique_dates)} time-series dates, {len(scalar_vars)} end-of-season "
               f"scalar variables).", flush=True)
 
+    reject_missing = str((cfg.get("objective", {}) or {}).get(
+        "missing_simulation_policy", "penalize")).lower() == "reject"
+
     # Helper: log-likelihood contribution of one step for a residual table.
     def compute_loglik_contrib(resid_df: pd.DataFrame, step: dict) -> float:
         if resid_df.empty:
@@ -190,7 +193,9 @@ def run_smc_pf(cfg: dict, progress: bool = True) -> SmcResult:
         sub = resid_df[mask]
         if sub.empty:
             return 0.0
-        return float(-0.5 * np.sum(((sub["resid"] / sub["sigma"]) ** 2) * sub["weight"]))
+        if reject_missing and "missing_simulation" in sub and sub["missing_simulation"].any():
+            return -1e10
+        return float(-0.5 * np.sum(obj.pointwise_loss(sub, cfg) * sub["weight"]))
 
     # Accumulated log-likelihoods for each particle
     loglik_accum = np.array([p["loglik"] for p in particles], dtype=float)

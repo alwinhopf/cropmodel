@@ -555,13 +555,16 @@ run_smc_pf <- function(cfg, progress = TRUE) {
     lapply(sort(unique_dates), function(d) list(date = as.Date(d), var = NULL, label = d)),
     lapply(sort(scalar_vars), function(v) list(date = as.Date(NA), var = v, label = paste0("scalar:", v)))
   )
+  reject_missing <- identical(tolower(as.character(.cfg_get(.cfg_get(cfg, "objective", list()),
+                                                             "missing_simulation_policy", "penalize"))), "reject")
   loglik_contrib <- function(resid_df, step) {
     if (nrow(resid_df) == 0) return(-1e10)
     mask <- if (is.null(step$var)) (!is.na(resid_df$date) & resid_df$date == step$date)
             else (is.na(resid_df$date) & resid_df$user_var == step$var)
     sub <- resid_df[mask, , drop = FALSE]
     if (nrow(sub) == 0) return(0.0)
-    -0.5 * sum(((sub$resid / sub$sigma)^2) * sub$weight)
+    if (reject_missing && "missing_simulation" %in% names(sub) && any(sub$missing_simulation %in% TRUE)) return(-1e10)
+    -0.5 * sum(.pointwise_loss(sub, cfg) * sub$weight)
   }
   loglik_accum <- vapply(particles, function(p) p$loglik, numeric(1))
   n_dim <- length(space$names); default_c <- 2.38 / sqrt(max(n_dim, 1))
@@ -585,7 +588,12 @@ run_smc_pf <- function(cfg, progress = TRUE) {
     for (name in names(parent)) {
       spec <- Find(function(s) s$name == name, space$specs)
       lo <- as.numeric(spec$min); hi <- as.numeric(spec$max)
-      mutated[[name]] <- min(max(parent[[name]] + rnorm(1, 0, sd[[name]]), lo), hi)
+      # Reflect at the bounds: clipping piles proposals up on them and is not symmetric.
+      width <- hi - lo
+      mutated[[name]] <- if (width <= 0) lo else {
+        y <- (parent[[name]] + rnorm(1, 0, sd[[name]]) - lo) %% (2 * width)
+        lo + if (y <= width) y else 2 * width - y
+      }
     }
     mutated
   }

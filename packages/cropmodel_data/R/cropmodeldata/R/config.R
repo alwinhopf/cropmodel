@@ -25,6 +25,14 @@
   base
 }
 
+# YAML 1.1 reads a bare `n` or `y` as a logical, so `yaml::read_yaml()` turns the key
+# `n:` into `FALSE` and the setting is lost. PyYAML keeps both as text; match it.
+.cropmodeldata_read_yaml <- function(path) {
+  keep_letter <- function(letter, value) function(x) if (tolower(x) == letter) x else value
+  yaml::read_yaml(path, handlers = list(
+    "bool#yes" = keep_letter("y", TRUE), "bool#no" = keep_letter("n", FALSE)))
+}
+
 .cropmodeldata_load_config <- function(refresh = FALSE) {
   if (!refresh && exists("config", envir = .cropmodeldata_config_cache, inherits = FALSE)) {
     return(get("config", envir = .cropmodeldata_config_cache))
@@ -33,7 +41,7 @@
   for (candidate in .cropmodeldata_config_candidates()) {
     if (!file.exists(candidate)) next
     if (requireNamespace("yaml", quietly = TRUE)) {
-      next_cfg <- yaml::read_yaml(candidate)
+      next_cfg <- .cropmodeldata_read_yaml(candidate)
       if (is.null(next_cfg)) next_cfg <- list()
       cfg <- .cropmodeldata_deep_merge(cfg, next_cfg)
       next

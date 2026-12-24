@@ -18,6 +18,27 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
 - The DSSAT evaluation cache now hashes the whole calibration package (schema 5),
   so existing caches are rebuilt once.
 
+- **(results)** SMC-PF step weights use the same likelihood as `score`, including
+  the missing-simulation policy; a missing output previously entered as a
+  synthetic residual. Re-run SMC calibrations.
+- **(results)** R SMC moves reflect at the parameter bounds, as Python does.
+  Clipping piled particles up on the bounds.
+- **(results)** ES-MDA treats a missing simulation as missing and applies its
+  +10 sigma penalty instead of using `obs + 1000`.
+- **(results)** R configs keep parameters named `n` or `y`. YAML 1.1 read those
+  keys as FALSE/TRUE, so van Genuchten `n:` was dropped without a message.
+- History matching warns when no candidate meets the implausibility cutoff and
+  records `n_passed_cutoff` and `cutoff_used`. R now honours `refocus_quantile`
+  and `pad_frac`.
+- `lhs` is an R `Imports` dependency: the default designs need it.
+
+### Gridded workflow
+- **(results)** The cropland mask keeps cropland, other land and "no data" apart
+  (Python nodata is now 255, not 0; R masks cells outside the boundary). Coarse
+  cells previously got cropland fractions near 1.0 in Python and too low at state
+  borders in R. Delete saved cropland rasters and grids, then rebuild them.
+- Result files that cannot be read are reported instead of skipped silently.
+
 ### Weather inputs
 - **(results)** TAV/AMP in every DSSAT `.WTH` writer (Python and R) use one
   definition that ignores partial first/last years. Previously a series from

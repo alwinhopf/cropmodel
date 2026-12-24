@@ -9,6 +9,7 @@ posterior, which is common for new DSSAT cultivars and analog species.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -77,10 +78,20 @@ def run_history_matching(cfg: dict, score_results, space, *, progress: bool = Tr
             )
         impl = np.array([_implausibility(r, mode) for r in results], dtype=float)
         nroy_mask = impl <= cutoff
+        # Members that genuinely pass the cutoff. When there are none the search still
+        # refocuses on the least implausible ones, but they stay ruled out: say so.
+        n_passed = int(nroy_mask.sum())
+        cutoff_used = cutoff
         if not nroy_mask.any() and np.isfinite(impl).any():
             finite = impl[np.isfinite(impl)]
             adaptive = float(np.quantile(finite, min(max(refocus_quantile, 0.0), 1.0)))
             nroy_mask = impl <= adaptive
+            cutoff_used = adaptive
+            warnings.warn(
+                f"History matching wave {wave + 1}: no candidate met the implausibility cutoff "
+                f"{cutoff:g} (lowest {finite.min():.3g}). Keeping those up to {adaptive:.3g} to "
+                "refocus; this is not a plausible region. Check the error model, model "
+                "discrepancy and parameter ranges.", RuntimeWarning, stacklevel=2)
         for i, (theta, res) in enumerate(zip(thetas, results)):
             obj_results[sid] = res
             all_rows.append({"sample_id": sid, "wave": wave, **theta,
@@ -91,6 +102,7 @@ def run_history_matching(cfg: dict, score_results, space, *, progress: bool = Tr
             sid += 1
         nroy = design.loc[nroy_mask]
         wave_info.append({"wave": wave, "n": len(design), "nroy": int(nroy_mask.sum()),
+                          "n_passed_cutoff": n_passed, "cutoff_used": float(cutoff_used),
                           "low": low.copy(), "high": high.copy()})
         if progress:
             print(f"  history wave {wave+1}/{waves}: NROY {int(nroy_mask.sum())}/{len(design)}", flush=True)

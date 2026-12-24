@@ -58,7 +58,12 @@ def _obs_vectors(results, names_key="user_var"):
             weight = max(weight, 1e-12)
             # ES-MDA uses an observation-error covariance; objective weights are
             # equivalent to shrinking sigma by sqrt(weight).
-            m[key] = (float(row["sim"]), float(row["obs"]),
+            # A missing simulation carries a synthetic obs+1000 value. Leave it NaN so
+            # the update applies its own bounded penalty instead of letting that value
+            # dominate the ensemble covariance.
+            missing = row.get("missing_simulation", False)
+            sim = np.nan if not pd.isna(missing) and bool(missing) else float(row["sim"])
+            m[key] = (sim, float(row["obs"]),
                       float(row["sigma"]) / np.sqrt(weight))
         per_member.append(m)
 

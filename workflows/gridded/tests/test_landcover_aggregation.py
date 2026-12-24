@@ -37,3 +37,37 @@ def test_missing_pixels_and_edge_blocks_are_kept(tmp_path):
     assert cells[(1000, 4000)] == pytest.approx(2 / 3)      # mean of the three valid pixels
     assert cells[(5000, 0)] == 0                            # corner block of a single pixel
     assert cells[(5000, 4000)] == 1
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, SCRIPT.with_name(name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_mask_then_grid_keeps_partial_cropland_fractions(tmp_path):
+    """The two documented steps in sequence: other land counts, land outside does not."""
+    from shapely.geometry import box
+
+    landcover = np.full((40, 40), 41, dtype=np.uint8)
+    landcover[:, 10:20] = 82                      # columns 10-19 cropland
+    landcover[::2, 20:30] = 82                    # columns 20-29 half cropland
+    source = tmp_path / "landcover.tif"
+    with rasterio.open(source, "w", driver="GTiff", height=40, width=40, count=1, dtype="uint8",
+                       crs="EPSG:5070", transform=from_origin(0, 4000, 100, 100), nodata=250) as dst:
+        dst.write(landcover, 1)
+    # The state ends halfway through the second row of cells (y = 2500).
+    gpd.GeoDataFrame({"NAME": ["Iowa"], "STUSPS": ["IA"]}, geometry=[box(0, 2500, 4000, 4000)],
+                     crs="EPSG:5070").to_file(tmp_path / "states.shp")
+    mask = tmp_path / "mask.tif"
+    _load("landcover_raster").clip_landcover_to_states(
+        str(source), str(tmp_path / "states.shp"), ["Iowa"], [82], str(tmp_path), str(mask),
+        write_per_state=False)
+    _load("landcover_raster_to_gridpoints").raster_to_cropland_points(
+        str(mask), str(tmp_path), str(tmp_path / "all.shp"), str(tmp_path / "filtered.shp"),
+        grid_resolution_m=1000)
+    everything = gpd.read_file(tmp_path / "all.shp")
+    fractions = [round(float(v), 6) for v in everything.crop_prop]
+    assert fractions == [0, 1, 0.5, 0] + [0, 1, 0.6, 0]      # 3 of 5 rows in the lower half cells
+    assert len(gpd.read_file(tmp_path / "filtered.shp")) == 4

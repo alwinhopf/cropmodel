@@ -24,12 +24,12 @@ Imports:
     digest,
     posterior,
     filelock,
+    lhs,
     stats,
     tools,
     utils
 Suggests:
     ggplot2,
-    lhs,
     randtoolbox,
     sensitivity,
     DEoptim,

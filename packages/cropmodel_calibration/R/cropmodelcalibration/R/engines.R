@@ -767,7 +767,10 @@ run_es_mda <- function(cfg, score_results, space, progress = TRUE) {
         weight <- if ("weight" %in% names(rd)) suppressWarnings(as.numeric(rd$weight[i])) else 1
         if (!is.finite(weight)) weight <- 1
         weight <- max(weight, 1e-12)
-        c(sim = rd$sim[i], obs = rd$obs[i], sigma = rd$sigma[i] / sqrt(weight))
+        # A missing simulation carries a synthetic obs+1000 value; leave it NA so the
+        # update applies its own bounded penalty.
+        sim <- if ("missing_simulation" %in% names(rd) && isTRUE(as.logical(rd$missing_simulation[i]))) NA_real_ else rd$sim[i]
+        c(sim = sim, obs = rd$obs[i], sigma = rd$sigma[i] / sqrt(weight))
       }), keys)
     })
     common <- NULL

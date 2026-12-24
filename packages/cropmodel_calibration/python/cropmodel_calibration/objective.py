@@ -159,6 +159,22 @@ def _weighted_loss(resid: pd.DataFrame, cfg: dict) -> pd.Series:
     return pd.Series(_standardized_loss(z, cfg), index=resid.index)
 
 
+def pointwise_loss(resid: pd.DataFrame, cfg: dict) -> pd.Series:
+    """Loss of every residual row under the configured likelihood.
+
+    Rows without a simulated value get at least the configured standardized
+    penalty. ``score`` and the sequential SMC filter share this definition, so a
+    particle is weighted by the likelihood that its final score reports.
+    """
+    loss = _weighted_loss(resid, cfg)
+    missing = resid.get("missing_simulation", pd.Series(False, index=resid.index)).astype(bool)
+    if missing.any():
+        penalty = float((cfg.get("objective", {}) or {}).get(
+            "missing_simulation_standardized_penalty", 1000.0))
+        loss[missing] = np.maximum(loss[missing], penalty ** 2)
+    return loss
+
+
 def _group_loss(group: pd.DataFrame, cfg: dict) -> float:
     """Aggregate standardized point losses for one output variable.
 
@@ -626,7 +642,7 @@ def score(results: dict, obs_table: pd.DataFrame, cfg: dict) -> ObjectiveResult:
     wts = cfg.get("objective", {}).get("weights", {}) or {}
 
     resid = resid.copy()
-    resid["_loss"] = _weighted_loss(resid, cfg)
+    resid["_loss"] = pointwise_loss(resid, cfg)
     failed_spawns = [
         exp for exp, result in results.items()
         if str(getattr(result, "status", "")).lower() == "error"
@@ -644,16 +660,6 @@ def score(results: dict, obs_table: pd.DataFrame, cfg: dict) -> ObjectiveResult:
             residuals=resid,
             per_var=_metrics_by(resid, "user_var"),
             per_exp_var=pd.DataFrame(),
-        )
-    if missing_mask.any():
-        standardized_penalty = float(
-            (cfg.get("objective", {}) or {}).get(
-                "missing_simulation_standardized_penalty", 1000.0
-            )
-        )
-        resid.loc[missing_mask, "_loss"] = np.maximum(
-            resid.loc[missing_mask, "_loss"],
-            standardized_penalty ** 2,
         )
     loglik = float(-0.5 * np.sum(resid["_loss"] * resid["weight"]))
 

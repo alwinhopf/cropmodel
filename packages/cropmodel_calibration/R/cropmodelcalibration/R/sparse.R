@@ -280,6 +280,8 @@ run_history_matching <- function(cfg, score_results, space, progress = TRUE) {
   mode <- tolower(as.character(.cfg_get(hcfg, "implausibility", "max_z")))
   sampler <- .sparse_sampler_engine(.cfg_get(hcfg, "sampler", "lhs"))
   seed <- as.integer(.cfg_get(cfg$calibrator, "seed", 42))
+  refocus_quantile <- as.numeric(.cfg_get(hcfg, "refocus_quantile", 0.9))
+  pad_frac <- as.numeric(.cfg_get(hcfg, "pad_frac", 0.10))
   low <- space$low; high <- space$high
   rows <- list(); obj_results <- list(); sid <- 0L; wave_info <- list()
   for (wave in seq_len(waves) - 1L) {
@@ -303,7 +305,18 @@ run_history_matching <- function(cfg, score_results, space, progress = TRUE) {
     }
     impl <- vapply(results, .implausibility, numeric(1), mode = mode)
     nroy <- impl <= cutoff
-    if (!any(nroy) && any(is.finite(impl))) nroy <- impl <= as.numeric(quantile(impl[is.finite(impl)], 0.9, names = FALSE))
+    # Candidates that genuinely pass the cutoff. When there are none the search still
+    # refocuses on the least implausible ones, but they stay ruled out: say so.
+    n_passed <- sum(nroy); cutoff_used <- cutoff
+    if (!any(nroy) && any(is.finite(impl))) {
+      finite <- impl[is.finite(impl)]
+      cutoff_used <- as.numeric(quantile(finite, min(max(refocus_quantile, 0), 1), names = FALSE))
+      nroy <- impl <= cutoff_used
+      warning(sprintf(paste("History matching wave %d: no candidate met the implausibility cutoff %g (lowest %.3g).",
+                            "Keeping those up to %.3g to refocus; this is not a plausible region.",
+                            "Check the error model, model discrepancy and parameter ranges."),
+                      wave + 1L, cutoff, min(finite), cutoff_used), call. = FALSE)
+    }
     for (i in seq_along(thetas)) {
       obj_results[[as.character(sid)]] <- results[[i]]
       rows[[length(rows) + 1L]] <- c(list(sample_id = sid, wave = wave), thetas[[i]],
@@ -312,13 +325,13 @@ run_history_matching <- function(cfg, score_results, space, progress = TRUE) {
                                           implausibility = impl[i], nroy = nroy[i]))
       sid <- sid + 1L
     }
-    wave_info[[length(wave_info) + 1L]] <- list(wave = wave, n = nrow(design), nroy = sum(nroy), low = low, high = high)
+    wave_info[[length(wave_info) + 1L]] <- list(wave = wave, n = nrow(design), nroy = sum(nroy), n_passed_cutoff = n_passed, cutoff_used = cutoff_used, low = low, high = high)
     if (isTRUE(progress)) message(sprintf("  history wave %d/%d: NROY %d/%d", wave + 1L, waves, sum(nroy), nrow(design)))
     if (!any(nroy)) break
     nr <- design[nroy, , drop = FALSE]
     span <- pmax(apply(nr, 2, max) - apply(nr, 2, min), 1e-12)
-    low <- pmax(space$low, apply(nr, 2, min) - 0.10 * span)
-    high <- pmin(space$high, apply(nr, 2, max) + 0.10 * span)
+    low <- pmax(space$low, apply(nr, 2, min) - pad_frac * span)
+    high <- pmin(space$high, apply(nr, 2, max) + pad_frac * span)
   }
   design <- do.call(rbind, lapply(rows, function(r) as.data.frame(r, stringsAsFactors = FALSE)))
   for (cc in c("sample_id", "wave", "score", "loglik", "n_obs", "implausibility")) {

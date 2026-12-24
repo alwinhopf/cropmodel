@@ -6,6 +6,7 @@ import math
 import subprocess
 import sys
 import platform
+import warnings
 import shutil
 import sys
 import tempfile
@@ -804,7 +805,11 @@ def _read_csv_safe(path: str) -> Optional[pd.DataFrame]:
         for c in text_cols & set(df.columns):
             df[c] = df[c].astype(str).str.strip()
         return df if not df.empty else None
-    except Exception:
+    except pd.errors.EmptyDataError:
+        return None
+    except Exception as exc:
+        warnings.warn(f"Could not read DSSAT output {path}; its values are left missing: "
+                      f"{type(exc).__name__}: {exc}", RuntimeWarning, stacklevel=2)
         return None
 
 def _merge_supplemental(point_dir: str, master_runs: pd.DataFrame) -> pd.DataFrame:

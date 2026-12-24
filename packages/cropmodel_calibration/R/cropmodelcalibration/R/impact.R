@@ -150,7 +150,7 @@ run_impact_atlas <- function(config, output_dir = NULL,
   } else {
     config_path <- as.character(config)
     if (requireNamespace("yaml", quietly = TRUE) && file.exists(config_path)) {
-      cfg_obj <- yaml::read_yaml(config_path)
+      cfg_obj <- .read_config_yaml(config_path)
       if (is.null(cfg_obj)) cfg_obj <- list()
     }
   }

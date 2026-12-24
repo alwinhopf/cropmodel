@@ -107,3 +107,10 @@ def test_build_result_rows_schema_complete():
     assert res.loc[0, "soil_organic_carbon_delta_kg_C_ha"] == 10.0
     assert res.loc[0, "cumulative_net_co2_emissions_kg_CO2_ha"] == 120 * (44.0 / 12.0)
     assert res.loc[0, "output_metric_schema"] == 2
+
+
+def test_unreadable_output_is_reported_not_silently_dropped(tmp_path):
+    path = tmp_path / "soilorg.csv"
+    path.write_text('RUN,SOMCT\n1,"2\n', encoding="utf-8")
+    with pytest.warns(RuntimeWarning, match="soilorg.csv"):
+        assert engine._read_csv_safe(str(path)) is None

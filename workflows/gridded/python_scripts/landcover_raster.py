@@ -2,11 +2,11 @@
 # Python port of landcover_raster.R
 #
 # Clips a national landcover raster (NLCD or CDL) to a set of US states and
-# produces a binary cropland mask (1 = cropland, 0 = everything else).
+# produces a cropland mask (1 = cropland, 0 = other land, nodata = outside).
 # The mask is the input for landcover_raster_to_gridpoints.py.
 #
 # Run from the project root:
-#   python py_scripts/landcover_raster.py
+#   python python_scripts/landcover_raster.py
 # Or import and call clip_landcover_to_states() from dssat_main_pipeline.py.
 #
 # Download NLCD: https://www.mrlc.gov/data
@@ -30,6 +30,8 @@ except ImportError as exc:
         f"Missing required packages: {exc}\n"
         "Install with: pip install rasterio fiona shapely geopandas"
     )
+
+MASK_NODATA = 255
 
 # -----------------------
 # STATE LOOKUP TABLE
@@ -142,7 +144,7 @@ def clip_landcover_to_states(
         geom_json = [mapping(geom_union)]
         with rasterio.open(input_raster) as src:
             try:
-                arr, tf = rio_mask(src, geom_json, crop=True, nodata=0,
+                arr, tf = rio_mask(src, geom_json, crop=True, filled=False,
                                    all_touched=False)
             except Exception as exc:
                 print(f"  Skipping {tag}: {exc}")
@@ -154,13 +156,15 @@ def clip_landcover_to_states(
                 "width":  arr.shape[2],
                 "transform": tf,
                 "dtype": "uint8",
-                "nodata": 0,
+                "nodata": MASK_NODATA,
                 "count": 1,
                 "compress": "lzw",
             })
-            # Binary mask: 1 if pixel value is in cropland_values, else 0
-            binary = np.isin(arr[0], cropland_values).astype(np.uint8)
-            binary[arr[0] == src.nodata if src.nodata is not None else False] = 0
+            # 1 = cropland, 0 = other land, MASK_NODATA = outside the region or no
+            # data. 0 must stay a real value: the grid step averages it into the
+            # cropland fraction, so storing it as nodata would drop that land.
+            binary = np.isin(arr.data[0], cropland_values).astype(np.uint8)
+            binary[np.ma.getmaskarray(arr)[0]] = MASK_NODATA
 
         with rasterio.open(out_path, "w", **meta) as dst:
             dst.write(binary, 1)

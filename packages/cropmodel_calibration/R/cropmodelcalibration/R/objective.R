@@ -128,6 +128,19 @@ metrics <- function(obs, sim) {
   z^2
 }
 
+# Loss of every residual row under the configured likelihood; rows without a
+# simulated value get at least the standardized penalty. Shared by score() and the
+# SMC filter. Mirrors objective.py:pointwise_loss.
+.pointwise_loss <- function(resid, cfg) {
+  loss <- .standardized_loss(resid$resid / resid$sigma, cfg)
+  missing <- if ("missing_simulation" %in% names(resid)) resid$missing_simulation %in% TRUE else rep(FALSE, nrow(resid))
+  if (any(missing)) {
+    penalty <- as.numeric(.cfg_get(.cfg_get(cfg, "objective", list()), "missing_simulation_standardized_penalty", 1000))
+    loss[missing] <- pmax(loss[missing], penalty^2)
+  }
+  loss
+}
+
 .group_loss <- function(group, cfg) {
   loss <- as.numeric(group$`_loss`)
   weights <- if ("weight" %in% names(group)) as.numeric(group$weight) else rep(1.0, length(loss))
@@ -521,7 +534,7 @@ score <- function(results, obs_table, cfg) {
   wts <- if (!is.null(cfg$objective$weights)) cfg$objective$weights else list()
   w <- function(uv) if (!is.null(wts[[uv]])) as.numeric(wts[[uv]]) else 1.0
 
-  resid$`_loss` <- .standardized_loss(resid$resid / resid$sigma, cfg)
+  resid$`_loss` <- .pointwise_loss(resid, cfg)
   failed <- any(vapply(results, function(r) identical(r$status, "error"), logical(1)))
   missing <- if ("missing_simulation" %in% names(resid)) resid$missing_simulation else rep(FALSE, nrow(resid))
   policy <- .cfg_get(.cfg_get(cfg, "objective", list()), "missing_simulation_policy", "penalize")
@@ -529,10 +542,6 @@ score <- function(results, obs_table, cfg) {
     return(structure(list(score = Inf, loglik = -Inf, residuals = resid,
                          per_var = lapply(split(resid, resid$user_var), .metrics_real),
                          per_exp_var = data.frame()), class = "objective_result"))
-  }
-  if (any(missing)) {
-    penalty <- .cfg_get(.cfg_get(cfg, "objective", list()), "missing_simulation_standardized_penalty", 1000)
-    resid$`_loss`[missing] <- pmax(resid$`_loss`[missing], penalty^2)
   }
   loglik <- -0.5 * sum(resid$`_loss` * resid$weight)
 

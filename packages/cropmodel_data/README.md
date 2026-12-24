@@ -668,3 +668,15 @@ Acceptance policy `physical-inputs-v2` uses `MAX_RAIN_MM=1000.0`. Existing flatl
 checks remain informational and are not rejection criteria; the physical audit
 has no mineral-particle-density porosity rejection to relax for organic/clay soils.
 The unrelated legacy recovery script is not the reusable entry point.
+
+## Comparing soil sources
+
+Yield differences between `soil_source` settings are not only differences in soil
+data. The writers also use different conventions:
+
+- POLARIS and SoilGrids profiles use fixed `SALB`, `SLU1`, `SLDR` and `SLRO`, and a
+  root growth factor (`SRGF`) that falls exponentially with depth.
+- SSURGO and Alderman profiles compute the surface values and use `SRGF = 1.0`.
+
+State this when reporting a soil-source effect, or give every source the same
+surface values and root profile before comparing them.

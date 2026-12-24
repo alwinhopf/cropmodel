@@ -106,6 +106,14 @@
   out
 }
 
+# YAML 1.1 reads a bare `n` or `y` as a logical, so `yaml::read_yaml()` turns the key
+# `n:` into `FALSE` and the setting is lost. PyYAML keeps both as text; match it.
+.read_config_yaml <- function(path) {
+  keep_letter <- function(letter, value) function(x) if (tolower(x) == letter) x else value
+  yaml::read_yaml(path, handlers = list(
+    "bool#yes" = keep_letter("y", TRUE), "bool#no" = keep_letter("n", FALSE)))
+}
+
 #' Load a config YAML, merge defaults, apply env overrides, and validate.
 #'
 #' @param path Path to a YAML configuration file.
@@ -114,7 +122,7 @@
 #' @return A nested list (the merged config), with `_config_path` recorded.
 #' @export
 load_config <- function(path, validate = TRUE) {
-  user <- yaml::read_yaml(path)
+  user <- .read_config_yaml(path)
   if (is.null(user)) user <- list()
   cfg <- .deep_merge(.dssatcal_defaults(), user)
 

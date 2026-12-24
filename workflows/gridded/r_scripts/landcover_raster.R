@@ -6,7 +6,7 @@ suppressPackageStartupMessages({
 # ------------------
 # PURPOSE
 #   Clip a national landcover raster (NLCD or CDL) to a set of US states and
-#   produce a binary cropland mask (1 = cropland, 0 = everything else).
+#   produce a binary cropland mask (1 = cropland, 0 = other land, NA = outside).
 #   The mask is the input for landcover_raster_to_gridpoints.R.
 #
 # RUN FROM THE PROJECT ROOT so that all relative paths below resolve correctly:
@@ -127,9 +127,12 @@ lc_roi <- crop(lc, bnd_proj)
 lc_roi <- mask(lc_roi, bnd_proj)
 
 cat("Creating binary cropland mask...\n")
-cropland_mask <- lc_roi %in% cropland_values
+# `%in%` turns NA into FALSE, which would count land outside the region as
+# non-cropland. Keep it NA so the cropland fraction covers land inside only.
+cropland_flag <- function(x) mask(x %in% cropland_values, x)
+cropland_mask <- cropland_flag(lc_roi)
 
-writeRaster(cropland_mask, output_mask, overwrite = TRUE)
+writeRaster(cropland_mask, output_mask, overwrite = TRUE, datatype = "INT1U")
 cat("Saved cropland mask to:", output_mask, "\n")
 
 if (isTRUE(write_per_state)) {
@@ -140,9 +143,9 @@ if (isTRUE(write_per_state)) {
     sel_proj <- project(sel, crs(lc))
     lc_state <- crop(lc, sel_proj)
     lc_state <- mask(lc_state, sel_proj)
-    m_state <- lc_state %in% cropland_values
+    m_state <- cropland_flag(lc_state)
     out_state <- file.path(output_dir, paste0("cropland_mask_", gsub("\\s+", "_", tolower(nm)), ".tif"))
-    writeRaster(m_state, out_state, overwrite = TRUE)
+    writeRaster(m_state, out_state, overwrite = TRUE, datatype = "INT1U")
     cat(" ", nm, "->", out_state, "\n")
   }
 }
