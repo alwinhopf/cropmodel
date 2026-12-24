@@ -23,7 +23,7 @@
 # kwarg (like GridMET's cache dir), so the pipeline wires it the same way.
 # ---------------------------------------------------------------------------
 
-from .weather_format import format_wth_value, wind_run
+from .weather_format import format_wth_station, format_wth_value, wind_run
 
 import os
 import time
@@ -248,8 +248,7 @@ def _process_single_point(args: dict) -> None:
         header = (
             f"$WEATHER DATA: NASA-POWER + CHIRPS rain (Point ID: {pid}) "
             f"[{rain_source}]\n"
-            f"@ INSI      LAT      LONG  ELEV   TAV   AMP REFHT WNDHT\n"
-            f"  NAPC {lat:8.4f} {lon:9.4f}   -99 {tav:5.1f} {amp:5.1f}   2.0   2.0\n"
+            f"{format_wth_station('NAPC', lat, lon, None, tav, amp, 2.0, 2.0)}\n"
             f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
         )
 

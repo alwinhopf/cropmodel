@@ -5,6 +5,10 @@ import sys
 
 if __name__ == '__main__':
     directory, descriptor, *command = sys.argv[1:]
+    # Fallback for interpreters without POSIX_SPAWN_SETSID: become a session
+    # leader here so the launcher's killpg() still reaches every descendant.
+    if os.environ.pop('CROPMODEL_WORKER_SETSID', None) == '1':
+        os.setsid()
     os.chdir(directory)
     descriptor = int(descriptor)
     if descriptor < 0:

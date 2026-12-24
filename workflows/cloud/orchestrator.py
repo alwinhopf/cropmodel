@@ -585,7 +585,7 @@ def launch_orchestrator_vm(
                     f"--provisioning-model={prov_model}",
                     "--instance-termination-action=DELETE",
                     f"--max-run-duration={int(orchestrator_timeout_seconds) + 600}s",
-                    "--scopes=cloud-platform",
+                    *controller.vm_identity_args(),
                     "--image-family=ubuntu-2404-lts-amd64",
                     "--image-project=ubuntu-os-cloud",
                     f"--boot-disk-size={resolved_boot_gb}GB",

@@ -15,6 +15,24 @@ import numpy as np
 # select_env_stratified_samples so `import cropmodel_runtime` stays light.
 
 
+def _affine_apply(tf, x, y):
+    """Apply an affine transform to coordinates (``@`` on affine>=2.4, else ``*``)."""
+    try:
+        return tf @ (x, y)
+    except TypeError:
+        return tf * (x, y)
+
+
+def _shapely_reproject(func, geom):
+    """Reproject a shapely geometry with ``func(x, y) -> (x, y)`` (shapely 2 API)."""
+    import shapely
+
+    def apply(coords):
+        xs, ys = func(coords[:, 0], coords[:, 1])
+        return np.column_stack([np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)])
+    return shapely.transform(geom, apply)
+
+
 def _canonical_pca(z_fit: np.ndarray, pca_variance: float, max_pcs: int = 6):
     """Fit SVD PCA on standardized features with deterministic sign convention."""
     mean_z = z_fit.mean(axis=0)
@@ -444,7 +462,7 @@ def _extract_covariates_for_points(cov_src, crop_xy_metric: np.ndarray, to_cov_t
     data = cov_src.read(window=win, masked=True)
     arr = np.where(np.ma.getmaskarray(data), np.nan, data.data.astype(float))
     win_tf = cov_src.window_transform(win)
-    cols_f, rows_f = (~win_tf) * (cx, cy)
+    cols_f, rows_f = _affine_apply(~win_tf, cx, cy)
     rows = np.floor(rows_f).astype(int)
     cols = np.floor(cols_f).astype(int)
     inside = (rows >= 0) & (rows < arr.shape[1]) & (cols >= 0) & (cols < arr.shape[2])
@@ -490,7 +508,6 @@ def build_env_stratified_grid(
     from rasterio.features import geometry_mask
     from rasterio.mask import mask
     from shapely.geometry import Point, box, mapping
-    from shapely.ops import transform
 
     if not 0 <= min_fraction <= 1 or grid_spacing_m <= 0 or not classes:
         raise ValueError("Invalid cell size, fraction or cropland classes")
@@ -542,7 +559,7 @@ def build_env_stratified_grid(
             if cell.is_empty:
                 continue
             area_ha = cell.area / 10000.0
-            raster_cell = transform(to_raster, cell)
+            raster_cell = _shapely_reproject(to_raster, cell)
             crop_xy = np.empty((0, 2), dtype=float)
             frac = 0.0
             known = 0.0
@@ -715,7 +732,6 @@ def build_domain_env_stratified_grid(
     from rasterio.features import geometry_mask
     from rasterio.windows import Window, from_bounds
     from shapely.geometry import Point, box, mapping
-    from shapely.ops import transform
     from shapely.prepared import prep
 
     if boundary is None or boundary.empty:
@@ -748,7 +764,7 @@ def build_domain_env_stratified_grid(
         to_cov = Transformer.from_crs(crs, cov_src.crs, always_xy=True).transform
         to_wgs = Transformer.from_crs(crs, 4326, always_xy=True).transform
 
-        domain_r = transform(to_raster, domain)
+        domain_r = _shapely_reproject(to_raster, domain)
         prep_domain_r = prep(domain_r)
         minx, miny, maxx, maxy = domain_r.bounds
         win_full = from_bounds(minx, miny, maxx, maxy, transform=crop_src.transform).round_offsets()

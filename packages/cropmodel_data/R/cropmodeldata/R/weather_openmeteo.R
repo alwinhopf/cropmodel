@@ -189,12 +189,8 @@ process_weather_openmeteo <- function(shapefile, start_year, end_year, output_di
 
       weather_validate_daily_forcing(weather_data, start_date_str, end_date_str, allow_temperature_inversion = TRUE)
       weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
-      tav <- mean(weather_data$TAVG, na.rm = TRUE)
-      monthly <- weather_data %>% dplyr::group_by(YEAR, MM) %>%
-        dplyr::summarise(TAVG_MON = mean(TAVG, na.rm = TRUE), .groups = "drop")
-      annual <- monthly %>% dplyr::group_by(YEAR) %>%
-        dplyr::summarise(AMP_YR = max(TAVG_MON) - min(TAVG_MON), .groups = "drop")
-      amp <- mean(annual$AMP_YR, na.rm = TRUE)
+      ta <- .wth_tav_amp(weather_data$YEAR, weather_data$MM, weather_data$TAVG)
+      tav <- ta[["tav"]]; amp <- ta[["amp"]]
 
       wth_header <- sprintf(
         "$WEATHER DATA: OPEN-METEO ERA5-SEAMLESS (Point ID: %s)\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",

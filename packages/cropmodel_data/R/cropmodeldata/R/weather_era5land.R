@@ -306,17 +306,8 @@
   check$DATE <- sprintf("%d%03d", check$YEAR, check$DOY)
   weather_validate_daily_forcing(check, allow_temperature_inversion = TRUE)
   weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
-  tav <- mean(weather_data$TAVG, na.rm = TRUE)
-
-  monthly_temps <- weather_data %>%
-    dplyr::group_by(YEAR, MM) %>%
-    dplyr::summarise(TAVG_MON = mean(TAVG, na.rm = TRUE), .groups = "drop")
-
-  annual_amps <- monthly_temps %>%
-    dplyr::group_by(YEAR) %>%
-    dplyr::summarise(AMP_YR = max(TAVG_MON, na.rm = TRUE) - min(TAVG_MON, na.rm = TRUE), .groups = "drop")
-
-  amp <- mean(annual_amps$AMP_YR, na.rm = TRUE)
+  ta <- .wth_tav_amp(weather_data$YEAR, weather_data$MM, weather_data$TAVG)
+  tav <- ta[["tav"]]; amp <- ta[["amp"]]
 
   weather_data_out <- weather_data %>%
     dplyr::mutate(

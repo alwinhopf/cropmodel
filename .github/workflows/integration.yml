@@ -58,6 +58,7 @@ jobs:
             any::remotes
             any::testthat
             any::sensitivity
+            any::lhs
             any::posterior
             any::DBI
             any::RSQLite

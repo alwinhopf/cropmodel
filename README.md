@@ -71,8 +71,8 @@ templates are included. Real DSSAT can be verified with validate_dssat.py and
 explicit binary/source/data paths. No live weather download is needed for offline
 APSIM integration; committed provider responses can be replayed.
 
-See [VALIDATION.md](VALIDATION.md) for completed local checks and limits and
-[MIGRATION.md](MIGRATION.md) for ownership and source-history preservation.
+See [VALIDATION.md](docs/validation/VALIDATION.md) for completed local checks and limits and
+[MIGRATION.md](docs/history/MIGRATION.md) for ownership and source-history preservation.
 
 ## Cloud Compute Engine
 
@@ -106,37 +106,7 @@ remain; migration does not change their scientific capabilities. Model
 integration uses synthetic observations, not field validation. See each
 package's detailed feature guide.
 
-Local MPI scheduler and EnKF/forcing numerical checks are documented in
-[MPI_ASSIMILATION_VALIDATION.md](MPI_ASSIMILATION_VALIDATION.md).
-
-Native R parity tests now run separately on Linux, Windows and macOS, alongside
-the Python platform jobs. CI passes the interpreter's native absolute path from
-Python into R (including Windows) and uploads R JUnit XML and logs on failures.
-Pytest package gates prioritize their own checkout's source to avoid testing a
-different editable installation. Hosted results must be checked after publishing
-changes; local macOS validation does not establish hosted Windows/Linux success.
-
-The October 6 synchronization includes the final data serialization/repair fixes,
-the native DayCent execution adapter and its R bridge regressions, and the neutral
-missing-output penalty fix. Monorepo EnKF/forcing validation and self-contained
-genotype fixtures are retained; older sibling versions do not overwrite them.
-
-See [WEATHER_SOIL_PORTABILITY_VALIDATION.md](WEATHER_SOIL_PORTABILITY_VALIDATION.md)
-for the October 6 corrections, local results and hosted-CI limits.
-
-PRISM uses the native ACIS point backend in both data-package languages. Cache
-identity includes coordinates and request metadata, and incomplete daily forcing
-is rejected before publication. The gridded twins accept `prism_backend: "acis"`
-(default) or `"nacse"` for CONUS rasters. See the data package's
-[PRISM cache guidance](packages/cropmodel_data/README.md#prism-point-downloads-and-cache-integrity).
-
-R 4.3 macOS CI explicitly installs and checks `RcppParallel` 5.1.10 after
-dependency resolution because the archived `dtwclust`
-binary used by `sensitivity` requires its TBB ABI. Both R workflows verify that
-test dependencies load before installing local packages. Calibration parity
-fixtures use a package-local Git attribute to retain their committed bytes on
-Windows so provenance hashes agree;
-APSIM subprocess tests resolve the actual Rscript interpreter, including `.exe`.
+## Troubleshooting
 
 An existing Windows checkout may still hold CRLF fixture bytes from before
 that attribute was applied. If the provenance-hash test fails, compare the
@@ -144,18 +114,21 @@ working files with the committed bytes and restore only verified line-ending
 differences. Do not regenerate expected hashes or format fixed-width fixtures
 to make the test pass.
 
-The R CI jobs also run the platform-setting regressions after R setup. See the
-[October 7 CI audit](VALIDATION.md#ci-behavior-audit--7-october-2026) for checked
-behavior, clean-environment results and hosted validation limits.
+R dependency inputs in CI are evaluated as R expressions, so logical values must
+use quoted uppercase `'TRUE'`.
 
-The [October 12 CI review](VALIDATION.md#ci-failure-review--12-october-2026)
-records the stale scheduled branch and the Windows Rscript regression fix.
-R dependency inputs are evaluated as R expressions, so logical values must use
-quoted uppercase `'TRUE'`. Multiline R regression code runs from a temporary
-script file to avoid Windows command-line parsing failures.
+## Documentation
 
-Cloud review follow-up: the optional `cropmodel-cloud` wheel provides the shared
-workflow CLI for gridded runs and dependent study validation/MILP/LCA stages.
-See [cloud workflow and release boundaries](workflows/cloud/README.md#shared-workflow-contract-and-review-fixes-7-november-2026).
-Native scientific R/Python APIs are unchanged; operational cloud workflows and R
-launchers intentionally share the Python controller.
+- [CHANGELOG.md](CHANGELOG.md): behaviour changes that affect results.
+- [DAYCENT_GUIDE.md](DAYCENT_GUIDE.md): DayCent setup and scientific choices.
+- [docs/validation/](docs/validation/): local validation evidence, including
+  [VALIDATION.md](docs/validation/VALIDATION.md),
+  [MPI/EnKF checks](docs/validation/MPI_ASSIMILATION_VALIDATION.md),
+  [weather/soil portability](docs/validation/WEATHER_SOIL_PORTABILITY_VALIDATION.md) and
+  [DayCent](docs/validation/DAYCENT_VALIDATION.md).
+- [docs/history/](docs/history/): migration record, audits and the
+  [2026 README notes](docs/history/README_NOTES_2026.md).
+- Package guides: [data](packages/cropmodel_data/README.md),
+  [runtime](packages/cropmodel_runtime/README.md),
+  [calibration](packages/cropmodel_calibration/README.md),
+  [cloud](workflows/cloud/README.md).

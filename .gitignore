@@ -36,3 +36,6 @@ r-test-results.xml
 
 # Local cloud wheel/installed-artifact verification
 .cloud-review-*/
+
+# Live cloud orchestrator state
+workflows/cloud/active_orchestrators.json

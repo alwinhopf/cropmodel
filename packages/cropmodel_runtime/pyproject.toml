@@ -29,6 +29,9 @@ dependencies = [
     "PyYAML>=6.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/alwinhopf/cropmodel"
+
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
 mpi = ["mpi4py>=3.1"]
@@ -39,6 +42,12 @@ where = ["python"]
 [tool.pytest.ini_options]
 pythonpath = ["python"]
 testpaths = ["tests"]
+markers = [
+    "slow: long-running checks, e.g. real model binaries (deselect with -m 'not slow')",
+    "live: downloads live remote data; may use hundreds of MiB of cache",
+    "integration: external providers, services or real model installations",
+]
+addopts = "--strict-markers"
 filterwarnings = [
     "ignore:numpy.ndarray size changed:RuntimeWarning",
 ]

@@ -15,6 +15,7 @@
 #   or: pytest tests/test_smoke.py
 # ---------------------------------------------------------------------------
 
+import pathlib
 from importlib.resources import files as package_files
 import os
 import subprocess
@@ -53,7 +54,7 @@ def test_agera5_compact_cache_defaults_and_engine_plumbing():
     assert cfg_get("agera5_data_format", None) == "csv"
     assert float(cfg_get("agera5_timeseries_chunk_degrees", -1)) == 0.1
     for driver in ("dssat_main_pipeline.R", "dssat_main_pipeline.py"):
-        text = open(os.path.join(_REPO, driver), encoding="utf-8").read()
+        text = pathlib.Path(os.path.join(_REPO, driver)).read_text(encoding="utf-8")
         assert "agera5_backend" in text
         assert "agera5_data_format" in text
         assert "agera5_timeseries_chunk_degrees" in text
@@ -100,7 +101,7 @@ def test_mpi_runner_help_without_mpi_runtime():
 def test_carinata_rotation_nitrogen_management():
     """The 80-treatment template must keep labels and actual N factors aligned."""
     template = str(package_files("cropmodel_runtime").joinpath("templates/CARINATA1984.SQX"))
-    lines = open(template, encoding="utf-8").read().splitlines()
+    lines = pathlib.Path(template).read_text(encoding="utf-8").splitlines()
 
     start = next(i for i, line in enumerate(lines) if line.startswith("*TREATMENTS")) + 2
     end = next(i for i in range(start, len(lines)) if lines[i].startswith("*CULTIVARS"))
@@ -144,7 +145,7 @@ def test_carinata_two_level_fields_are_grouped_by_header_tier():
     """DSSAT requires all field rows under tier 1, then all rows under tier 2."""
     for filename in ("CARINATA1984.SQX", "CARINATA.SQX"):
         template = str(package_files("cropmodel_runtime").joinpath("templates", filename))
-        lines = open(template, encoding="utf-8").read().splitlines()
+        lines = pathlib.Path(template).read_text(encoding="utf-8").splitlines()
         start = lines.index("*FIELDS")
         end = lines.index("*INITIAL CONDITIONS")
         field_lines = [line for line in lines[start + 1:end] if line.strip()]

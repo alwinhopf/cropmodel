@@ -20,7 +20,7 @@ import pandas as pd
 from . import objective as obj
 from .config import resolve_dssat_paths
 
-CACHE_SCHEMA_VERSION = 4
+CACHE_SCHEMA_VERSION = 5  # 5: metrics exclude missing simulations; full-package hash
 
 
 def _normalise(value: Any) -> Any:
@@ -287,8 +287,10 @@ class EvaluationCache:
                 }
         except Exception as exc:
             input_files["support_error"] = str(exc)
-        input_files["parser"] = _file_fingerprint(Path(__file__).with_name("dssat_io.py"))
-        input_files["objective"] = _file_fingerprint(Path(__file__).with_name("objective.py"))
+        # Every module can change a cached score: writers.py writes theta into
+        # CUL/ECO/FileX, spawn.py runs DSSAT, dssat_io.py/objective.py parse and
+        # score. Hash the whole package as the model-adapter path does.
+        input_files["implementation"] = tree_digest(Path(__file__).parent, {".py"})
 
         context = {
             "schema": CACHE_SCHEMA_VERSION,

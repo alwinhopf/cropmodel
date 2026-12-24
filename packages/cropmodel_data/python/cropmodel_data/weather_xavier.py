@@ -20,6 +20,7 @@
 # The NetCDF extraction (_extract_points) and .WTH writer (_write_wth) are
 # isolated from any download so they are unit-testable with synthetic data.
 
+from .weather_format import tav_amp_from_frame
 from .weather_format import format_wth_station, format_wth_value, wind_run
 
 import glob
@@ -40,16 +41,14 @@ _XAVIER_VARS = {
 }
 
 
-def _calc_tav(df):
-    return float(((df["TMAX"] + df["TMIN"]) / 2.0).mean())
+def _calc_tav(df) -> float:
+    """Annual mean temperature (shared definition, see weather_format.tav_amp)."""
+    return tav_amp_from_frame(df)[0]
 
 
-def _calc_amp(df):
-    d = df.copy()
-    d["TAVG"] = (d["TMAX"] + d["TMIN"]) / 2.0
-    monthly = d.groupby(["YEAR", "MM"])["TAVG"].mean().reset_index()
-    annual = monthly.groupby("YEAR")["TAVG"].agg(lambda x: x.max() - x.min())
-    return float(annual.mean())
+def _calc_amp(df) -> float:
+    """Annual temperature amplitude (shared definition, see weather_format.tav_amp)."""
+    return tav_amp_from_frame(df)[1]
 
 
 def _tdew_from_rh(tmean_c, rh_pct):

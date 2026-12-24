@@ -46,6 +46,18 @@ firewall/IAM access. Keep the controller connected. `--no-wait` requires explici
 themselves. Use the printed GCS run URI to retrieve detached outputs. Opted-in
 cloud results remain until the user deletes them.
 
+## VM identity and permissions
+
+Orchestrator and job VMs get only the `storage-rw,compute-rw` scopes, because
+the controller calls only the Compute and Storage APIs. They previously got
+`cloud-platform`, which on the default compute service account (often Editor)
+gave any code on the VM project-wide access. For least privilege, create a
+dedicated service account (Storage Object Admin on the results bucket, Compute
+Instance Admin, Service Account User on itself) and set
+`CROPMODEL_VM_SERVICE_ACCOUNT=<name>@<project>.iam.gserviceaccount.com` before
+launching. `CROPMODEL_VM_SCOPES` overrides the scopes when a workflow needs
+another API.
+
 ## Commands
 
 ```sh

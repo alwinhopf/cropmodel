@@ -9,11 +9,11 @@ implemented, so these modes remain uncoupled for both DSSAT and APSIM.
 
 Test environment: macOS ARM64, Python 3.11, mpi4py 4.1.2, MPICH 5.0.2, the existing
 DSSAT installation and copies of the validated gridded one-point input folder.
-The [optional local requirements](workflows/requirements-mpi-local.txt) follow
+The [optional local requirements](../../workflows/requirements-mpi-local.txt) follow
 [the MPI for Python installation guidance](https://mpi4py.readthedocs.io/en/stable/install.html).
 No system-wide MPI installation was changed.
 
-The reusable [validator](workflows/scripts/validate_mpi.py) passed eight cases:
+The reusable [validator](../../workflows/scripts/validate_mpi.py) passed eight cases:
 
 | Case | Verified behavior |
 |---|---|

@@ -1,13 +1,8 @@
 # Internal helpers for local/cache-backed gridded weather sources.
 
-weather_calc_tav <- function(df) mean((df$TMAX + df$TMIN) / 2, na.rm = TRUE)
+weather_calc_tav <- function(df) .wth_tav_amp(df$YEAR, df$MM, (df$TMAX + df$TMIN) / 2)[["tav"]]
 
-weather_calc_amp <- function(df) {
-  tavg <- (df$TMAX + df$TMIN) / 2
-  mon <- tapply(tavg, list(df$YEAR, df$MM), mean, na.rm = TRUE)
-  amps <- apply(mon, 1, function(r) { r <- r[is.finite(r)]; if (length(r)) max(r) - min(r) else NA })
-  mean(amps, na.rm = TRUE)
-}
+weather_calc_amp <- function(df) .wth_tav_amp(df$YEAR, df$MM, (df$TMAX + df$TMIN) / 2)[["amp"]]
 
 weather_tdew_from_rh <- function(tmean_c, rh_pct) {
   rh <- pmin(pmax(rh_pct, 1), 100)
