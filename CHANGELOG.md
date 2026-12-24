@@ -5,6 +5,10 @@
 Changes that can alter results are marked **(results)**. Re-run affected studies.
 
 ### Calibration
+- **(results)** R now flags missing DSSAT simulations, as Python does. Before,
+  `missing_simulation_policy` and the standardized penalty had no effect on DSSAT
+  runs in R, so parameters that made DSSAT fail could win, and RMSE/EF included
+  the synthetic +1000 values. Re-run R calibrations that had missing outputs.
 - **(results)** `objective.obs_autocorr` weights no longer depend on the candidate
   being scored. Python estimated the AR(1) correlation from each candidate's
   residuals, which rewarded smooth systematic errors such as a lagged phenology
@@ -17,6 +21,15 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
   Scores and log-likelihoods are unchanged.
 - The DSSAT evaluation cache now hashes the whole calibration package (schema 5),
   so existing caches are rebuilt once.
+
+### Gridded input caches
+- **(results)** Soil and weather caches belong to one set of points. Before, a
+  second area under the same project name and spacing reused the first area's
+  files; now it gets caches named with a hash of its point IDs and coordinates.
+  Existing caches stay in use while their files state the requested coordinates.
+  With the download step off, a cache for another location is an error. An
+  explicit `cache_identity` keeps its name and only warns. Check earlier studies
+  that reused a project name for another area.
 
 ### Weather inputs
 - **(results)** TAV/AMP in every DSSAT `.WTH` writer (Python and R) use one

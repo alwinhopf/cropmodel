@@ -342,7 +342,8 @@ build_residuals <- function(results, obs_table, cfg) {
           add(data.frame(exp_id = exp, treatment = as.integer(r$treatment),
                          user_var = sc_inv[[base_var]], dssat = base_var, kind = kind,
                          date = as.Date(NA), obs = as.numeric(meas),
-                         sim = as.numeric(penalty_sim), stringsAsFactors = FALSE))
+                         sim = as.numeric(penalty_sim), missing_simulation = TRUE,
+                         stringsAsFactors = FALSE))
           seen_scalar <- c(seen_scalar, key)
         }
         next
@@ -351,7 +352,7 @@ build_residuals <- function(results, obs_table, cfg) {
       add(data.frame(exp_id = exp, treatment = as.integer(r$treatment),
                      user_var = sc_inv[[base_var]], dssat = base_var, kind = kind,
                      date = as.Date(NA), obs = as.numeric(meas), sim = as.numeric(sim),
-                     stringsAsFactors = FALSE))
+                     missing_simulation = FALSE, stringsAsFactors = FALSE))
       seen_scalar <- c(seen_scalar, key)
     }
   }
@@ -394,11 +395,13 @@ build_residuals <- function(results, obs_table, cfg) {
         sub <- if (nrow(ev) && all(c("treatment", "variable", "sim") %in% names(ev))) {
           ev[ev$treatment == r$treatment & ev$variable == dssat_var, , drop = FALSE]
         } else data.frame()
-        sim_value <- if (nrow(sub) == 0 || is.na(sub$sim[1])) obs_value + 1000.0 else as.numeric(sub$sim[1])
+        missing_simulation <- nrow(sub) == 0 || is.na(sub$sim[1])
+        sim_value <- if (missing_simulation) obs_value + 1000.0 else as.numeric(sub$sim[1])
         add(data.frame(exp_id = exp, treatment = as.integer(r$treatment),
                        user_var = user_var, dssat = dssat_var, kind = r$kind,
                        date = as.Date(NA), obs = obs_value,
-                       sim = sim_value, stringsAsFactors = FALSE))
+                       sim = sim_value, missing_simulation = missing_simulation,
+                       stringsAsFactors = FALSE))
         seen_scalar <- c(seen_scalar, key)
       }
     }
@@ -422,7 +425,8 @@ build_residuals <- function(results, obs_table, cfg) {
         simv <- if (!is.null(pg) && nrow(pg) && col %in% names(pg)) {
           .timeseries_sim_value(pg, r$treatment, r$date, col)
         } else NA_real_
-        if (is.na(simv)) {
+        missing_simulation <- is.na(simv)
+        if (missing_simulation) {
           penalty <- as.numeric(.cfg_get(.cfg_get(cfg, "objective", list()),
                                          "missing_simulation_penalty", 1000.0))
           simv <- as.numeric(r$value) + penalty
@@ -431,7 +435,7 @@ build_residuals <- function(results, obs_table, cfg) {
         add(data.frame(exp_id = exp, treatment = as.integer(r$treatment),
                        user_var = uv, dssat = col, kind = "timeseries",
                        date = r$date, obs = as.numeric(r$value), sim = as.numeric(simv),
-                       stringsAsFactors = FALSE))
+                       missing_simulation = missing_simulation, stringsAsFactors = FALSE))
       }
     }
   }
@@ -524,14 +528,16 @@ score <- function(results, obs_table, cfg) {
   resid$`_loss` <- .standardized_loss(resid$resid / resid$sigma, cfg)
   failed <- any(vapply(results, function(r) identical(r$status, "error"), logical(1)))
   missing <- if ("missing_simulation" %in% names(resid)) resid$missing_simulation else rep(FALSE, nrow(resid))
-  policy <- .cfg_get(.cfg_get(cfg, "objective", list()), "missing_simulation_policy", "penalize")
+  policy <- tolower(as.character(
+    .cfg_get(.cfg_get(cfg, "objective", list()), "missing_simulation_policy", "penalize")))
   if (failed || (any(missing) && identical(policy, "reject"))) {
     return(structure(list(score = Inf, loglik = -Inf, residuals = resid,
                          per_var = lapply(split(resid, resid$user_var), .metrics_real),
                          per_exp_var = data.frame()), class = "objective_result"))
   }
   if (any(missing)) {
-    penalty <- .cfg_get(.cfg_get(cfg, "objective", list()), "missing_simulation_standardized_penalty", 1000)
+    penalty <- as.numeric(
+      .cfg_get(.cfg_get(cfg, "objective", list()), "missing_simulation_standardized_penalty", 1000))
     resid$`_loss`[missing] <- pmax(resid$`_loss`[missing], penalty^2)
   }
   loglik <- -0.5 * sum(resid$`_loss` * resid$weight)

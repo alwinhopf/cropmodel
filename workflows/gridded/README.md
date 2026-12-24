@@ -47,6 +47,17 @@ python dssat_main_pipeline.py
 Rscript --vanilla dssat_main_pipeline.R
 ```
 
+Soil and weather caches belong to one set of points. The first set claims the
+plain cache name (recorded in `<cache>.points`); another set under the same project
+name gets a name ending in a hash of its point IDs and coordinates. An older cache
+without a claim is reused only while all its files for the requested points state
+the requested coordinates; otherwise the inputs are built in a new folder and the
+old one is kept. This also happens once for older caches whose files state a
+station, relocated or source-profile position (DWD, spatial fallback,
+SOILGRIDS_10K). If the download step is off, a cache for another location stops
+the run. The driver prints the names it uses. Set `cache_identity` to name caches
+yourself.
+
 The pipeline prepares points, obtains/caches soils and weather, stages isolated
 DSSAT run folders, executes treatments or sequences, combines results and writes
 maps. Set run_dssat_execution: false to prepare folders for an HPC run. The MPI

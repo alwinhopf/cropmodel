@@ -1140,6 +1140,7 @@ from cropmodel_data.soil_wosis            import process_soils_wosis
 # Optional land-mask-constrained nearest-valid sampling. Model coordinates stay fixed.
 from cropmodel_data.spatial_fallback import spatial_fallback_provider, repair_fallback_weather
 from cropmodel_data.input_lock import acquire_input_lock, release_input_lock
+from cropmodel_data.cache_location import resolve_input_cache_name
 _fallback_repair_config = {k: cfg_get(k, None) for k in ("repair_weather_missing_values","repair_weather_date_gaps","repair_weather_temperature_inversions","weather_repair_max_gap_days","weather_repair_window_days","weather_repair_variables","weather_repair_inversion_method","weather_repair_max_inversion_c") if cfg_get(k, None) is not None}
 _fallback_options = dict(
     repair=lambda directory, ids: repair_fallback_weather(directory, ids, _fallback_repair_config),
@@ -1461,6 +1462,16 @@ if __name__ == '__main__':
         )
 
     print(f"Grid points ready: {len(gridfile)} points")
+
+    # Point files are named by ID, so the caches must also depend on location.
+    _cache_points = (gridfile[POINT_ID_COLUMN].astype(str), gridfile[LAT_COLUMN], gridfile[LONG_COLUMN])
+    SOIL_BASENAME = resolve_input_cache_name(
+        SOIL_ROOT_DIR, SOIL_BASENAME, "soil", *_cache_points,
+        cache_identity=_CACHE_IDENTITY, refreshable=RUN_STEP_1_SOILS)
+    WEATHER_DIR_NAME = resolve_input_cache_name(
+        WEATHER_ROOT_DIR, WEATHER_DIR_NAME, "weather", *_cache_points,
+        cache_identity=_CACHE_IDENTITY, refreshable=RUN_STEP_2_WEATHER)
+    print(f"Input caches: soil={SOIL_BASENAME}  weather={WEATHER_DIR_NAME}")
 
     # =============================================================================
     # STEP 1 - SOIL DATA
