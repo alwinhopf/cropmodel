@@ -3,15 +3,14 @@ import json
 import numpy as np
 import pandas as pd
 from .providers import validate_weather, validate_soil
-from .weather_format import format_wth_value
+from .weather_format import format_wth_station, format_wth_value, tav_amp
 
 
 def _climate(df):
-    mean = (df.tmax_c + df.tmin_c) / 2
-    months = mean.groupby(pd.to_datetime(df.date).dt.month).mean()
-    if len(months) != 12:
+    dates = pd.to_datetime(df.date)
+    if dates.dt.month.nunique() != 12:
         raise ValueError('Supply tav/amp explicitly for less than a full annual cycle')
-    return float(mean.mean()), float(months.max() - months.min())
+    return tav_amp(dates.dt.year, dates.dt.month, (df.tmax_c + df.tmin_c) / 2)
 
 
 def _metadata(path, df):
@@ -37,8 +36,8 @@ def write_wth(df, path, latitude, longitude, *, station='CM01', elevation=-99, t
         raise ValueError('DSSAT station must be four ASCII alphanumeric characters')
     if tav is None or amp is None:
         tav, amp = _climate(df)
-    lines = ['$WEATHER DATA : neutral cropmodel_data', '@ INSI      LAT     LONG  ELEV   TAV   AMP REFHT WNDHT',
-             f'  {station:4} {latitude:8.3f} {longitude:8.3f}{elevation:6.0f}{tav:6.1f}{amp:6.1f}{-99:6.1f}{-99:6.1f}',
+    lines = ['$WEATHER DATA : neutral cropmodel_data',
+             *format_wth_station(station, latitude, longitude, elevation, tav, amp).splitlines(),
              '@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND']
     for r in df.itertuples():
         d = pd.Timestamp(r.date)

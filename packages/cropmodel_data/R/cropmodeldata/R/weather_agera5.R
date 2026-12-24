@@ -416,17 +416,13 @@ AGERA5_CDS_REQUEST_CAP <- 4L
   # decisions to the shared engine-level is_wth_valid() gate. This keeps
   # AgERA5 consistent with the other weather adapters and preserves the raw
   # daily values for diagnostics.
-  tavg <- (wd$TMAX + wd$TMIN) / 2
-  tav <- mean(tavg, na.rm = TRUE)
-  monthly <- stats::aggregate(tavg, list(YEAR = wd$YEAR, MM = wd$MM), mean, na.rm = TRUE)
-  amp_by_year <- stats::aggregate(monthly$x, list(YEAR = monthly$YEAR),
-                                  function(x) max(x, na.rm = TRUE) - min(x, na.rm = TRUE))
-  amp <- mean(amp_by_year$x, na.rm = TRUE)
+  ta <- .wth_tav_amp(wd$YEAR, wd$MM, (wd$TMAX + wd$TMIN) / 2)
+  tav <- ta[["tav"]]; amp <- ta[["amp"]]
   if (!is.finite(tav) || !is.finite(amp)) stop("No valid AgERA5 temperature climatology for point.")
 
   hdr <- sprintf(
-    "$WEATHER DATA: AgERA5 (Point ID: %s)\n@ INSI      LAT      LONG  ELEV   TAV   AMP REFHT WNDHT\n  AGE5 %8.4f %9.4f   -99 %5.1f %5.1f   2.0  10.0\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
-    pid, lat, lon, tav, amp)
+    "$WEATHER DATA: AgERA5 (Point ID: %s)\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+    pid, .format_wth_station("AGE5", lat, lon, NULL, tav, amp, 2.0, 10.0))
   clamp_wth <- function(x) {
     x[is.na(x) | !is.finite(x)] <- -99
     x

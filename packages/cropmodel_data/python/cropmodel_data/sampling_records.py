@@ -10,9 +10,17 @@ from pathlib import Path
 import tempfile
 
 
+def _sha256_stream(stream) -> str:
+    """SHA-256 of a binary stream (hashlib.file_digest needs Python 3.11)."""
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(1 << 20), b""):
+        digest.update(block)
+    return digest.hexdigest()
+
+
 def input_digest(path):
     with Path(path).open('rb') as stream:
-        return hashlib.file_digest(stream,'sha256').hexdigest()
+        return _sha256_stream(stream)
 
 
 def read_sampling_record(output, point_id, extension):

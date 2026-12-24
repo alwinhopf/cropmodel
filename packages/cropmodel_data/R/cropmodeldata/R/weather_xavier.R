@@ -32,11 +32,8 @@ XAVIER_VARS <- c(TMAX = "Tmax", TMIN = "Tmin", RAIN = "pr",
 
 .xavier_write_wth <- function(df, pid, lat, lon, output_dir, allow_temperature_inversion = FALSE) {
   df <- weather_validate_daily_forcing(df, allow_temperature_inversion = allow_temperature_inversion)
-  tavg <- (df$TMAX + df$TMIN) / 2
-  tav <- mean(tavg, na.rm = TRUE)
-  mon <- tapply(tavg, list(df$YEAR, df$MM), mean, na.rm = TRUE)
-  amps <- apply(mon, 1, function(r) { r <- r[is.finite(r)]; if (length(r)) max(r) - min(r) else NA })
-  amp <- mean(amps, na.rm = TRUE)
+  ta <- .wth_tav_amp(df$YEAR, df$MM, (df$TMAX + df$TMIN) / 2)
+  tav <- ta[["tav"]]; amp <- ta[["amp"]]
   header <- sprintf(
     "$WEATHER DATA: BR-DWGD/Xavier (Point ID: %s)\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
     pid, .format_wth_station("XAVR", lat, lon, NULL, tav, amp, 2.0, 2.0))

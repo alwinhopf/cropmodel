@@ -225,9 +225,44 @@ metrics <- function(obs, sim) {
   NA_real_
 }
 
-#' Down-weight dense time-series for serial correlation (obs_autocorr: true).
-#' Mirrors objective.py:_downweight_autocorr (AR(1) effective-sample-size factor).
-.downweight_autocorr <- function(df) {
+.DEFAULT_AUTOCORR_DAYS <- 14.0  # VERIFY: study-specific decorrelation time
+
+#' Parse objective.obs_autocorr: TRUE, list(rho=...) or list(correlation_days=...).
+#' Mirrors objective.py:_autocorr_settings.
+.autocorr_settings <- function(cfg) {
+  raw <- .cfg_get(.cfg_get(cfg, "objective", list()), "obs_autocorr", FALSE)
+  if (isTRUE(raw)) return(list(correlation_days = .DEFAULT_AUTOCORR_DAYS))
+  if (is.null(raw) || isFALSE(raw) || length(raw) == 0) return(NULL)
+  if (!is.list(raw)) stop("objective.obs_autocorr must be TRUE/FALSE or a mapping", call. = FALSE)
+  if (isFALSE(raw$enabled)) return(NULL)
+  if (!is.null(raw$rho)) {
+    rho <- as.numeric(raw$rho)
+    if (!is.finite(rho) || rho < 0 || rho >= 1)
+      stop("objective.obs_autocorr.rho must be in [0, 1)", call. = FALSE)
+    return(list(rho = rho))
+  }
+  days <- as.numeric(if (!is.null(raw$correlation_days)) raw$correlation_days else .DEFAULT_AUTOCORR_DAYS)
+  if (!is.finite(days) || days <= 0)
+    stop("objective.obs_autocorr.correlation_days must be positive", call. = FALSE)
+  list(correlation_days = days)
+}
+
+.series_rho <- function(dates, settings) {
+  if (!is.null(settings$rho)) return(as.numeric(settings$rho))
+  d <- sort(as.numeric(as.Date(dates[!is.na(dates)])))
+  gaps <- diff(d)
+  gaps <- gaps[gaps > 0]
+  if (!length(gaps)) return(0.0)
+  exp(-stats::median(gaps) / settings$correlation_days)
+}
+
+#' Down-weight dense time-series for serial correlation (obs_autocorr).
+#' Mirrors objective.py:_downweight_autocorr. rho depends only on observation
+#' dates and configuration, never on a candidate's residuals or the observed
+#' trajectory, so every candidate is scored with the same weights.
+.downweight_autocorr <- function(df, cfg = list(objective = list(obs_autocorr = TRUE))) {
+  settings <- .autocorr_settings(cfg)
+  if (is.null(settings)) return(df)
   ts <- df[df$kind == "timeseries", , drop = FALSE]
   if (nrow(ts) == 0) return(df)
   key <- paste(ts$exp_id, ts$user_var, ts$treatment, sep = "\r")
@@ -235,17 +270,23 @@ metrics <- function(obs, sim) {
     idx <- which(key == k)
     g <- ts[idx, , drop = FALSE]
     if (nrow(g) < 3) next
-    g <- g[order(g$date), ]
-    x <- as.numeric(g$obs); x <- x - mean(x)
-    denom <- sum(x * x)
-    if (denom <= 0) next
-    rho <- sum(x[-length(x)] * x[-1]) / denom
-    rho <- min(max(rho, 0.0), 0.99)
+    rho <- min(max(.series_rho(g$date, settings), 0.0), 0.99)
     factor <- (1.0 - rho) / (1.0 + rho)
     rows <- rownames(g)
     df[rows, "weight"] <- df[rows, "weight"] * factor
   }
   df
+}
+
+#' Goodness-of-fit metrics on real simulations only; rows with a missing
+#' simulation carry a synthetic penalty value and are counted in n_missing.
+#' Mirrors objective.py:_metrics_by.
+.metrics_real <- function(g) {
+  missing <- if ("missing_simulation" %in% names(g)) as.logical(g$missing_simulation) else rep(FALSE, nrow(g))
+  missing[is.na(missing)] <- FALSE
+  m <- metrics(g$obs[!missing], g$sim[!missing])
+  m$n_missing <- sum(missing)
+  m
 }
 
 #' Assemble the residual table (one row per matched observation).
@@ -460,7 +501,7 @@ build_residuals <- function(results, obs_table, cfg) {
   }
 
   df$resid <- df$sim - df$obs
-  if (isTRUE(cfg$objective$obs_autocorr)) df <- .downweight_autocorr(df)
+  if (!is.null(.autocorr_settings(cfg))) df <- .downweight_autocorr(df, cfg)
   df
 }
 
@@ -486,7 +527,8 @@ score <- function(results, obs_table, cfg) {
   policy <- .cfg_get(.cfg_get(cfg, "objective", list()), "missing_simulation_policy", "penalize")
   if (failed || (any(missing) && identical(policy, "reject"))) {
     return(structure(list(score = Inf, loglik = -Inf, residuals = resid,
-                         per_var = list(), per_exp_var = data.frame()), class = "objective_result"))
+                         per_var = lapply(split(resid, resid$user_var), .metrics_real),
+                         per_exp_var = data.frame()), class = "objective_result"))
   }
   if (any(missing)) {
     penalty <- .cfg_get(.cfg_get(cfg, "objective", list()), "missing_simulation_standardized_penalty", 1000)
@@ -522,6 +564,8 @@ score <- function(results, obs_table, cfg) {
     }
   }
 
+  # max_bias_penalty shapes the optimiser score only; it is deliberately not
+  # added to loglik, so Bayesian engines ignore it (mirrors objective.py).
   penalty_cfg <- .cfg_get(.cfg_get(cfg, "objective", list()),
                           "max_bias_penalty", list())
   if (length(penalty_cfg)) {
@@ -540,12 +584,12 @@ score <- function(results, obs_table, cfg) {
     }
   }
 
-  per_var <- lapply(by_var, function(g) metrics(g$obs, g$sim))
+  per_var <- lapply(by_var, .metrics_real)
   pev_rows <- list()
   by_ev <- split(resid, list(resid$exp_id, resid$user_var), drop = TRUE)
   for (nm in names(by_ev)) {
     g <- by_ev[[nm]]
-    m <- metrics(g$obs, g$sim)
+    m <- .metrics_real(g)
     pev_rows[[length(pev_rows) + 1L]] <- cbind(
       data.frame(exp_id = g$exp_id[1], user_var = g$user_var[1], stringsAsFactors = FALSE),
       as.data.frame(m)

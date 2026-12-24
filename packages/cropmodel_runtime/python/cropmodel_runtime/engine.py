@@ -4,6 +4,7 @@ import os
 import re
 import math
 import subprocess
+import sys
 import platform
 import shutil
 import sys
@@ -22,6 +23,21 @@ POINT_ID_COLUMN = "ID"
 MASTER_ROW_COLUMN = "MROW"
 MASTER_COL_COLUMN = "MCOL"
 MASTER_SPACING_COLUMN = "MSPACE_M"
+ORIGINAL_ID_COLUMN = "ORIG_ID"
+
+
+def _point_id_strings(values: pd.Series) -> pd.Series:
+    """User point IDs as text; integral numbers lose a float suffix (105.0 -> 105)."""
+    def convert(value):
+        if value is None or (isinstance(value, float) and not math.isfinite(value)):
+            return None
+        if isinstance(value, (int, np.integer)) and not isinstance(value, bool):
+            return str(int(value))
+        if isinstance(value, (float, np.floating)):
+            return str(int(value)) if float(value).is_integer() else repr(float(value))
+        text = str(value).strip()
+        return None if text.lower() in ("", "nan", "none", "<na>") else text
+    return pd.Series([convert(v) for v in values], index=values.index, dtype=object)
 
 
 def append_utf8(path: str | os.PathLike, text) -> Path:
@@ -402,17 +418,23 @@ def load_existing_points(input_path: str, output_path: str) -> gpd.GeoDataFrame:
     if POINT_ID_COLUMN not in pts.columns:
         pts[POINT_ID_COLUMN] = [f"{i+1:08d}" for i in range(len(pts))]
     else:
-        ids = pts[POINT_ID_COLUMN].astype(str)
-        bad = pts[POINT_ID_COLUMN].isna() | (ids == "") | ids.duplicated()
+        original = pts[POINT_ID_COLUMN].copy()
+        ids = _point_id_strings(original)
+        bad = ids.isna() | (ids == "") | ids.duplicated(keep=False)
         if bad.any():
             print("ID column has NA/blank/duplicates; regenerating sequential IDs.")
-            pts[POINT_ID_COLUMN] = [f"{i+1:08d}" for i in range(len(pts))]
-        elif ids.str.match(r"^\d{1,8}$").all() and not ids.str.zfill(8).duplicated().any():
-            pts[POINT_ID_COLUMN] = ids.map(lambda x: f"{int(x):08d}")
+            new_ids = pd.Series([f"{i+1:08d}" for i in range(len(pts))], index=pts.index)
+        elif ids.str.fullmatch(r"\d{1,8}").all() and not ids.str.zfill(8).duplicated().any():
+            new_ids = ids.map(lambda x: f"{int(x):08d}")
         else:
             # Includes IDs such as "1" and "01" that zero padding would merge.
-            unique_order = dict(zip(ids.unique(), range(len(ids.unique()))))
-            pts[POINT_ID_COLUMN] = ids.map(lambda x: f"{unique_order[x]+1:08d}")
+            unique_order = {value: i for i, value in enumerate(ids.unique())}
+            new_ids = ids.map(lambda x: f"{unique_order[x]+1:08d}")
+        # Keep user-supplied identifiers so results can be joined back to the
+        # source fields after IDs are padded, remapped or regenerated.
+        if ORIGINAL_ID_COLUMN not in pts.columns and new_ids.tolist() != ids.tolist():
+            pts[ORIGINAL_ID_COLUMN] = ids.where(ids.notna(), None)
+        pts[POINT_ID_COLUMN] = new_ids
 
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     pts.to_file(output_path)
@@ -522,7 +544,8 @@ def extend_weather_repeat_single_ignore_partial(
 
     ref_doys        = ref_block.iloc[:, 0].apply(lambda x: _get_year_doy(x, year_format)[1])
     ref_yr_in_block = _get_year_doy(ref_block.iloc[0, 0], year_format)[0]
-    ref_dates       = pd.to_datetime(ref_yr_in_block * 1000 + ref_doys.values, format="%Y%j")
+    ref_dates       = pd.to_datetime(
+        (ref_yr_in_block * 1000 + ref_doys.astype(int).to_numpy()).astype(str), format="%Y%j")
     ref_mmdd        = ref_dates.strftime("%m-%d")
 
     base_df = df_trunc[body_cols].copy().reset_index(drop=True)
@@ -939,8 +962,8 @@ def _run_simulation(ID: str,
         try:
             with open(os.path.join(point_dir, "_run_error.log"), "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
-        except Exception:
-            pass
+        except OSError:
+            pass  # the message is still printed below
         print(line)
 
     try:
@@ -1060,8 +1083,8 @@ def _run_simulation(ID: str,
             try:
                 results["latitude"]  = float(points_row.get("LAT",  np.nan))
                 results["longitude"] = float(points_row.get("LONG", np.nan))
-            except Exception:
-                pass
+            except (AttributeError, TypeError, ValueError) as exc:
+                log_run_error(f"could not set grid coordinates; keeping DSSAT values ({exc})")
             fd, staged = tempfile.mkstemp(prefix=".results-", suffix=".tmp", dir=point_dir)
             os.close(fd)
             try:

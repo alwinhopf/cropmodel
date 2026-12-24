@@ -76,7 +76,9 @@ function names and behavior. Parity is a contract, not a nicety:
      isolated from the primary PR lane so secondary OS quirks do not block development.
   4. *Live provider / integration* — external downloads (Daymet, NASA POWER, AgERA5,
      SSURGO, SoilGrids, Polaris), scheduled nightly/weekly and manual dispatch.
-  5. *Real DSSAT / model tests* — full CSM builds and simulations, scheduled/dispatch.
+  5. *Real model tests* — scheduled/dispatch. `integration.yml` runs real APSIM;
+     real DSSAT is verified locally (`validate_dssat.py`, the gridded
+     `test_dssat_model_e2e.py` with `DSSAT_EXE`) and has no hosted lane yet.
 - **Never invoke external tools by bare names:** Centralize discovery for `Rscript`,
   DSSAT (`dscsm048`), MPI (`mpirun`/`mpiexec`). When launching subprocesses, always
   pass the resolved absolute `Path` or string, never bare `'Rscript'` or `'dscsm048'`.
@@ -156,5 +158,5 @@ must be explicit and sourced — never silently asserted.
 
 - Branch off the default branch; do not commit or push unless asked.
 - Keep changes scoped; flag out-of-scope issues separately rather than bundling.
-- Co-author trailer for agent commits:
-  `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`.
+- Agent commits carry the co-author trailer their tool provides; do not
+  hard-code a model name or version here.

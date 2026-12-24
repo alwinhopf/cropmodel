@@ -70,6 +70,15 @@ except ImportError as exc:
 
 # --- 0.1 Path & platform detection -----------------------------------------
 
+def _sha256_stream(stream) -> str:
+    """SHA-256 of a binary stream (hashlib.file_digest needs Python 3.11)."""
+    import hashlib
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(1 << 20), b""):
+        digest.update(block)
+    return digest.hexdigest()
+
+
 def _detect_project_dir() -> str:
     """Return the directory that contains this script."""
     return str(Path(__file__).resolve().parent)
@@ -370,7 +379,7 @@ if SAMPLING_STRATEGY is not None:
             if not _path.is_file():
                 raise ValueError("Existing points must carry matching sampling_strategy and both sampling sidecars; missing " + str(_path))
             with _path.open("rb") as _f:
-                _sampling_parts.append(_ext + "=" + hashlib.file_digest(_f, "sha256").hexdigest())
+                _sampling_parts.append(_ext + "=" + _sha256_stream(_f))
         _SAMPLING_GRID_KEY = hashlib.sha256(("\n".join(_sampling_parts)+"\n").encode()).hexdigest()
     else:
         _SAMPLING_GRID_KEY = sampling_grid_identity(dict(_BOUNDARY_CONFIG,
@@ -1212,6 +1221,115 @@ from cropmodel_runtime import (
 )
 
 
+# =============================================================================
+# UNRESOLVABLE-POINT CACHES (module level so they can be imported and tested)
+# =============================================================================
+
+def load_unresolvable_point_ids(cache_path: str) -> set:
+    if not cache_path or not os.path.exists(cache_path):
+        return set()
+    try:
+        if cache_path.lower().endswith(".json"):
+            with open(cache_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                return {str(k) for k in data.keys()}
+            if isinstance(data, list):
+                return {str(x) for x in data}
+        elif cache_path.lower().endswith(".csv"):
+            df = pd.read_csv(cache_path, dtype=str)
+            for c in ("ID", "point_id", "id"):
+                if c in df.columns:
+                    return set(df[c].dropna().astype(str))
+    except Exception:
+        return set()
+    return set()
+
+
+def load_weather_exclusions(cache_path):
+    """Only durable exclusions may suppress retries; legacy failures cannot."""
+    ids = load_unresolvable_point_ids(cache_path)
+    try:
+        with open(cache_path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            ids -= {str(pid) for pid, record in data.items()
+                    if isinstance(record, dict) and (
+                        str(record.get("reason", "")).startswith("failed_after_")
+                        or record.get("status") == "retryable")}
+    except (OSError, ValueError):
+        pass
+    return ids
+
+
+def load_soil_exclusions(cache_path):
+    try:
+        with open(cache_path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return {str(pid) for pid, record in data.items()
+                if isinstance(record, dict) and (
+                    record.get("status") == "permanent" or (
+                        "status" not in record and
+                        str(record.get("reason", "")).startswith(("no-soil:", "no-layers:"))))}
+    except (OSError, ValueError, AttributeError):
+        return set()
+
+
+def save_unresolvable_point_ids(cache_path: str, new_ids, reasons=None) -> bool:
+    ids = [str(x) for x in new_ids if str(x).strip()]
+    if not ids:
+        return False
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(cache_path)), exist_ok=True)
+        existing = {}
+        if os.path.exists(cache_path):
+            try:
+                with open(cache_path, "r", encoding="utf-8") as fh:
+                    parsed = json.load(fh)
+                if isinstance(parsed, dict):
+                    existing = parsed
+            except Exception:
+                existing = {}
+        tstr = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if isinstance(reasons, str):
+            reasons = [reasons] * len(ids)
+        elif reasons is not None and len(reasons) == 1:
+            reasons = list(reasons) * len(ids)
+        for i, pid in enumerate(ids):
+            rsn = (
+                str(reasons[i])
+                if reasons is not None and len(reasons) > i and str(reasons[i]).strip()
+                else "unresolvable_or_out_of_bounds"
+            )
+            status = "permanent" if rsn.startswith(("no-soil:", "no-layers:", "no-coverage:", "no-tabular:", "outside_coverage")) else "retryable"
+            existing[pid] = {"reason": rsn, "status": status, "updated_at": tstr}
+        with open(cache_path, "w", encoding="utf-8") as fh:
+            json.dump(existing, fh, indent=2)
+        return True
+    except Exception:
+        return False
+
+
+def remove_unresolvable_point_ids(cache_path: str, ids_to_remove) -> bool:
+    ids_set = set(str(x) for x in ids_to_remove if str(x).strip())
+    if not os.path.exists(cache_path) or not ids_set:
+        return False
+    try:
+        with open(cache_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            orig_len = len(data)
+            for pid in ids_set:
+                data.pop(pid, None)
+            if len(data) != orig_len:
+                with open(cache_path, "w", encoding="utf-8") as fh:
+                    json.dump(data, fh, indent=2)
+            return True
+    except Exception:
+        return False
+    return False
+
+
 if __name__ == '__main__':
     # =============================================================================
     # STEP 0 - CREATE / LOAD GRID POINTS
@@ -1343,106 +1461,6 @@ if __name__ == '__main__':
         )
 
     print(f"Grid points ready: {len(gridfile)} points")
-
-    def load_unresolvable_point_ids(cache_path: str) -> set:
-        if not cache_path or not os.path.exists(cache_path):
-            return set()
-        try:
-            if cache_path.lower().endswith(".json"):
-                with open(cache_path, "r", encoding="utf-8") as fh:
-                    data = json.load(fh)
-                if isinstance(data, dict):
-                    return {str(k) for k in data.keys()}
-                if isinstance(data, list):
-                    return {str(x) for x in data}
-            elif cache_path.lower().endswith(".csv"):
-                df = pd.read_csv(cache_path, dtype=str)
-                for c in ("ID", "point_id", "id"):
-                    if c in df.columns:
-                        return set(df[c].dropna().astype(str))
-        except Exception:
-            return set()
-        return set()
-
-    def load_weather_exclusions(cache_path):
-        """Only durable exclusions may suppress retries; legacy failures cannot."""
-        ids = load_unresolvable_point_ids(cache_path)
-        try:
-            with open(cache_path, encoding="utf-8") as fh:
-                data = json.load(fh)
-            if isinstance(data, dict):
-                ids -= {str(pid) for pid, record in data.items()
-                        if isinstance(record, dict) and (
-                            str(record.get("reason", "")).startswith("failed_after_")
-                            or record.get("status") == "retryable")}
-        except (OSError, ValueError):
-            pass
-        return ids
-
-    def load_soil_exclusions(cache_path):
-        try:
-            with open(cache_path, encoding="utf-8") as fh:
-                data = json.load(fh)
-            return {str(pid) for pid, record in data.items()
-                    if isinstance(record, dict) and (
-                        record.get("status") == "permanent" or (
-                            "status" not in record and
-                            str(record.get("reason", "")).startswith(("no-soil:", "no-layers:"))))}
-        except (OSError, ValueError, AttributeError):
-            return set()
-
-    def save_unresolvable_point_ids(cache_path: str, new_ids, reasons=None) -> bool:
-        ids = [str(x) for x in new_ids if str(x).strip()]
-        if not ids:
-            return False
-        try:
-            os.makedirs(os.path.dirname(os.path.abspath(cache_path)), exist_ok=True)
-            existing = {}
-            if os.path.exists(cache_path):
-                try:
-                    with open(cache_path, "r", encoding="utf-8") as fh:
-                        parsed = json.load(fh)
-                    if isinstance(parsed, dict):
-                        existing = parsed
-                except Exception:
-                    existing = {}
-            tstr = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            if isinstance(reasons, str):
-                reasons = [reasons] * len(ids)
-            elif reasons is not None and len(reasons) == 1:
-                reasons = list(reasons) * len(ids)
-            for i, pid in enumerate(ids):
-                rsn = (
-                    str(reasons[i])
-                    if reasons is not None and len(reasons) > i and str(reasons[i]).strip()
-                    else "unresolvable_or_out_of_bounds"
-                )
-                status = "permanent" if rsn.startswith(("no-soil:", "no-layers:", "no-coverage:", "no-tabular:", "outside_coverage")) else "retryable"
-                existing[pid] = {"reason": rsn, "status": status, "updated_at": tstr}
-            with open(cache_path, "w", encoding="utf-8") as fh:
-                json.dump(existing, fh, indent=2)
-            return True
-        except Exception:
-            return False
-
-    def remove_unresolvable_point_ids(cache_path: str, ids_to_remove) -> bool:
-        ids_set = set(str(x) for x in ids_to_remove if str(x).strip())
-        if not os.path.exists(cache_path) or not ids_set:
-            return False
-        try:
-            with open(cache_path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-            if isinstance(data, dict):
-                orig_len = len(data)
-                for pid in ids_set:
-                    data.pop(pid, None)
-                if len(data) != orig_len:
-                    with open(cache_path, "w", encoding="utf-8") as fh:
-                        json.dump(data, fh, indent=2)
-                return True
-        except Exception:
-            return False
-        return False
 
     # =============================================================================
     # STEP 1 - SOIL DATA

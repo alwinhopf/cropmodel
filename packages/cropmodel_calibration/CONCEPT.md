@@ -254,7 +254,9 @@ objective:
   weighting: "unified"   # unified (default) | sigma | count_scale | user | agmip_wls
   # agmip_wls = iterative reweighted LS: run OLS once, set each variable group's
   # weight = 1/var(residuals), refit (AgMIP protocol). See §16.
-  obs_autocorr: false    # true = down-weight dense time-series for serial correlation
+  obs_autocorr: false    # true = down-weight dense time-series for serial correlation;
+                        # rho = exp(-median gap / correlation_days), default 14 d (VERIFY),
+                        # or {rho: 0.5} / {correlation_days: 21}. Never estimated from residuals.
   weights:   { LAI: 1.0, biomass: 1.0, grain_yield: 1.0, phenology: 1.0 }  # priority multipliers
   # default per-variable measurement error / scale (used as sigma by Bayesian engines,
   # as the normalizing scale otherwise); overridable per-observation via the CSV `sigma` col.

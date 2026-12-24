@@ -28,7 +28,8 @@
 
 from __future__ import annotations
 
-from .weather_format import format_wth_value, wind_run
+from .weather_format import tav_amp_from_frame
+from .weather_format import format_wth_station, format_wth_value, wind_run
 
 import os
 from .provider_retry import provider_retry, ProviderConnectivityError, bounded_map
@@ -105,16 +106,14 @@ def _make_cds_client(cdsapi):
 # Climatology helpers (shared convention with the other weather modules)
 # ---------------------------------------------------------------------------
 
-def _calc_tav(df: pd.DataFrame) -> float:
-    return float(((df["TMAX"] + df["TMIN"]) / 2.0).mean())
+def _calc_tav(df) -> float:
+    """Annual mean temperature (shared definition, see weather_format.tav_amp)."""
+    return tav_amp_from_frame(df)[0]
 
 
-def _calc_amp(df: pd.DataFrame) -> float:
-    d = df.copy()
-    d["TAVG"] = (d["TMAX"] + d["TMIN"]) / 2.0
-    monthly = d.groupby(["YEAR", "MM"])["TAVG"].mean().reset_index()
-    annual = monthly.groupby("YEAR")["TAVG"].agg(lambda x: x.max() - x.min())
-    return float(annual.mean())
+def _calc_amp(df) -> float:
+    """Annual temperature amplitude (shared definition, see weather_format.tav_amp)."""
+    return tav_amp_from_frame(df)[1]
 
 
 # ---------------------------------------------------------------------------
@@ -708,8 +707,7 @@ def _write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
         raise ValueError("No valid AgERA5 temperature climatology for point.")
     header = (
         f"$WEATHER DATA: AgERA5 (Point ID: {pid})\n"
-        f"@ INSI      LAT      LONG  ELEV   TAV   AMP REFHT WNDHT\n"
-        f"  AGE5 {lat:8.4f} {lon:9.4f}   -99 {tav:5.1f} {amp:5.1f}   2.0  10.0\n"
+        f"{format_wth_station('AGE5', lat, lon, None, tav, amp, 2.0, 10.0)}\n"
         f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
     )
     # DSSAT WIND is wind run (km/day); provider winds are m/s.

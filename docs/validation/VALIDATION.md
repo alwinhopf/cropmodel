@@ -41,7 +41,7 @@ clean wheels and model checks with explicit model paths.
 
 The direct legacy comparison identified and restored the full gridded drivers and
 helpers. The expanded gate now passes 573 Python tests; both complete DSSAT twins
-match across all 38 result columns. See [FEATURE_AUDIT.md](FEATURE_AUDIT.md) for
+match across all 38 result columns. See [FEATURE_AUDIT.md](../history/FEATURE_AUDIT.md) for
 the latest checks, scope and limits.
 
 ## CI behavior audit — 7 October 2026

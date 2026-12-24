@@ -17,7 +17,7 @@
   },
   "DSSAT_Gridded_Run_Tutorial": {
     "commit": "9bc309ea87fc1bbbfaf4e3f64a19295ee00dd68c",
-    "note": "Templates, management workbook and complete gridded R/Python workflows are owned by this monorepo. See gridded/SOURCE_INVENTORY.json and ../FEATURE_AUDIT.md.",
+    "note": "Templates, management workbook and complete gridded R/Python workflows are owned by this monorepo. See gridded/SOURCE_INVENTORY.json and ../docs/history/FEATURE_AUDIT.md.",
     "driver_commit": "9bc309ea87fc1bbbfaf4e3f64a19295ee00dd68c"
   }
 }

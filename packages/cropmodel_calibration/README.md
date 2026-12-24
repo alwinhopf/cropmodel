@@ -123,7 +123,7 @@ no cross-repository read token is needed. The source-history/migration record is
 ../../MIGRATION.md. Package public APIs and detailed feature guides are retained.
 
 EnKF/forcing numerical and orchestration checks are documented in the
-[local MPI/assimilation validation](../../MPI_ASSIMILATION_VALIDATION.md).
+[local MPI/assimilation validation](../../docs/validation/MPI_ASSIMILATION_VALIDATION.md).
 They remain uncoupled prototypes for both DSSAT and APSIM.
 
 Native R parity tests now run separately on Linux, Windows and macOS, alongside
