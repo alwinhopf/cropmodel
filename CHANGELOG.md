@@ -37,6 +37,9 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
   (Python nodata is now 255, not 0; R masks cells outside the boundary). Coarse
   cells previously got cropland fractions near 1.0 in Python and too low at state
   borders in R. Delete saved cropland rasters and grids, then rebuild them.
+- **(results)** `validate_against_observed.R` prepares weather through the year after
+  planting (and from the simulation start year), so seasons that cross a year end
+  are complete. Observed yields of zero count as crop failures, not missing data.
 - Result files that cannot be read are reported instead of skipped silently.
 
 ### Weather inputs

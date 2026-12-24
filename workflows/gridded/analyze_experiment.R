@@ -23,7 +23,8 @@
 
 args <- commandArgs(trailingOnly = TRUE)
 flag <- function(name, default = NA) { i <- which(args == name); if (length(i) && i < length(args)) args[i + 1] else default }
-pos  <- args[!grepl("^--", args) & !(args %in% c(flag("--treatment"), flag("--out")))]
+# Positional arguments: neither a --flag nor the value that follows one.
+pos  <- args[!grepl("^--", args) & !c(FALSE, grepl("^--", head(args, -1)))[seq_along(args)]]
 CSV  <- pos[1]
 RV   <- if (length(pos) >= 2) pos[2] else "final_grain_kg_ha"
 TRT  <- suppressWarnings(as.integer(flag("--treatment")))
@@ -154,7 +155,7 @@ if (have_gg) {
   # 4c. Variance decomposition bar
   if (!is.null(vd)) {
     pv <- ggplot(vd, aes(x = "", y = variance_pct, fill = factor)) + geom_col(width = 0.6) +
-      coord_flip() + labs(title = paste("Variance in", RV, "explained by each factor"),
+      coord_flip() + labs(title = paste("Sequential ANOVA shares for", RV, "(exploratory, unweighted)"),
         x = NULL, y = "share of variance (%)", fill = NULL) + theme_minimal(base_size = 12)
     ggsave(file.path(OUT, "fig_variance_decomposition.png"), pv, width = 8, height = 2.6, dpi = 150)
   }

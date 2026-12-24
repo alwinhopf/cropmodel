@@ -95,6 +95,13 @@ parse_filex <- function(exp) {
   if (!is.na(p0)) for (i in (p0 + 1):length(ln)) {
     if (grepl("^\\s*[0-9]", ln[i])) { pyear <- yy_to_year(substr(strsplit(trimws(ln[i]), "\\s+")[[1]][2], 1, 2)); break }
   }
+  # first simulated year: SDATE follows NYERS, NREPS and START on the GE line
+  start_year <- pyear
+  g0 <- grep("^@N +GENERAL", ln)[1]
+  if (!is.na(g0) && g0 < length(ln)) {
+    tok <- strsplit(trimws(ln[g0 + 1]), "\\s+")[[1]]
+    if (length(tok) >= 6 && grepl("^[0-9]{5}$", tok[6])) start_year <- yy_to_year(substr(tok[6], 1, 2))
+  }
   # WSTA + soil id from the *FIELDS data line
   f0 <- sect("FIELDS"); wsta <- NA; soil <- NA
   if (!is.na(f0)) for (i in (f0 + 1):length(ln)) {
@@ -121,7 +128,7 @@ parse_filex <- function(exp) {
     }
   }
   list(exp = exp, filex = fx, treatments = trts, n_treatments = length(trts),
-       planting_year = pyear, wsta = wsta, wprefix = wprefix, soil_id = soil,
+       planting_year = pyear, start_year = start_year, wsta = wsta, wprefix = wprefix, soil_id = soil,
        lat = lat, lon = lon)
 }
 
@@ -187,7 +194,8 @@ select_sources <- function(region, lat, lon, year) {
 
 # ---- Metrics (simulated vs observed) --------------------------------------
 metrics <- function(obs, sim) {
-  ok <- is.finite(obs) & is.finite(sim) & obs > 0
+  # An observed zero is a failed crop, not a missing value (-99).
+  ok <- is.finite(obs) & is.finite(sim) & obs >= 0 & sim >= 0
   o <- obs[ok]; s <- sim[ok]; n <- length(o)
   if (n < 1) return(data.frame(n = 0, RMSE = NA, nRMSE_pct = NA, MBE = NA, d = NA, EF = NA, R2 = NA))
   rmse <- sqrt(mean((s - o)^2)); ob <- mean(o)
@@ -271,7 +279,9 @@ run_pipeline_sweep <- function(meta, srcs) {
   # it untouched; otherwise write an adapted copy with the pipeline placeholders.
   tdir <- file.path(PROJECT_ROOT, "dssat_templates")
   tmpl <- file.path(tdir, basename(meta$filex))
-  if (!file.exists(tmpl)) adapt_template(meta, tmpl)
+  if (!file.exists(tmpl)) adapt_template(meta, tmpl) else
+    message("  [pipeline] using the existing template ", tmpl, "; check that it matches ", meta$filex)
+  message("  [pipeline] initial soil water, soil N and soil analysis come from the FileX for every soil source")
   for (e in c("CUL","ECO","SPE")) {                       # custom genotype, if any ships with the experiment
     g <- file.path(CROP_DIR, paste0(meta$exp, ".", e)); if (file.exists(g)) file.copy(g, tdir, overwrite = TRUE)
   }
@@ -284,7 +294,9 @@ run_pipeline_sweep <- function(meta, srcs) {
                 existing_point_shapefile_path = shp, enable_boundary_filter = FALSE,
                 template_file_name = basename(meta$filex), run_mode = "experiment",
                 treatment_start = 1, treatment_end = meta$n_treatments,
-                weather_start_year = meta$planting_year, weather_end_year = meta$planting_year),
+                # A season can start before and end after the planting year.
+                weather_start_year = min(meta$planting_year, meta$start_year, na.rm = TRUE),
+                weather_end_year = min(meta$planting_year + 1L, as.integer(format(Sys.Date(), "%Y")) - 1L)),
     factors = list(weather_source = as.list(srcs$weather), soil_source = as.list(srcs$soil)),
     options = list(stop_on_error = FALSE, reuse_existing = TRUE, validate = TRUE,
                    max_parallel = MAX_PARALLEL, response_vars = list("final_grain_kg_ha")),
