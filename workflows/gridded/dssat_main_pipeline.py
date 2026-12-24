@@ -70,6 +70,15 @@ except ImportError as exc:
 
 # --- 0.1 Path & platform detection -----------------------------------------
 
+def _sha256_stream(stream) -> str:
+    """SHA-256 of a binary stream (hashlib.file_digest needs Python 3.11)."""
+    import hashlib
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(1 << 20), b""):
+        digest.update(block)
+    return digest.hexdigest()
+
+
 def _detect_project_dir() -> str:
     """Return the directory that contains this script."""
     return str(Path(__file__).resolve().parent)
@@ -370,7 +379,7 @@ if SAMPLING_STRATEGY is not None:
             if not _path.is_file():
                 raise ValueError("Existing points must carry matching sampling_strategy and both sampling sidecars; missing " + str(_path))
             with _path.open("rb") as _f:
-                _sampling_parts.append(_ext + "=" + hashlib.file_digest(_f, "sha256").hexdigest())
+                _sampling_parts.append(_ext + "=" + _sha256_stream(_f))
         _SAMPLING_GRID_KEY = hashlib.sha256(("\n".join(_sampling_parts)+"\n").encode()).hexdigest()
     else:
         _SAMPLING_GRID_KEY = sampling_grid_identity(dict(_BOUNDARY_CONFIG,

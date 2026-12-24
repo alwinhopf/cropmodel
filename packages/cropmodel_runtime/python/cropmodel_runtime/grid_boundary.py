@@ -4,6 +4,15 @@ import hashlib
 import math
 
 
+def _sha256_stream(stream) -> str:
+    """SHA-256 of a binary stream (hashlib.file_digest needs Python 3.11)."""
+    import hashlib
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(1 << 20), b""):
+        digest.update(block)
+    return digest.hexdigest()
+
+
 def grid_boundary_key(config, base):
     """Return an R/Python-identical key; legacy centre selection returns ''."""
     mode=config.get('grid_boundary_selection','centre_inside')
@@ -31,6 +40,6 @@ def grid_boundary_key(config, base):
     if not directory.is_absolute():directory=base/directory
     shape=directory/config.get('boundary_shapefile_name','tl_2024_us_state.shp')
     for ext in ('.shp','.dbf','.prj'):
-        with shape.with_suffix(ext).open('rb') as f:fields[ext]=hashlib.file_digest(f,'sha256').hexdigest()
+        with shape.with_suffix(ext).open('rb') as f:fields[ext]=_sha256_stream(f)
     payload=''.join(k+'='+fields[k]+'\n' for k in sorted(fields))
     return 'bi'+hashlib.sha256(payload.encode('utf-8')).hexdigest()[:15]

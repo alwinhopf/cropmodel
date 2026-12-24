@@ -19,6 +19,15 @@ SIGNATURE_DEFAULTS = dict(sampling_strategy="grid_anchor", sampling_strata=5,
     enable_boundary_filter=True, boundary_filter_column="NAME", state_name_filter=[])
 
 
+def _sha256_stream(stream) -> str:
+    """SHA-256 of a binary stream (hashlib.file_digest needs Python 3.11)."""
+    import hashlib
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(1 << 20), b""):
+        digest.update(block)
+    return digest.hexdigest()
+
+
 def sampling_grid_identity(config, base):
     """Cross-language content identity; no GPKG timestamps/serialization hashes."""
     import hashlib
@@ -40,7 +49,7 @@ def sampling_grid_identity(config, base):
     if not boundary.is_absolute(): boundary = base/boundary
     for label,path in [('raster',raster)]+[(ext,boundary.with_suffix(ext)) for ext in ('.shp','.dbf','.prj')]:
         if not path.is_file(): raise FileNotFoundError('Sampling identity input missing: '+str(path))
-        with path.open('rb') as f: fields[label] = hashlib.file_digest(f,'sha256').hexdigest()
+        with path.open('rb') as f: fields[label] = _sha256_stream(f)
     text = '\n'.join(k+'='+fields[k] for k in sorted(fields))+'\n'
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
