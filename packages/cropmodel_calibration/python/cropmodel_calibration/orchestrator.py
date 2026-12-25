@@ -722,7 +722,7 @@ def _estimate_glue(work_cfg, space, setup, method, *, seed, n_workers, extras, p
     samples = sample(space, n=n, engine=engine, seed=seed, include_start=include_start)
     design, obj_results, (space, obs, experiments) = evaluate_design(work_cfg, samples, progress=progress)
     spawn_manifest = design.attrs.get("spawn_manifest")
-    glue = run_glue(design, space.names, work_cfg, space=space)
+    glue = run_glue(design, space.names, work_cfg, space=space, has_start=include_start)
     best = obj_results[glue.best_sample_id]
     extras.update(engine="glue")
     if spawn_manifest is not None:
@@ -1074,7 +1074,7 @@ def validate_cv(cfg: dict, *, scheme: str | None = None, progress=False) -> pd.D
                          seed=seed, include_start=True)
         design, obj_results, _ = evaluate_design(cfg_train, samples, progress=progress)
         from .engines import run_glue
-        glue = run_glue(design, train_space.names, cfg_train, space=train_space)
+        glue = run_glue(design, train_space.names, cfg_train, space=train_space, has_start=True)
         best_theta = glue.best_theta
         cal = obj_results[glue.best_sample_id]
         ev = _score_theta(best_theta, held, cfg={**cfg, "experiments": held}, crop=crop,

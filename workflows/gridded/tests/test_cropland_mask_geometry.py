@@ -139,3 +139,50 @@ def test_boundary_clipping_and_anchor_relocation_r_matches_python(tmp_path):
     assert got["anchor_mv"] == int(py.anchor_mv)
     assert got["x"] == pytest.approx(py.geometry.x)
     assert got["y"] == pytest.approx(py.geometry.y)
+
+
+def _gap_raster(tmp_path):
+    # Left column cropland, right column a raster gap; the raster ends at x = 4.
+    raster = tmp_path / "gap.tif"
+    values = np.zeros((4, 4), dtype=np.uint8)
+    values[:, 0], values[:, 3] = 82, 255
+    with rasterio.open(raster, "w", driver="GTiff", height=4, width=4, count=1, dtype=values.dtype,
+                       crs="EPSG:3857", transform=from_origin(0, 4, 1, 1), nodata=255) as dst:
+        dst.write(values, 1)
+    return raster
+
+
+# A 4 m cell on the raster, and one that reaches 1 m beyond its edge.
+@pytest.mark.parametrize("x, noncrop, exclude", [(2, 0.25, 1 / 3), (1, 0.25, 1 / 3)])
+def test_raster_gaps_are_not_cropland(tmp_path, x, noncrop, exclude):
+    raster = _gap_raster(tmp_path)
+    points = gpd.GeoDataFrame({"ID": ["00000001"], "LAT": [0.0], "LONG": [0.0]},
+                              geometry=[Point(x, 2)], crs="EPSG:3857")
+    apply_mask = _python_mask_function(tmp_path)
+    got = {mode: apply_mask(points, raster, 4, [82], strict=True, clip_to_boundary=False,
+                            nodata_as=mode).iloc[0].crop_frac for mode in ("noncrop", "exclude")}
+    assert got == pytest.approx({"noncrop": noncrop, "exclude": exclude})
+
+    rscript = find_rscript()
+    if rscript is None:
+        pytest.skip("Rscript is not installed")
+    script = tmp_path / "gap.R"
+    script.write_text(f"""
+    if (!requireNamespace("sf", quietly=TRUE) || !requireNamespace("terra", quietly=TRUE)) quit(status=3)
+    library(sf)
+    parsed <- parse(file={json.dumps(str(ROOT / 'dssat_main_pipeline.R'))})
+    hit <- which(vapply(parsed, function(x) grepl('^apply_cropland_mask <- function', paste(deparse(x), collapse=' ')), logical(1)))
+    eval(parsed[[hit]])
+    resolve_optional_path <- function(path) path
+    POINT_SHAPEFILE_PATH <- {json.dumps(str(tmp_path / 'r_gap.shp'))}
+    pts <- st_sf(ID='00000001', LAT=0, LONG=0, geometry=st_sfc(st_point(c({x},2)), crs=3857))
+    for (mode in c("noncrop", "exclude"))
+      cat("FRAC", format(apply_cropland_mask(pts, {json.dumps(str(raster))}, 4, 82, strict=TRUE,
+        clip_to_boundary=FALSE, nodata_as=mode)$crop_frac, digits=10), "\\n")
+    """, encoding="utf-8")
+    done = subprocess.run([rscript, "--vanilla", str(script)], capture_output=True, text=True)
+    if done.returncode == 3:
+        pytest.skip("R sf/terra packages are not installed")
+    assert done.returncode == 0, done.stderr
+    values = [float(line.split()[1]) for line in done.stdout.splitlines() if line.startswith("FRAC")]
+    assert values == pytest.approx([noncrop, exclude])

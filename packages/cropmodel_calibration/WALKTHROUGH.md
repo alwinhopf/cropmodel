@@ -297,7 +297,7 @@ choose **how** the variables are combined:
 | `unified` *(default)* | Balanced: each variable's average error, summed. |
 | `count_scale` | Like unified but averaged, so a 100-point LAI series can't drown a 1-point yield. |
 | `sigma` | Strict statistical misfit; what the Bayesian engines use internally. |
-| `user` | You set the weights by hand. |
+| `user` | Weighted sum of each variable's RMSE; you set the weights by hand. |
 | `agmip_wls` | Auto-weights each variable by 1/its-noise (the AgMIP default). |
 
 Extra options:

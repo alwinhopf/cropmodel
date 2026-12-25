@@ -336,9 +336,10 @@ evaluate_design <- function(cfg, samples, progress = TRUE) {
 .estimate_glue <- function(work_cfg, space, setup, method, seed, n_workers, extras, progress) {
   n <- as.integer(.cfg_get(method$sample, "n", 200))
   engine <- .cfg_get(method$sample, "engine", "lhs")
-  samples <- sample_design(space, n = n, engine = engine, seed = seed, include_start = TRUE)
+  include_start <- isTRUE(as.logical(.cfg_get(method$sample, "include_start", TRUE)))
+  samples <- sample_design(space, n = n, engine = engine, seed = seed, include_start = include_start)
   ed <- evaluate_design(work_cfg, samples, progress = progress)
-  glue <- run_glue(ed$design, ed$space$names, work_cfg, space = ed$space)
+  glue <- run_glue(ed$design, ed$space$names, work_cfg, space = ed$space, has_start = include_start)
   best <- ed$obj_results[[as.character(glue$best_sample_id)]]
   extras$engine <- "glue"
   .calib_result(work_cfg, ed$space, ed$obs, ed$experiments, glue$design, ed$obj_results, glue$best_theta, best, glue, extras)
@@ -513,10 +514,9 @@ run_smc_pf <- function(cfg, progress = TRUE) {
   sample_engine <- .cfg_get(.cfg_get(method, "sample", list()), "engine", "lhs")
   if (has_informative_prior(space)) {
     prior_draws <- sample_prior_design(space, n_particles)
-    start_row <- as.data.frame(as.list(space$start), check.names = FALSE); names(start_row) <- space$names
-    samples <- rbind(start_row, prior_draws)
+    samples <- prior_draws   # the start point is not a draw from the prior
   } else {
-    samples <- sample_design(space, n = n_particles, engine = sample_engine, seed = seed, include_start = TRUE)
+    samples <- sample_design(space, n = n_particles, engine = sample_engine, seed = seed, include_start = FALSE)
   }
   n_particles <- nrow(samples)
   initial_design <- do.call(rbind, lapply(seq_len(n_particles) - 1L, function(sid)
@@ -595,7 +595,8 @@ run_smc_pf <- function(cfg, progress = TRUE) {
         lo + if (y <= width) y else 2 * width - y
       }
     }
-    mutated
+    # Report and score the value DSSAT is given (`step` grid), as at the start.
+    ps_to_theta(space, as.numeric(unlist(mutated[space$names])))
   }
 
   for (step_idx in seq_along(steps)) {
@@ -885,7 +886,7 @@ validate_cv <- function(cfg, scheme = NULL, progress = FALSE) {
     samples <- sample_design(space, n = n, engine = .cfg_get(.cfg_get(method, "sample", list()), "engine", "lhs"),
                              seed = seed, include_start = TRUE)
     ed <- evaluate_design(cfg_train, samples, progress = progress)
-    glue <- run_glue(ed$design, space$names, cfg_train, space = space)
+    glue <- run_glue(ed$design, space$names, cfg_train, space = space, has_start = TRUE)
     cal <- ed$obj_results[[as.character(glue$best_sample_id)]]
     cfg_held <- cfg; cfg_held$experiments <- as.list(held)
     ev <- .score_theta(glue$best_theta, held, cfg = cfg_held, crop = setup$crop, specs = setup$specs,

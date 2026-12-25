@@ -30,13 +30,17 @@ class GlueResult:
 
 
 def run_glue(design: pd.DataFrame, param_names: list[str], cfg: dict,
-             space=None) -> GlueResult:
+             space=None, has_start: bool = False) -> GlueResult:
     """Turn an evaluated design into GLUE weights + a behavioural set.
 
     ``space`` is optional: when given and any parameter declares a non-uniform
     prior, each run's weight becomes ``likelihood x prior`` (proper Bayesian
     importance weighting). With uniform priors (or ``space=None``) the prior is a
     constant and the weights are pure likelihood — the original behaviour.
+
+    ``has_start`` says that row 0 is the configured start point, not a draw from
+    the prior. It can win ``best_theta`` but gets no posterior weight and is not
+    in the behavioural set.
     """
     d = design.copy().reset_index(drop=True)
     ll = d["loglik"].to_numpy(dtype=float)
@@ -51,7 +55,10 @@ def run_glue(design: pd.DataFrame, param_names: list[str], cfg: dict,
             ])
             ll = ll + lp
 
-    finite = np.isfinite(ll)
+    drawn = np.ones(len(d), dtype=bool)
+    if has_start and len(d) > 1:
+        drawn[0] = False
+    finite = np.isfinite(ll) & drawn
     w = np.zeros(len(d))
     if finite.any():
         m = np.max(ll[finite])
@@ -68,8 +75,9 @@ def run_glue(design: pd.DataFrame, param_names: list[str], cfg: dict,
             "GLUE found no valid candidates: every evaluated score is non-finite. "
             "Inspect the spawn manifest and per-run DSSAT errors."
         )
-    threshold = float(valid["score"].quantile(q)) if not valid.empty else float("inf")
-    behavioural = d[d["score"] <= threshold].copy()
+    drawn_scores = d.loc[np.isfinite(d["score"]) & drawn, "score"]
+    threshold = float((drawn_scores if len(drawn_scores) else valid["score"]).quantile(q))
+    behavioural = d[(d["score"] <= threshold) & drawn].copy()
 
     best_id = int(valid["score"].idxmin())
     best_theta = {n: float(d.loc[best_id, n]) for n in param_names}

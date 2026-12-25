@@ -31,6 +31,21 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
   records `n_passed_cutoff` and `cutoff_used`. R now honours `refocus_quantile`
   and `pad_frac`.
 - `lhs` is an R `Imports` dependency: the default designs need it.
+- **(results)** DE-MC (`dream`) updates one half of the chains from the other, fixed
+  half. Moving every chain from the same old population is only approximately valid.
+  `method.bayesian.chain_update: snapshot` restores it.
+- **(results)** MCMC adapts its step to the acceptance since the last adaptation, not
+  to the whole run so far.
+- **(results)** SMC-PF particles are all prior draws, and moves are rounded to each
+  parameter's `step`. The configured start point is no longer an extra particle.
+- **(results)** GLUE gives the configured start point no posterior weight and leaves it
+  out of the behavioural set. It can still be the best run. R now honours
+  `method.sample.include_start`.
+- **(results)** `objective.weighting: user` is the weighted sum of normalised RMSE, as
+  documented. It was identical to `unified`; `score_metric: mse` restores that.
+- `objective.missing_simulation_penalty` applies to scalar outputs too (it was fixed at
+  1000 there).
+- `obs_autocorr: true` warns that its 14-day decorrelation time is a placeholder.
 
 ### Gridded workflow
 - **(results)** The cropland mask keeps cropland, other land and "no data" apart
@@ -41,6 +56,19 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
   planting (and from the simulation start year), so seasons that cross a year end
   are complete. Observed yields of zero count as crop failures, not missing data.
 - Result files that cannot be read are reported instead of skipped silently.
+- `initial_soil_water: soil_fraction` starts each point at a fraction
+  (`initial_soil_water_fraction`) of its own soil's available water. The default,
+  `template`, keeps the FileX's SH2O for every soil.
+- **(results)** `validate_against_observed.R` starts every soil source as wet, relative
+  to its own limits, as the experiment's own soil, and no longer applies the FileX's
+  soil analysis to other soils. `VALIDATE_INITIAL_WATER=template` and
+  `VALIDATE_SOIL_ANALYSIS=keep` restore the former runs. Templates already in
+  `dssat_templates/` keep their soil analysis: they are used as they are.
+- **(results)** `analyze_experiment.R` and `run_experiment.R` report order-independent
+  (type II) ANOVA shares with a site term. `ANOVA_METHOD=sequential` restores the
+  former split.
+- **(results)** Raster gaps inside a grid cell count as not cropland.
+  `cropland_nodata: exclude` leaves them out of the fraction, as before.
 
 ### Weather inputs
 - **(results)** TAV/AMP in every DSSAT `.WTH` writer (Python and R) use one
@@ -49,6 +77,14 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
   DSSAT soil temperature. Regenerate weather files to pick it up.
 - **(results)** `extend_weather_repeat_single_ignore_partial` (Python) wrote
   missing values as a 5-column `-99`, shifting every later field by one column.
+- **(results)** Open-Meteo daily values use local days at the point instead of UTC days,
+  which shifted daily rain and extremes by up to half a day. Existing files are fetched
+  again. `weather.openmeteo.timezone: UTC` restores the former days.
+- **(results)** AgERA5 RH2M is a daily mean from the dew point and mean temperature. It
+  was the 15:00 value, close to the daily minimum. `weather.agera5.rh2m: 15h` restores
+  it. Regenerate existing files.
+- **(results)** Daymet TDEW and RH2M use one set of Magnus constants (TDEW changes by
+  less than 0.3 °C).
 - Daymet, NASA POWER, POWER+CHIRPS and AgERA5 station lines use the shared
   `format_wth_station` writer; missing TAV/AMP become `-99`, not `nan`.
 

@@ -8,7 +8,7 @@
 #   * summary_by_combo.csv          mean / sd / CV / range per input combination
 #   * fig_yield_maps.png            small-multiple maps, one panel per combination
 #   * fig_sensitivity_cv_map.png    per-point CV across combinations (where inputs matter most)
-#   * fig_variance_decomposition.png  ANOVA share: weather vs soil vs period vs residual
+#   * fig_variance_decomposition.png  ANOVA share: site, weather, soil, period, residual
 #   * pairwise_rmsd.csv / .png       RMSD between every pair of combinations (how interchangeable)
 #   * rank_stability.csv / .png      Spearman corr. of the spatial yield pattern between combinations
 #
@@ -22,6 +22,8 @@
 # =============================================================================
 
 args <- commandArgs(trailingOnly = TRUE)
+SCRIPT_ROOT <- dirname(sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)[1]))
+if (is.na(SCRIPT_ROOT)) SCRIPT_ROOT <- "."
 flag <- function(name, default = NA) { i <- which(args == name); if (length(i) && i < length(args)) args[i + 1] else default }
 # Positional arguments: neither a --flag nor the value that follows one.
 pos  <- args[!grepl("^--", args) & !c(FALSE, grepl("^--", head(args, -1)))[seq_along(args)]]
@@ -117,19 +119,18 @@ write.csv(data.frame(combo = combos, cor_s, check.names = FALSE), file.path(OUT,
 cat("pairwise_rmsd.csv, rank_stability.csv\n")
 
 # ---- 4. Variance decomposition (ANOVA) ------------------------------------
+# Order-independent by default; ANOVA_METHOD=sequential gives the former split.
+source(file.path(SCRIPT_ROOT, "r_scripts", "variance_shares.R"))
 terms <- c()
 if (length(unique(agg$weather_source)) > 1) terms <- c(terms, "weather_source")
 if (length(unique(agg$soil_source))    > 1) terms <- c(terms, "soil_source")
 if (multi_period && length(unique(agg$period)) > 1) terms <- c(terms, "period")
 vd <- NULL
 if (length(terms) >= 1 && nrow(agg) > length(terms) + 1) {
-  fit <- tryCatch(aov(as.formula(paste("y ~", paste(terms, collapse = " + "))), data = agg), error = function(e) NULL)
-  if (!is.null(fit)) {
-    a <- summary(fit)[[1]]; ss <- a[["Sum Sq"]]
-    vd <- data.frame(factor = sub("Residuals", "residual", trimws(rownames(a))),
-                     variance_pct = round(100 * ss / sum(ss), 2), stringsAsFactors = FALSE)
+  vd <- variance_shares(agg$y, agg[terms], agg$point_id)
+  if (!is.null(vd)) {
     write.csv(vd, file.path(OUT, "variance_decomposition.csv"), row.names = FALSE)
-    cat("variance_decomposition.csv\n"); print(vd, row.names = FALSE)
+    cat("variance_decomposition.csv\n"); print(vd[c("factor", "variance_pct")], row.names = FALSE)
   }
 }
 
@@ -155,7 +156,7 @@ if (have_gg) {
   # 4c. Variance decomposition bar
   if (!is.null(vd)) {
     pv <- ggplot(vd, aes(x = "", y = variance_pct, fill = factor)) + geom_col(width = 0.6) +
-      coord_flip() + labs(title = paste("Sequential ANOVA shares for", RV, "(exploratory, unweighted)"),
+      coord_flip() + labs(title = paste0("ANOVA shares for ", RV, " (", Sys.getenv("ANOVA_METHOD", "typeII"), ", exploratory, unweighted)"),
         x = NULL, y = "share of variance (%)", fill = NULL) + theme_minimal(base_size = 12)
     ggsave(file.path(OUT, "fig_variance_decomposition.png"), pv, width = 8, height = 2.6, dpi = 150)
   }

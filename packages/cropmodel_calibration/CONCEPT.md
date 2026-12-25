@@ -691,7 +691,7 @@ four are built and selectable.
 | **`unified`** *(default)* | count+scale for optimizers/GLUE/report; Bayesian engines reinterpret each variable's `scale` as σ — same residual table both ways | Best of both; no extra user input needed; consistent | A composite (two interpretations of one table) |
 | **`sigma`** | `Σ −0.5·((sim−obs)/σ)²`, σ per variable from `error_model` | Statistically correct; **what smc_pf/mcmc need**; encodes trust per variable | User must supply/assume σ |
 | **`count_scale`** | per-variable mean of `((sim−obs)/scale)²`, averaged so point-rich vars don't dominate, then × `weights` | Robust; every target gets a fair say; units cancel | Not a strict likelihood |
-| **`user`** | raw normalized RMSE × explicit `weights`, no auto-balancing | Full control, transparent | User must hand-manage unit scale + count imbalance |
+| **`user`** | normalized RMSE × explicit `weights`, summed; no auto-balancing | Full control, transparent | User must hand-manage unit scale + count imbalance |
 
 In every mode the per-variable `weights` apply as priority multipliers, and the per-row
 `sigma` column (or the `error_model` defaults — relative ~15% for LAI/biomass, ~10% for

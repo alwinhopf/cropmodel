@@ -76,6 +76,8 @@ process_weather_openmeteo <- function(shapefile, start_year, end_year, output_di
     "weather.openmeteo.model",
     "era5_seamless"
   ))
+  # Day boundaries: local time at the point, unless configured otherwise.
+  openmeteo_timezone <- as.character(.cropmodeldata_config_get("weather.openmeteo.timezone", "auto"))
   message(sprintf("--- Starting Open-Meteo (%s) Download (Years: %d-%d) ---",
                   openmeteo_model, start_year, end_year))
 
@@ -130,7 +132,10 @@ process_weather_openmeteo <- function(shapefile, start_year, end_year, output_di
     point_id  <- ids[i]
     output_file <- file.path(output_dir, sprintf("%s.WTH", point_id))
 
-    if (is_wth_valid(output_file, start_date=start_date_str, end_date=end_date_str, required_columns=c("SRAD", "TMAX", "TMIN", "RAIN"))) return(NULL)
+    # Reuse a file only if it was written with the same day boundary.
+    same_days <- file.exists(output_file) &&
+      grepl(sprintf("days: %s)", openmeteo_timezone), readLines(output_file, n = 1L, warn = FALSE), fixed = TRUE)
+    if (same_days && is_wth_valid(output_file, start_date=start_date_str, end_date=end_date_str, required_columns=c("SRAD", "TMAX", "TMIN", "RAIN"))) return(NULL)
 
     tryCatch({
       if (request_delay > 0 && i > 1) Sys.sleep(request_delay)
@@ -148,7 +153,7 @@ process_weather_openmeteo <- function(shapefile, start_year, end_year, output_di
                                     # temperature/humidity and ERA5 for forcing
                                     # variables needed by a complete DSSAT WTH.
                                     models = openmeteo_model,
-                                    timezone = "UTC"),
+                                    timezone = openmeteo_timezone),
                        httr::timeout(180))
         last_status <- httr::status_code(r)
         body_txt <- httr::content(r, as = "text", encoding = "UTF-8")
@@ -193,8 +198,8 @@ process_weather_openmeteo <- function(shapefile, start_year, end_year, output_di
       tav <- ta[["tav"]]; amp <- ta[["amp"]]
 
       wth_header <- sprintf(
-        "$WEATHER DATA: OPEN-METEO ERA5-SEAMLESS (Point ID: %s)\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
-        point_id, .format_wth_station("OMET", latitude, longitude, NULL, tav, amp, 2.0, 2.0))
+        "$WEATHER DATA: OPEN-METEO ERA5-SEAMLESS (Point ID: %s; days: %s)\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+        point_id, openmeteo_timezone, .format_wth_station("OMET", latitude, longitude, NULL, tav, amp, 2.0, 2.0))
 
       # Shared formatting preserves the DSSAT separator and checks width.
 

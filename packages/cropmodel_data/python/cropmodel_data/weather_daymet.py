@@ -174,9 +174,10 @@ def _process_single_point(args: dict) -> None:
             raw["srad"] = np.nan
         raw["srad_mj"] = (raw["srad"] * raw["dayl"]) / 1_000_000.0
 
-        # Dewpoint from vapour pressure (Pa)
+        # Dewpoint from vapour pressure (Pa); same Magnus constants as es_Pa below,
+        # so RH is 100 % exactly when TDEW equals the mean temperature.
         vp_Pa = raw["vp"]
-        raw["tdew"] = (237.3 * np.log(vp_Pa / 611.2)) / (17.27 - np.log(vp_Pa / 611.2))
+        raw["tdew"] = (243.5 * np.log(vp_Pa / 611.2)) / (17.67 - np.log(vp_Pa / 611.2))
 
         # Relative humidity
         es_Pa = 611.2 * np.exp((17.67 * raw["t_avg"]) / (raw["t_avg"] + 243.5))

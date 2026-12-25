@@ -77,6 +77,7 @@ use_cropland_mask:      false
 cropland_raster_file:   "data/Annual_NLCD_LndCov_2024_CU_C1V1.tif"  # local NLCD/CDL GeoTIFF; used only when enabled
 cropland_classes:       [82]         # NLCD class 82 = cultivated crops
 cropland_min_fraction:  0            # 0 means keep cells with >0 cropland
+cropland_nodata:        "noncrop"    # raster gaps inside a cell: noncrop = count as not cropland; exclude = leave out of the fraction
 cropland_strict:        false        # true = stop if raster/dependency is missing
 reuse_cropland_grid:    true         # reuse saved cropland grid for same project/res/classes/threshold
 cropland_filter_basis:  "cell_fraction" # cell_fraction (legacy) or point (strict nested membership)
@@ -165,6 +166,11 @@ wosis_profile_csv:    ""
 # --- DSSAT template / run mode ---
 template_file_name:   "UFGA9201.MZX"
 template_soil_id_placeholder: "SOIL_ID"
+# Starting soil water. template = the SH2O values in the FileX, for every soil.
+# soil_fraction = SLLL + fraction * (SDUL - SLLL) of each point's own soil, with
+# one fraction, or a list with one per initial-condition level.
+initial_soil_water:          "template"
+initial_soil_water_fraction: 1.0
 run_mode:             "experiment"   # experiment | sequence
 # Use treatment_start/treatment_end for a contiguous range. Use treatment_list
 # only when you need explicit non-contiguous IDs, e.g. [1, 5, 10].

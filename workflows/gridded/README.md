@@ -54,6 +54,19 @@ runner and editable SLURM example are under hpc/. Install mpi4py against the
 cluster's MPI implementation and configure resources and model paths for that
 cluster. The runner resolves the model executable before launching subprocesses.
 
+### Settings that change results
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `initial_soil_water` (config.yml) | `template` | `template` keeps the FileX's SH2O for every soil, so a layer can start below one soil's wilting point and above another's field capacity. `soil_fraction` starts each layer at LL + `initial_soil_water_fraction` * (DUL - LL) of the point's own soil. |
+| `initial_soil_water_fraction` | `1.0` | One value, or one per initial-condition level of the template. |
+| `cropland_nodata` | `noncrop` | Raster gaps and the part of a cell beyond the raster count as not cropland. `exclude` leaves them out of the fraction, as before December 2026. |
+| `ANOVA_METHOD` (environment) | `typeII` | Variance shares that do not depend on factor order, with a site term. `sequential` restores the former split. |
+| `VALIDATE_INITIAL_WATER` (environment) | relative | `validate_against_observed.R` starts every soil source at the available-water fraction that the experiment's own soil had. `template` keeps the FileX's SH2O. |
+| `VALIDATE_SOIL_ANALYSIS` (environment) | off | The FileX's soil analysis describes the experiment's soil, so it is not applied to other soils. `keep` applies it to all. Initial soil nitrogen still comes from the FileX. |
+
+Delete saved cropland grids after changing `cropland_nodata` if they come from an older version.
+
 Defaults use packaged templates. template_dir or DSSAT_TEMPLATE_DIR selects
 study-specific templates; relative template paths resolve against this directory.
 carinata_my_25km.yml is a historical study example requiring its own template and

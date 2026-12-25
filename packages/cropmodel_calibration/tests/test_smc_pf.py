@@ -71,8 +71,8 @@ def test_run_smc_pf_synthetic(mock_setup_fn, mock_spawn_fn):
             "cache_evaluations": False
         },
         "method": {
-            "sample": {"engine": "lhs", "n": 8},
-            "bayesian": {"engine": "smc_pf", "n_particles": 8, "ess_frac": 0.8, "mutation_scale": 0.05, "behavioural_quantile": 0.5}
+            "sample": {"engine": "lhs", "n": 32},
+            "bayesian": {"engine": "smc_pf", "n_particles": 32, "ess_frac": 0.8, "mutation_scale": 0.05, "behavioural_quantile": 0.5}
         },
         "engine": {
             "timeseries_outputs": {"biomass": "CWAD"},
@@ -101,7 +101,7 @@ def test_run_smc_pf_synthetic(mock_setup_fn, mock_spawn_fn):
     assert abs(result.best_theta["P2"] - 50.0) < 5.0
     
     assert result.ess > 0
-    assert len(result.design) == 9
+    assert len(result.design) == 32   # the start point is not a particle
     assert "weight" in result.design.columns
     assert "score" in result.design.columns
     

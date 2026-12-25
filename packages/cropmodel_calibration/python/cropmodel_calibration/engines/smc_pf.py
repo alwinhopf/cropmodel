@@ -88,7 +88,8 @@ def run_smc_pf(cfg: dict, progress: bool = True) -> SmcResult:
     # Dedicated RNG (do not pollute the global np.random state used elsewhere)
     rng = np.random.default_rng(seed)
 
-    # 2. Sample the initial ensemble (the prior cloud).
+    # 2. Sample the initial ensemble (the prior cloud). The configured start point is
+    #    not a draw from the prior, so it is not a particle.
     #    * If any parameter declares a non-uniform prior, draw particles straight
     #      from that prior — a proper Bayesian starting point.
     #    * Otherwise keep the space-filling LHS/Sobol design (equivalent to a
@@ -96,10 +97,9 @@ def run_smc_pf(cfg: dict, progress: bool = True) -> SmcResult:
     sample_engine = method.get("sample", {}).get("engine", "lhs")
     if priors.has_informative_prior(space):
         prior_draws = priors.sample_prior_design(space, n_particles, rng)
-        start_row = pd.DataFrame([space.start], columns=space.names)
-        samples = pd.concat([start_row, prior_draws], ignore_index=True)
+        samples = prior_draws.reset_index(drop=True)
     else:
-        samples = sample(space, n=n_particles, engine=sample_engine, seed=seed, include_start=True)
+        samples = sample(space, n=n_particles, engine=sample_engine, seed=seed, include_start=False)
     # Update n_particles if it got adjusted by sampler (some samplers round n)
     n_particles = len(samples)
 
@@ -236,7 +236,8 @@ def run_smc_pf(cfg: dict, progress: bool = True) -> SmcResult:
             spec = next(s for s in space.specs if s["name"] == name)
             low, high = float(spec["min"]), float(spec["max"])
             mutated[name] = float(reflect(val + rng.normal(0.0, sd[name]), low, high))
-        return mutated
+        # Report and score the value DSSAT is given (``step`` grid), as at the start.
+        return space.to_theta([mutated[name] for name in space.names])
 
     # 5. Sequential Assimilation Loop
     # Defaults so the post-process is well-defined even if there are no steps.

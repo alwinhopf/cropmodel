@@ -50,7 +50,9 @@ def test_provider_wind_units_and_native_columns(provider, tmp_path):
     assert len(rows) == 2 and all(len(l) == 49 for l in rows)
     assert [v["WIND"] for v in values] == [1123., -99.]
     assert [v["RAIN"] for v in values] == [1000., 1200.]
-    assert all(v["TMIN"] == -12.3 and v["RH2M"] == 76.9 for v in values)
+    # AgERA5 derives the daily mean humidity from TDEW instead of its 15:00 value.
+    rh = 70.8 if provider == "agera5" else 76.9
+    assert all(v["TMIN"] == -12.3 and v["RH2M"] == rh for v in values)
     if provider == "era5land":
         assert lines[2].split()[-1] == "10.0"
 

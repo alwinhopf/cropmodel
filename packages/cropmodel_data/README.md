@@ -268,6 +268,13 @@ must succeed before any new profiles are published. The Bioenergy scheduler
 continues independent source/resolution tasks after a child failure and reports
 all failures in its final summary.
 
+Two settings in the packaged `config.yml` define daily values:
+
+- `weather.openmeteo.timezone: auto` sums Open-Meteo days in the point's local time. `UTC`
+  restores the former days. Files whose header names another setting are fetched again.
+- `weather.agera5.rh2m: daily_mean` derives AgERA5 RH2M from the dew point and the mean of
+  TMAX and TMIN. `15h` restores the 15:00 value, which is close to the daily minimum.
+
 AgERA5 time-series caches allow fully masked cells alongside complete cells in a coastal tile. Partial missing data and incomplete calendars still fail validation; each site keeps its nearest cell and requires complete forcing.
 
 

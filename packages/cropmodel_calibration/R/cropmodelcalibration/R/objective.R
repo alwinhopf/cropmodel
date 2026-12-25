@@ -238,13 +238,22 @@ metrics <- function(obs, sim) {
   NA_real_
 }
 
+# Offset added to an observation whose simulated value is missing.
+.missing_penalty <- function(cfg)
+  as.numeric(.cfg_get(.cfg_get(cfg, "objective", list()), "missing_simulation_penalty", 1000.0))
+
 .DEFAULT_AUTOCORR_DAYS <- 14.0  # VERIFY: study-specific decorrelation time
 
 #' Parse objective.obs_autocorr: TRUE, list(rho=...) or list(correlation_days=...).
 #' Mirrors objective.py:_autocorr_settings.
 .autocorr_settings <- function(cfg) {
   raw <- .cfg_get(.cfg_get(cfg, "objective", list()), "obs_autocorr", FALSE)
-  if (isTRUE(raw)) return(list(correlation_days = .DEFAULT_AUTOCORR_DAYS))
+  if (isTRUE(raw)) {
+    warning("objective.obs_autocorr: true uses a placeholder decorrelation time of ",
+            .DEFAULT_AUTOCORR_DAYS, " days. Set obs_autocorr: {correlation_days: N} from your own data.",
+            call. = FALSE)
+    return(list(correlation_days = .DEFAULT_AUTOCORR_DAYS))
+  }
   if (is.null(raw) || isFALSE(raw) || length(raw) == 0) return(NULL)
   if (!is.list(raw)) stop("objective.obs_autocorr must be TRUE/FALSE or a mapping", call. = FALSE)
   if (isFALSE(raw$enabled)) return(NULL)
@@ -350,7 +359,7 @@ build_residuals <- function(results, obs_table, cfg) {
       sim <- r$sim; meas <- r$meas
       if (is.na(sim) || is.na(meas)) {
         if (!is.na(meas) && is.na(sim)) {
-          penalty_sim <- meas + 1000.0
+          penalty_sim <- meas + .missing_penalty(cfg)
           kind <- if (base_var %in% pheno) "phenology" else "scalar"
           add(data.frame(exp_id = exp, treatment = as.integer(r$treatment),
                          user_var = sc_inv[[base_var]], dssat = base_var, kind = kind,
@@ -407,7 +416,7 @@ build_residuals <- function(results, obs_table, cfg) {
         sub <- if (nrow(ev) && all(c("treatment", "variable", "sim") %in% names(ev))) {
           ev[ev$treatment == r$treatment & ev$variable == dssat_var, , drop = FALSE]
         } else data.frame()
-        sim_value <- if (nrow(sub) == 0 || is.na(sub$sim[1])) obs_value + 1000.0 else as.numeric(sub$sim[1])
+        sim_value <- if (nrow(sub) == 0 || is.na(sub$sim[1])) obs_value + .missing_penalty(cfg) else as.numeric(sub$sim[1])
         add(data.frame(exp_id = exp, treatment = as.integer(r$treatment),
                        user_var = user_var, dssat = dssat_var, kind = r$kind,
                        date = as.Date(NA), obs = obs_value,
@@ -549,6 +558,8 @@ score <- function(results, obs_table, cfg) {
   if (weighting == "sigma") {
     sc <- sum(resid$`_loss` * resid$weight)
   } else if (weighting == "user") {
+    # Normalised RMSE x weights; an explicit score_metric still wins. Mirrors objective.py.
+    if (is.null(cfg$objective$score_metric)) cfg$objective$score_metric <- "rmse"
     sc <- 0.0
     for (uv in names(by_var)) {
       g <- by_var[[uv]]

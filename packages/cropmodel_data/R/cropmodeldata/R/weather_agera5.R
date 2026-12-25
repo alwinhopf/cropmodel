@@ -411,11 +411,22 @@ AGERA5_CDS_REQUEST_CAP <- 4L
   out
 }
 
+# RH2M to write: a daily mean from TDEW, or AgERA5's 15:00 value
+# (weather.agera5.rh2m). Mirrors weather_agera5.py:_daily_rh2m.
+.agera5_daily_rh2m <- function(wd) {
+  mode <- tolower(as.character(.cropmodeldata_config_get("weather.agera5.rh2m", "daily_mean")))
+  if (mode == "15h") return(wd$RH2M)
+  if (mode != "daily_mean") stop("weather.agera5.rh2m must be 'daily_mean' or '15h'")
+  vapour_pressure <- function(t) exp(17.67 * t / (t + 243.5))
+  pmin(pmax(100 * vapour_pressure(wd$TDEW) / vapour_pressure((wd$TMAX + wd$TMIN) / 2), 0), 100)
+}
+
 .agera5_write_wth <- function(wd, pid, lat, lon, output_dir, filename = sprintf("%s.WTH", pid)) {
   # Provider writers serialize their source values and defer physical-quality
   # decisions to the shared engine-level is_wth_valid() gate. This keeps
   # AgERA5 consistent with the other weather adapters and preserves the raw
   # daily values for diagnostics.
+  wd$RH2M <- .agera5_daily_rh2m(wd)
   ta <- .wth_tav_amp(wd$YEAR, wd$MM, (wd$TMAX + wd$TMIN) / 2)
   tav <- ta[["tav"]]; amp <- ta[["amp"]]
   if (!is.finite(tav) || !is.finite(amp)) stop("No valid AgERA5 temperature climatology for point.")
