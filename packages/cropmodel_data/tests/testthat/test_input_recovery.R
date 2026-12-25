@@ -7,7 +7,7 @@ test_that("repair occurs before original and fallback weather validation", {
       calls <<- calls+1L
       if (missing_original && calls==1L) return(NULL)
       dir.create(output_dir,showWarnings=FALSE)
-      lines <- vapply(1:365,function(d) sprintf("%7s%6.1f%6.1f%6.1f%6.1f%6.1f%6.1f%6.1f",sprintf("2021%03d",d),20,15,16,0,10,70,-99),character(1))
+      lines <- vapply(1:365,function(d) sprintf("%7s%6.1f%6.1f%6.1f%6.1f%6.1f%6.1f%6.1f",sprintf("2021%03d",d),20,15,if (d %in% 10:12) 16 else 5,0,4,70,-99),character(1))
       writeLines(c("$WEATHER DATA: fixture","@ INSI LAT LONG ELEV TAV AMP REFHT WNDHT"," TEST 32 -85 -99 15 2 -99 -99","@ DATE SRAD TMAX TMIN RAIN TDEW RH2M WIND",lines),file.path(output_dir,"A.WTH"))
     }
     settings <- list(enabled=TRUE,mode="nearest_valid",max_candidates=2,

@@ -52,6 +52,39 @@ soil_file_issue <- function(path) {
   NULL
 }
 
+# Describe a saturation above the pore space of the layer's own density, or NULL.
+# DSSAT runs such a profile, so soil_file_issue() accepts it.
+.soil_pore_space_tolerance <- 0.05  # VERIFY: same value as Python's PORE_SPACE_TOLERANCE
+soil_file_warning <- function(path) {
+  if (!file.exists(path)) return(NULL)  # soil_file_issue() reports missing and unreadable files
+  lines <- tryCatch(readLines(path, warn = FALSE, encoding = "UTF-8"), error = function(e) character())
+  worst <- list(excess = .soil_pore_space_tolerance)
+  for (h in grep("^@\\s+SLB\\b", lines)) {
+    matches <- gregexpr("\\S+", lines[h])[[1]]
+    ends <- (matches + attr(matches, "match.length") - 1L)[-1]
+    fields <- regmatches(lines[h], list(matches))[[1]][-1]
+    starts <- c(1L, head(ends, -1L) + 2L)
+    if (!all(c("SSAT", "SBDM") %in% fields)) next
+    rows <- lines[-seq_len(h)]
+    end <- grep("^[@*]", rows)
+    if (length(end)) rows <- head(rows, end[1] - 1L)
+    rows <- rows[nzchar(trimws(rows)) & !grepl("^\\s*!", rows)]
+    for (row in rows) {
+      cell <- function(name) {
+        at <- match(name, fields)
+        suppressWarnings(as.numeric(substr(row, starts[at], ends[at])))
+      }
+      pores <- soil_pore_space(cell("SBDM"))
+      excess <- cell("SSAT") - pores
+      if (!is.na(excess) && excess > worst$excess)
+        worst <- list(excess = excess, text = sprintf(
+          "saturation %.3f exceeds the %.3f pore space of bulk density %.2f at %g cm",
+          cell("SSAT"), pores, cell("SBDM"), cell("SLB")))
+    }
+  }
+  worst$text
+}
+
 # Recover known row shifts, overflowing sentinels and optional NA tokens to a NEW file.
 repair_soil_file_format <- function(input_path, output_path) {
   if (file.exists(output_path)) stop("output_path must not exist")

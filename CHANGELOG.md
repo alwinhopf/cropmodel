@@ -51,6 +51,25 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
   missing values as a 5-column `-99`, shifting every later field by one column.
 - Daymet, NASA POWER, POWER+CHIRPS and AgERA5 station lines use the shared
   `format_wth_station` writer; missing TAV/AMP become `-99`, not `nan`.
+- **(results)** Weather repair is stricter in Python and R. Neighbours are calendar
+  days instead of the nearest rows. Negative radiation counts as missing. Impossible
+  values are no longer used as neighbours. `max_gap_days` also limits the `swap`
+  method and `repair_input_quality`, so a long `TMIN > TMAX` run stays visible
+  instead of being swapped day by day.
+- Weather repair reads every DSSAT daily layout. It skipped files whose header was
+  not exactly the one this package writes, without a message. The engine now prints
+  `WARNING` when values stay unrepaired or a file cannot be read.
+- `audit_weather_quality` reports zero radiation (`srad_zero`) as an error.
+
+### Soil inputs
+- **(results)** Estimated saturation cannot exceed the pore space of the layer's own
+  bulk density (Python and R; SSURGO, gNATSGO, SoilGrids, HWSD and raster sources).
+  Organic-rich Iowa layers had SSAT 0.798 where the density leaves 0.532, with
+  conductivity to match. Cached `.SOL` files keep their old values. The engine warns
+  about them; `repair_soil_profiles: true` corrects them without a download.
+- The engine's soil repair also updates the `.hydraulics.json` record, which named the
+  hash of the file before the repair.
+- `audit_input_quality` findings of severity `warning` do not make a file invalid.
 
 ### Runtime
 - Model execution works on python-build-standalone interpreters (what `uv`

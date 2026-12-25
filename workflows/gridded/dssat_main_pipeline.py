@@ -491,6 +491,7 @@ SOIL_REPAIR_POLICY = {
     "bulk_density_floor": bool(cfg_get("soil_repair_bulk_density_floor", True)),
     "site_spacing": bool(cfg_get("soil_repair_site_spacing", True)),
     "compact_slmh": bool(cfg_get("soil_repair_compact_slmh", True)),
+    "pore_space": bool(cfg_get("soil_repair_pore_space", True)),
 }
 WEATHER_REPAIR_INVERSION_METHOD = str(cfg_get("weather_repair_inversion_method", "neighbor"))
 WEATHER_REPAIR_MAX_INVERSION_C = float(cfg_get("weather_repair_max_inversion_c", 2.0))
@@ -936,7 +937,7 @@ sys.path.insert(0, PY_SCRIPTS_DIR)
 
 # Use the installed monorepo packages.
 try:
-    from cropmodel_data import repair_input_quality, soil_file_issue
+    from cropmodel_data import repair_input_quality, soil_file_issue, soil_file_warning
 except ImportError as exc:
     raise ImportError(
         "This driver requires the fixed-column soil preflight in the updated cropmodel_data package. "
@@ -1000,6 +1001,9 @@ def apply_soil_repairs(sol_dir, target_ids=None, combined_sol=None):
                 n_changes = len(res.get("changes", []))
                 if n_changes > 0 and os.path.isfile(out):
                     shutil.copyfile(out, src)
+                    # The hydraulics record names the file it describes by its hash.
+                    if os.path.isfile(src + ".hydraulics.json") and os.path.isfile(out + ".hydraulics.json"):
+                        shutil.copyfile(out + ".hydraulics.json", src + ".hydraulics.json")
                     repaired_files += 1
                     total_changes += n_changes
                     log_fh.write(f"{os.path.basename(src)}: {n_changes} change(s)\n")
@@ -1028,6 +1032,16 @@ def apply_soil_repairs(sol_dir, target_ids=None, combined_sol=None):
         f"Soil profile repair complete: {repaired_files} file(s) modified "
         f"({total_changes} change(s)), {failed_files} failed. Log: {repair_log}"
     )
+
+
+def warn_soil_pore_space(directory, ids):
+    """Report usable profiles that hold more water than their own density allows."""
+    found = [(str(i), soil_file_warning(os.path.join(directory, f"{i}.SOL"))) for i in ids]
+    found = [item for item in found if item[1]]
+    if found:
+        print(f"WARNING: {len(found)} of {len(ids)} soil profile(s) have an impossible saturation. "
+              f"Example {found[0][0]}: {found[0][1]}. Set repair_soil_profiles: true to lower "
+              "estimated values, or delete these .SOL files to build them again.")
 
 
 def clean_invalid_soils(directory, ids):
@@ -1742,6 +1756,7 @@ if __name__ == '__main__':
                 target_ids=gridfile[POINT_ID_COLUMN].astype(str).tolist(),
                 combined_sol=soilfile_DSSAT if (SOIL_SOURCE in _PER_POINT_SOIL or os.path.isfile(soilfile_DSSAT)) else None,
             )
+        warn_soil_pore_space(individual_sol_dir, gridfile[POINT_ID_COLUMN].astype(str).tolist())
 
     # =============================================================================
     # STEP 2 - WEATHER DATA
@@ -1757,6 +1772,15 @@ if __name__ == '__main__':
         if not os.path.isdir(weather_dir):
             return
         repair_log = os.path.join(weather_dir, "weather_repair.log")
+
+        def flag(summary):
+            """Mark a message when problems remain or a file could not be read."""
+            if summary.empty:
+                return ""
+            unread = summary.loc[summary["status"].str.startswith("skipped"), "file"].nunique()
+            text = f"{unread} file(s) without a readable daily table were skipped. " if unread else ""
+            return "WARNING: " + text if unread or summary["unrepaired_count"].sum() else ""
+
         if REPAIR_WEATHER_MISSING_VALUES:
             repair_summary = repair_weather_missing_values(
                 weather_dir,
@@ -1769,7 +1793,7 @@ if __name__ == '__main__':
             repaired_values = int(repair_summary["repaired_count"].sum()) if not repair_summary.empty else 0
             unrepaired_values = int(repair_summary["unrepaired_count"].sum()) if not repair_summary.empty else 0
             print(
-                "Weather missing-value repair complete: "
+                f"{flag(repair_summary)}Weather missing-value repair complete: "
                 f"{repaired_values} value(s) repaired; "
                 f"{unrepaired_values} missing value(s) left unrepaired. Log: {repair_log}"
             )
@@ -1786,7 +1810,7 @@ if __name__ == '__main__':
             repaired_values = int(repair_summary["repaired_count"].sum()) if not repair_summary.empty else 0
             unrepaired_values = int(repair_summary["unrepaired_count"].sum()) if not repair_summary.empty else 0
             print(
-                "Weather date-gap repair complete: "
+                f"{flag(repair_summary)}Weather date-gap repair complete: "
                 f"{repaired_values} missing day row(s) inserted; "
                 f"{unrepaired_values} missing day row(s) left unrepaired. Log: {repair_log}"
             )
@@ -1804,7 +1828,7 @@ if __name__ == '__main__':
             repaired_values = int(repair_summary["repaired_count"].sum()) if not repair_summary.empty else 0
             unrepaired_values = int(repair_summary["unrepaired_count"].sum()) if not repair_summary.empty else 0
             print(
-                f"Weather Tmax/Tmin inversion repair complete ({WEATHER_REPAIR_INVERSION_METHOD}, max_inversion_c={WEATHER_REPAIR_MAX_INVERSION_C:.2f}): "
+                f"{flag(repair_summary)}Weather Tmax/Tmin inversion repair complete ({WEATHER_REPAIR_INVERSION_METHOD}, max_inversion_c={WEATHER_REPAIR_MAX_INVERSION_C:.2f}): "
                 f"{repaired_values} day(s) repaired; "
                 f"{unrepaired_values} inversion day(s) left unrepaired. Log: {repair_log}"
             )

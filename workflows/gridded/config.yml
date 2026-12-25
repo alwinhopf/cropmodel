@@ -202,8 +202,10 @@ run_dssat_execution: true   # false = HPC prep mode (creates folders but does no
 extend_weather_data:     false  # set to true to fill partial years by climatological repeat
 weather_reference_year:  2025  # the historic year used as the repeat source
 
-# Optional, conservative weather repair/QA. Repairs only short gaps with valid
-# neighbors; audit is flag-only. Keep disabled unless the study calls for it.
+# Optional, conservative weather repair/QA. Repairs only gaps and inversion runs of
+# at most max_gap_days, from the calendar days right before and after them. The rest
+# stays unrepaired and is reported. Audit is flag-only. Keep disabled unless the
+# study calls for it.
 repair_weather_missing_values: false
 repair_weather_date_gaps: false
 repair_weather_temperature_inversions: false
@@ -216,6 +218,11 @@ weather_repair_inversion_method: "swap"
 weather_repair_max_inversion_c: 2.0
 agera5_cache_only: false
 reevaluate_unresolvable_weather: true
+
+# Optional repair of the derived .SOL files. Turn single steps off with
+# soil_repair_<step>: false (truncate_bedrock, normalize_texture, saturation_gap,
+# bulk_density_floor, site_spacing, compact_slmh, pore_space).
+repair_soil_profiles: false
 
 # --- Stop / Resume / HPC ---
 resume_dssat_runs:    false  # set to true to skip points whose results_{ID}.csv already exists

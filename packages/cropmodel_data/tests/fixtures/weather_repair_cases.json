@@ -1,0 +1,262 @@
+[
+ {
+  "name": "neighbours are calendar days, not nearest rows",
+  "function": "missing_values",
+  "header": "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+  "rows": [
+   "2001001  10.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001003   0.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001009  30.0  20.0  10.0   0.0   8.0  60.0 200.0"
+  ],
+  "expected": null,
+  "repaired": 0,
+  "unrepaired": 1
+ },
+ {
+  "name": "gap length counts absent days",
+  "function": "missing_values",
+  "args": {
+   "variables": [
+    "SRAD"
+   ]
+  },
+  "header": "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+  "rows": [
+   "2001001  10.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001002   0.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001006   0.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001007  30.0  20.0  10.0   0.0   8.0  60.0 200.0"
+  ],
+  "expected": null,
+  "repaired": 0,
+  "unrepaired": 2
+ },
+ {
+  "name": "negative radiation is missing and never a donor",
+  "function": "missing_values",
+  "header": "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+  "rows": [
+   "2001001  12.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001002  -4.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001003   0.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001004   2.0  20.0  10.0   0.0   8.0  60.0 200.0"
+  ],
+  "expected": [
+   "2001001  12.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001002   7.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001003   7.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001004   2.0  20.0  10.0   0.0   8.0  60.0 200.0"
+  ],
+  "repaired": 2,
+  "unrepaired": 0
+ },
+ {
+  "name": "impossible neighbour is not a donor",
+  "function": "missing_values",
+  "args": {
+   "window_days": 1
+  },
+  "header": "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+  "rows": [
+   "2001001  15.0  75.0  10.0   0.0   8.0  60.0 200.0",
+   "2001002  15.0   -99  10.0   0.0   8.0  60.0 200.0",
+   "2001003  15.0  22.0  10.0   0.0   8.0  60.0 200.0"
+  ],
+  "expected": null,
+  "repaired": 0,
+  "unrepaired": 1
+ },
+ {
+  "name": "gap at the file edge stays and is counted",
+  "function": "missing_values",
+  "header": "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+  "rows": [
+   "2001001   0.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001002  10.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001003  12.0  20.0  10.0   0.0   8.0  60.0 200.0"
+  ],
+  "expected": null,
+  "repaired": 0,
+  "unrepaired": 1
+ },
+ {
+  "name": "fill may not invert temperatures",
+  "function": "missing_values",
+  "args": {
+   "window_days": 1
+  },
+  "header": "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+  "rows": [
+   "2001001  15.0  12.0   5.0   0.0   8.0  60.0 200.0",
+   "2001002  15.0   -99  18.0   0.0  11.0  60.0 200.0",
+   "2001003  15.0  14.0   6.0   0.0   8.0  60.0 200.0"
+  ],
+  "expected": null,
+  "repaired": 0,
+  "unrepaired": 1
+ },
+ {
+  "name": "rows out of date order use the right days",
+  "function": "missing_values",
+  "args": {
+   "variables": [
+    "SRAD"
+   ]
+  },
+  "header": "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+  "rows": [
+   "2001003  30.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001001  10.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001002   0.0  20.0  10.0   0.0   8.0  60.0 200.0"
+  ],
+  "expected": [
+   "2001003  30.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001001  10.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001002  20.0  20.0  10.0   0.0   8.0  60.0 200.0"
+  ],
+  "repaired": 1,
+  "unrepaired": 0
+ },
+ {
+  "name": "repeated dates are not repaired",
+  "function": "missing_values",
+  "args": {
+   "variables": [
+    "SRAD"
+   ]
+  },
+  "header": "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+  "rows": [
+   "2001001  10.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001002   0.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001002  12.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001003  30.0  20.0  10.0   0.0   8.0  60.0 200.0"
+  ],
+  "expected": null,
+  "repaired": 0,
+  "unrepaired": 1
+ },
+ {
+  "name": "swap repairs a short run",
+  "function": "temperature_inversions",
+  "args": {
+   "method": "swap"
+  },
+  "header": "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+  "rows": [
+   "2001001  15.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001002  15.0   9.0  10.0   0.0   8.0  60.0 200.0",
+   "2001003  15.0   9.5  10.0   0.0   8.0  60.0 200.0",
+   "2001004  15.0   9.0  10.0   0.0   8.0  60.0 200.0",
+   "2001005  15.0  20.0  10.0   0.0   8.0  60.0 200.0"
+  ],
+  "expected": [
+   "2001001  15.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001002  15.0  10.0   9.0   0.0   8.0  60.0 200.0",
+   "2001003  15.0  10.0   9.5   0.0   8.0  60.0 200.0",
+   "2001004  15.0  10.0   9.0   0.0   8.0  60.0 200.0",
+   "2001005  15.0  20.0  10.0   0.0   8.0  60.0 200.0"
+  ],
+  "repaired": 3,
+  "unrepaired": 0
+ },
+ {
+  "name": "swap leaves a long run alone",
+  "function": "temperature_inversions",
+  "args": {
+   "method": "swap"
+  },
+  "header": "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+  "rows": [
+   "2001001  15.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001002  15.0   9.0  10.0   0.0   8.0  60.0 200.0",
+   "2001003  15.0   9.0  10.0   0.0   8.0  60.0 200.0",
+   "2001004  15.0   9.0  10.0   0.0   8.0  60.0 200.0",
+   "2001005  15.0   9.0  10.0   0.0   8.0  60.0 200.0",
+   "2001006  15.0  20.0  10.0   0.0   8.0  60.0 200.0"
+  ],
+  "expected": null,
+  "repaired": 0,
+  "unrepaired": 4
+ },
+ {
+  "name": "inversion neighbours are calendar days",
+  "function": "temperature_inversions",
+  "args": {
+   "window_days": 1
+  },
+  "header": "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+  "rows": [
+   "2001001  15.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001003  15.0   9.0  10.0   0.0   8.0  60.0 200.0",
+   "2001008  15.0  20.0  10.0   0.0   8.0  60.0 200.0"
+  ],
+  "expected": null,
+  "repaired": 0,
+  "unrepaired": 1
+ },
+ {
+  "name": "classic DSSAT layout keeps other columns",
+  "function": "missing_values",
+  "args": {
+   "variables": [
+    "SRAD"
+   ]
+  },
+  "header": "@DATE  SRAD  TMAX  TMIN  RAIN  DEWP  WIND   PAR",
+  "rows": [
+   "82001   5.9  24.4  15.6  19.0              11.5",
+   "82002   0.0  24.4  15.6  19.0              11.5",
+   "82003   7.9  24.4  15.6  19.0              11.5",
+   "82004   8.0  24.4  15.6  19.0              11.5"
+  ],
+  "expected": [
+   "82001   5.9  24.4  15.6  19.0              11.5",
+   "82002   6.9  24.4  15.6  19.0              11.5",
+   "82003   7.9  24.4  15.6  19.0              11.5",
+   "82004   8.0  24.4  15.6  19.0              11.5"
+  ],
+  "repaired": 1,
+  "unrepaired": 0
+ },
+ {
+  "name": "classic DSSAT layout inserts two-digit years",
+  "function": "date_gaps",
+  "args": {
+   "window_days": 1,
+   "variables": [
+    "SRAD",
+    "TMAX",
+    "TMIN",
+    "RAIN"
+   ]
+  },
+  "header": "@DATE  SRAD  TMAX  TMIN  RAIN  DEWP  WIND   PAR",
+  "rows": [
+   "82001   5.0  24.4  15.6  19.0              11.5",
+   "82003   7.0  24.4  15.6  19.0              11.5"
+  ],
+  "expected": [
+   "82001   5.0  24.4  15.6  19.0              11.5",
+   "82002   6.0  24.4  15.6  19.0   -99   -99   -99",
+   "82003   7.0  24.4  15.6  19.0              11.5"
+  ],
+  "repaired": 1,
+  "unrepaired": 0
+ },
+ {
+  "name": "zero radiation is not a donor for an inserted day",
+  "function": "date_gaps",
+  "args": {
+   "window_days": 1
+  },
+  "header": "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+  "rows": [
+   "2001001   0.0  20.0  10.0   0.0   8.0  60.0 200.0",
+   "2001003  12.0  20.0  10.0   0.0   8.0  60.0 200.0"
+  ],
+  "expected": null,
+  "repaired": 0,
+  "unrepaired": 1
+ }
+]

@@ -7,6 +7,38 @@ import os
 import tempfile
 
 
+def _estimated_limits(record, depth):
+    """Limits of one layer that its hydraulics record calls estimated, and the record."""
+    while isinstance(record, dict) and 'original_hydraulic_provenance' in record:
+        record = record['original_hydraulic_provenance']
+    for layer in (record or {}).get('layers', []):
+        if layer.get('depth_bottom_cm') == depth:
+            methods = layer.get('methods') or {
+                k: layer[k].get('method') for k in ('SDUL', 'SSAT') if isinstance(layer.get(k), dict)}
+            return {k for k, v in methods.items() if str(v).startswith('saxton_rawls')}, layer
+    return set(), {}
+
+
+def _limit_to_pore_space(row, record, change):
+    """Apply the density limit of soil_hydraulics.density_limited to a written layer."""
+    from .soil_hydraulics import pore_space, saxton_conductivity
+    estimated, layer = _estimated_limits(record, row['SLB'])
+    fragments = layer.get('SSAT', {}).get('coarse_fragments_pct') or 0
+    pores = pore_space(row.get('SBDM', -99)) * (1 - fragments/100)
+    if 'SSAT' not in estimated or not row['SSAT'] > pores + .001:
+        return
+    before = row['SSAT'], row['SDUL'], row['SLLL']
+    if 'SDUL' in estimated:
+        change('SDUL', max(row['SDUL'] - .2*(row['SSAT']-pores), row['SLLL'] + .04), 3, 'density_adjusted_field_capacity')
+    change('SSAT', min(row['SSAT'], max(pores, row['SDUL'] + .04)), 3, 'saturation_limited_to_pore_space')
+    # Conductivity follows saturation where the same equation produced it.
+    ks = row.get('SSKS', -99)
+    if layer.get('dul_kpa', 33) == 33 and ks > 0:
+        if abs(saxton_conductivity(*before, fragments/100) - ks) <= max(.02, .03*ks):
+            change('SSKS', saxton_conductivity(row['SSAT'], row['SDUL'], row['SLLL'], fragments/100), 2,
+                   'conductivity_for_limited_saturation')
+
+
 def repair(path, kind, output_path, policy, in_place=False, dry_run=False):
     from .input_quality import audit_input_quality, _layers
     source = Path(path)
@@ -18,7 +50,7 @@ def repair(path, kind, output_path, policy, in_place=False, dry_run=False):
     allowed = {'zero_temperature_pair', 'radiation_floor', 'dewpoint_cap',
                'interpolate_single_missing', 'daymet_calendar', 'temperature_statistics',
                'truncate_bedrock', 'normalize_texture', 'saturation_gap',
-               'bulk_density_floor', 'site_spacing', 'compact_slmh'}
+               'bulk_density_floor', 'site_spacing', 'compact_slmh', 'pore_space'}
     if not isinstance(policy, dict) or set(policy) - allowed:
         raise ValueError('Unknown deterministic repair policy option')
     if any(not isinstance(v, bool) for v in policy.values()):
@@ -194,6 +226,7 @@ def repair(path, kind, output_path, policy, in_place=False, dry_run=False):
                             clay = round(100 * row['SLCL'] / total, 1)
                             change('SLCL', clay, 1, 'proportional_texture_normalization')
                             change('SLSI', round(100 - clay, 1), 1, 'proportional_texture_normalization')
+                measured_density = row.get('SBDM', -99) > 0
                 hydraulic = [row.get(k, -99) for k in ('SLLL', 'SDUL', 'SSAT')]
                 if policy.get('saturation_gap') and all(math.isfinite(v) and 0 < v <= 1 for v in hydraulic):
                     if row['SSAT'] < row['SDUL'] + .02:
@@ -217,6 +250,8 @@ def repair(path, kind, output_path, policy, in_place=False, dry_run=False):
                         change('SBDM', floor, 2, 'explicit_model_density_floor')
                     if row.get('SBDM', -99) > 0:
                         last_bd[profile] = row['SBDM']
+                if policy.get('pore_space') and measured_density and _valid_hyd(row):
+                    _limit_to_pore_space(row, prior_hydraulics, change)
         if truncated - set(retained):
             raise ValueError('Truncation would remove an entire profile')
         if policy.get('site_spacing'):

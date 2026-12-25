@@ -1,5 +1,6 @@
 """Exercise both driver preflight functions without launching the pipeline."""
 import ast
+import json
 import os
 from pathlib import Path
 import shutil
@@ -205,3 +206,84 @@ env$apply_soil_repairs(sol_dir, target_ids = "00000001", combined_sol = combined
     assert len(fixed_lines) == 10
     assert fixed_lines[8].split()[1] == "Oaor"
     assert "*00000001" in combined.read_text(encoding="utf-8")
+
+
+def _impossible_profile(folder):
+    """A cached SSURGO profile whose estimated saturation ignores its density, with its record."""
+    import hashlib
+    path = folder / "00000170.SOL"
+    path.write_text(
+        "*SOILS: test\n\n"
+        "*00000170    SSURGO      -99       5 SSURGO profile\n"
+        "@SITE        COUNTRY          LAT     LONG SCS FAMILY\n"
+        " 00000170    USA           42.345  -93.388 \n"
+        "@ SCOM  SALB\n"
+        "    BN   .13\n"
+        "@  SLB  SLMH  SLLL  SDUL  SSAT  SRGF  SSKS  SBDM  SLOC  SLCL  SLSI  SLCF\n"
+        "     5   -99  .284  .372  .798  1.00 15.81  1.24  8.41  25.1  50.2   -99\n", encoding="utf-8")
+    layer = dict(SDUL=dict(method="supplied"), SSAT=dict(method="saxton_rawls_2006", coarse_fragments_pct=0.0),
+                 dul_kpa=33.0, depth_bottom_cm=5.0)
+    record = dict(schema=1, sol_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), layers=[layer])
+    (folder / "00000170.SOL.hydraulics.json").write_text(json.dumps(record), encoding="utf-8")
+    return path
+
+
+R_HOOKS = """args <- commandArgs(TRUE)
+Sys.setenv(CROPMODEL_PYTHON = args[4], PYTHONPATH = file.path(args[1], "python"))
+if (requireNamespace("pkgload", quietly = TRUE)) {
+  pkgload::load_all(file.path(args[1], "R", "cropmodeldata"), quiet = TRUE)
+} else library(cropmodeldata)
+wanted <- c("apply_soil_repairs", "warn_soil_pore_space")
+collect <- function(e) {
+  if (is.call(e) && identical(e[[1]], as.name("<-")) && is.symbol(e[[2]]) && as.character(e[[2]]) %in% wanted)
+    return(eval(e, globalenv()))
+  # x[, 1] holds an empty argument, which stops R as soon as it is assigned.
+  if (is.call(e) || is.expression(e)) for (i in seq_along(e))
+    if (!identical(e[[i]], quote(expr = )) && is.call(e[[i]])) collect(e[[i]])
+}
+collect(parse(args[2]))
+REPAIR_SOIL_PROFILES <- TRUE
+SOIL_REPAIR_POLICY <- list(pore_space = TRUE)
+warn_soil_pore_space(args[3], "00000170")
+apply_soil_repairs(args[3], "00000170")
+message("after")
+warn_soil_pore_space(args[3], "00000170")
+"""
+
+
+@pytest.mark.parametrize("language", ["python", "r"])
+def test_impossible_saturation_is_reported_and_repaired(tmp_path, capsys, language):
+    import hashlib
+    from cropmodel_data import repair_input_quality, soil_file_warning
+    path = _impossible_profile(tmp_path)
+    if language == "python":
+        tree = ast.parse((ROOT / "dssat_main_pipeline.py").read_text(encoding="utf-8"))
+        nodes = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                 and n.name in ("apply_soil_repairs", "warn_soil_pore_space")]
+        ns = dict(os=os, repair_input_quality=repair_input_quality, soil_file_warning=soil_file_warning,
+                  SOIL_REPAIR_POLICY=dict(pore_space=True), REPAIR_SOIL_PROFILES=True)
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "soil_hooks", "exec"), ns)
+        ns["warn_soil_pore_space"](str(tmp_path), ["00000170"])
+        ns["apply_soil_repairs"](str(tmp_path), ["00000170"])
+        print("after")
+        ns["warn_soil_pore_space"](str(tmp_path), ["00000170"])
+        text = capsys.readouterr().out
+    else:
+        rscript = find_rscript()
+        if not rscript:
+            pytest.skip("Rscript unavailable")
+        script = tmp_path / "hooks.R"
+        script.write_text(R_HOOKS, encoding="utf-8")
+        proc = subprocess.run([rscript, "--vanilla", str(script), str(UTILS), str(ROOT / "dssat_main_pipeline.R"),
+                               str(tmp_path), sys.executable], capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        text = proc.stderr
+    before, after = text.split("after\n")
+    assert "WARNING: 1 of 1 soil profile(s)" in before and "0.798 exceeds the 0.532 pore space" in before
+    assert "WARNING" not in after
+    row = path.read_text(encoding="utf-8").splitlines()[-1].split()
+    assert float(row[4]) == pytest.approx(1 - 1.24 / 2.65, abs=.0006)
+    assert float(row[6]) == pytest.approx(.90, abs=.01)
+    record = json.loads((tmp_path / "00000170.SOL.hydraulics.json").read_text(encoding="utf-8"))
+    assert record["sol_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert record["original_hydraulic_provenance"]["layers"][0]["SSAT"]["method"] == "saxton_rawls_2006"

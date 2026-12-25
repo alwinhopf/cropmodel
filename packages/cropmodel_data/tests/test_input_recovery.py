@@ -18,7 +18,7 @@ def test_repair_before_fallback_validation(tmp_path, missing_original):
         if missing_original and len(calls) == 1:
             return
         from cropmodel_data.weather_format import format_wth_value
-        lines = [f'2021{d:03d}' + ''.join(format_wth_value(v,1) for v in [20,15,16,0,10,70,-99]) for d in range(1,366)]
+        lines = [f'2021{d:03d}' + ''.join(format_wth_value(v,1) for v in [20,15,16 if 10 <= d < 13 else 5,0,4,70,-99]) for d in range(1,366)]
         Path(output_dir).mkdir(exist_ok=True)
         Path(output_dir,'A.WTH').write_text('$WEATHER DATA: test\n@ INSI LAT LONG ELEV TAV AMP REFHT WNDHT\n TEST 32 -85 -99 15 2 -99 -99\n@ DATE SRAD TMAX TMIN RAIN TDEW RH2M WIND\n'+'\n'.join(lines)+'\n')
     settings = dict(enabled=True, mode='nearest_valid', max_candidates=2,

@@ -1,13 +1,24 @@
 # cropmodel_data
 
-Weather missing-value correction also treats zero SRAD as invalid and fills it
-from the valid day preceding and following the gap (one-day window). Other
-variables retain the configured window. Repairs are logged and respect dry-run,
-gap limits and the selected variables. Excluding SRAD disables this correction;
-the tutorial's `repair_weather_missing_values: false` disables the entire stage.
-The matching Python and native R functions implement the same behavior. Zero
-rainfall and valid zero temperatures are preserved. Imputed radiation is an
+Weather missing-value correction also treats zero and negative SRAD as invalid
+and fills it from the valid day preceding and following the gap (one-day window).
+Other variables retain the configured window. Repairs are logged and respect
+dry-run, gap limits and the selected variables. Excluding SRAD disables this
+correction; `repair_weather_missing_values: false` disables the entire stage.
+Zero rainfall and valid zero temperatures are preserved. Imputed radiation is an
 estimate, not an observation.
+
+The matching Python and native R repairs share these limits:
+
+- Neighbours are the calendar days right before and after a gap. If one is
+  absent, missing or physically impossible, the gap stays as it is.
+- `max_gap_days` limits missing values, missing dates and `TMIN > TMAX` runs,
+  with `method = "swap"` too. A longer inversion run points to exchanged columns.
+- A fill never puts TMIN or TDEW above that day's TMAX.
+- Any DSSAT daily table is read, for example `@DATE  SRAD  TMAX  TMIN  RAIN` with
+  two-digit years. Only changed cells are rewritten outside this package's own
+  layout. A file with several different daily tables is rejected.
+- Values left unrepaired are counted and logged with the reason.
 
 Both PRISM writers retain two temperature decimals when one decimal would
 produce a zero maximum and minimum. For an ordered pair still zero at two
@@ -635,6 +646,10 @@ Policy switches (all disabled unless explicitly set):
   positive organic SBDM at 0.40 otherwise. Missing values are not invented.
 - `site_spacing`: repair the fixed-column SITE record without reformatting
   layer tables.
+- `pore_space`: lower an estimated SSAT that exceeds `1 - SBDM/2.65`, with the
+  dependent SDUL and SSKS estimates. Only layers whose `.hydraulics.json` record
+  says SSAT was estimated are changed. SSKS stays as it is when SDUL is the
+  10-kPa value of a sandy layer. See "Saturation and pore space".
 
 The density and hydraulic thresholds above are explicitly requested study/model
 compatibility assumptions, not universal scientific validity thresholds. Soil
@@ -665,18 +680,36 @@ result; `valid=False` or an `error` indicates incomplete work. No network failur
 is reclassified as a permanent coverage exclusion by these offline operations.
 
 Acceptance policy `physical-inputs-v2` uses `MAX_RAIN_MM=1000.0`. Existing flatline
-checks remain informational and are not rejection criteria; the physical audit
-has no mineral-particle-density porosity rejection to relax for organic/clay soils.
+checks remain informational and are not rejection criteria. The physical audit
+reports SSAT more than 0.05 above `1 - SBDM/2.65` as a `warning`, which does not
+make a file invalid, because organic layers have a lower particle density.
 The unrelated legacy recovery script is not the reusable entry point.
+
+## Saturation and pore space
+
+The Saxton-Rawls estimate of saturation (SSAT) assumes a soil at its normal
+density. It is now limited by the layer's own bulk density: SSAT is at most
+`1 - BD/2.65`, and an estimated SDUL falls by 0.2 of the reduction (the density
+adjustment of Saxton & Rawls 2006). SSKS follows. Supplied SSAT and SDUL are never
+changed. With `policy = "legacy"`, SSAT stays at least 0.04 above SDUL when a
+supplied SDUL reaches the pore space; `strict` reports that conflict instead.
+
+Before this change, organic-rich layers could hold more water than their volume:
+SSURGO layers in Iowa reached SSAT 0.798 at bulk density 1.24 (pore space 0.532).
+`soil_file_warning(path)` describes such a layer in an existing file. To correct
+cached files without a download, use the `pore_space` repair above or
+`repair_soil_profiles: true` in the gridded engine.
 
 ## Comparing soil sources
 
 Yield differences between `soil_source` settings are not only differences in soil
 data. The writers also use different conventions:
 
-- POLARIS and SoilGrids profiles use fixed `SALB`, `SLU1`, `SLDR` and `SLRO`, and a
-  root growth factor (`SRGF`) that falls exponentially with depth.
-- SSURGO and Alderman profiles compute the surface values and use `SRGF = 1.0`.
+- Surface values: POLARIS, SoilGrids, SSURGO and gNATSGO profiles all use the same
+  fixed `SALB`, `SLU1`, `SLDR` and `SLRO`. Only SSURGO_ALDERMAN derives them from
+  the survey.
+- Root growth factor (`SRGF`): POLARIS and SoilGrids let it fall exponentially with
+  depth. SSURGO, gNATSGO and SSURGO_ALDERMAN use 1.0 at every depth above bedrock.
 
 State this when reporting a soil-source effect, or give every source the same
 surface values and root profile before comparing them.

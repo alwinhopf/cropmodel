@@ -207,3 +207,32 @@ test_that("zero radiation uses the preceding and following day", {
   expect_equal(as.numeric(fields[3:4]), c(22,12))
 })
 
+test_that("shared repair cases match Python", {
+  # The same cases run in tests/test_weather_repair.py.
+  cases <- jsonlite::fromJSON(testthat::test_path("..", "fixtures", "weather_repair_cases.json"),
+                              simplifyVector = FALSE)
+  repair <- list(missing_values = repair_weather_file_missing_values,
+                 temperature_inversions = repair_weather_file_temperature_inversions,
+                 date_gaps = repair_weather_file_date_gaps)
+  for (case in cases) {
+    wth <- tempfile(fileext = ".WTH")
+    log_file <- tempfile(fileext = ".log")
+    rows <- unlist(case$rows)
+    writeLines(c("$WEATHER DATA: TEST", case$header, rows), wth, useBytes = TRUE)
+    args <- lapply(case$args, unlist)
+    summary <- do.call(repair[[case$`function`]], c(list(wth, log_file = log_file), args))
+    expect_equal(sum(summary$repaired_count), case$repaired, info = case$name)
+    expect_equal(sum(summary$unrepaired_count), case$unrepaired, info = case$name)
+    expect_equal(sum(grepl("status=unrepaired", readLines(log_file))), as.integer(case$unrepaired > 0), info = case$name)
+    expected <- if (is.null(case$expected)) rows else unlist(case$expected)
+    expect_identical(readLines(wth)[-(1:2)], expected, info = case$name)
+  }
+})
+
+test_that("files without one daily table are reported", {
+  wth <- tempfile(fileext = ".WTH")
+  writeLines(c("@ INSI  LAT", " TEST  1.0"), wth)
+  expect_equal(repair_weather_file_missing_values(wth)$status, "skipped_no_header")
+  writeLines(c("@DATE  SRAD", "82001   5.0", "@DATE  RAIN", "82001   1.0"), wth)
+  expect_error(repair_weather_file_missing_values(wth), "more than one daily table")
+})

@@ -7,8 +7,10 @@ source.
 
 from __future__ import annotations
 
+from .input_quality import WEATHER, _bad
 from .weather_format import format_wth_value, wind_run
 
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable
@@ -17,6 +19,9 @@ import numpy as np
 import pandas as pd
 
 DEFAULT_WEATHER_REPAIR_VARS = ("SRAD", "TMAX", "TMIN", "RAIN", "TDEW", "RH2M", "WIND")
+# Header written by every provider here; other DSSAT column layouts are also read.
+PROVIDER_HEADER = "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
+_COLUMN_ALIASES = {"DEWP": "TDEW", "RHUM": "RH2M"}
 
 
 def _append_log(path: str | Path | None, lines: Iterable[str]) -> None:
@@ -36,12 +41,28 @@ def _timestamp() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _header_columns(line: str) -> list[tuple[str, int, int]]:
+    """Return (name, start, end) per column; DSSAT values end where their label ends."""
+    columns, start = [], 0
+    for match in re.finditer(r"[^\s@]+", line.split("!")[0]):
+        name = match.group().upper()
+        columns.append((_COLUMN_ALIASES.get(name, name), start, match.end()))
+        start = match.end()
+    return columns
+
+
 def _find_header(lines: list[str]) -> int | None:
+    """Find the daily table: DATE first, then at least one forcing variable, in any order."""
     for i, line in enumerate(lines):
-        parts = line.strip().upper().split()
-        if parts == ["@", "DATE", "SRAD", "TMAX", "TMIN", "RAIN", "TDEW", "RH2M", "WIND"]:
-            return i
+        if line.lstrip().startswith("@"):
+            names = [column[0] for column in _header_columns(line)]
+            if names[:1] == ["DATE"] and {"SRAD", "TMAX", "TMIN", "RAIN"} & set(names):
+                return i
     return None
+
+
+def _provider_layout(header: str) -> bool:
+    return header.upper().split() == PROVIDER_HEADER.split()
 
 
 def _date_label(value) -> str:
@@ -68,8 +89,44 @@ def _date_from_code(value):
         return None
 
 
-def _code_from_date(value) -> str:
-    return f"{value.year}{value.timetuple().tm_yday:03d}"
+def _code_from_date(value, digits: int = 7) -> str:
+    code = f"{value.year}{value.timetuple().tm_yday:03d}"
+    return code[2:] if digits == 5 else code
+
+
+def _row_cells(line: str, columns):
+    """Return the value spans and texts of one row of a non-provider layout.
+
+    Whitespace fields are used when there is one per column. Otherwise (blank
+    or touching values) the header's columns are used, as DSSAT does.
+    """
+    ends = [match.end() for match in re.finditer(r"\S+", line)]
+    if len(ends) == len(columns):
+        spans = list(zip([0] + ends[:-1], ends))
+    else:
+        spans = [(start, end) for _, start, end in columns]
+    cells = [line[start:end].strip() for start, end in spans]
+    try:
+        valid = cells[0].isdigit() and len(cells[0]) in (5, 7)
+        [float(cell) for cell in cells[1:] if cell and cell not in ("NA", "NaN", "Inf", "-Inf")]
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError(f"Malformed DSSAT daily weather row: {line!r}")
+    return spans, cells
+
+
+def _parse_layout_rows(data_lines, header: str) -> pd.DataFrame:
+    """Read the forcing variables a non-provider header names; absent ones are missing."""
+    columns = _header_columns(header)
+    names = [column[0] for column in columns]
+    raw = pd.DataFrame([_row_cells(line, columns)[1] for line in data_lines])
+    dat = pd.DataFrame({"DATE": raw[0]})
+    for var in DEFAULT_WEATHER_REPAIR_VARS:
+        dat[var] = (pd.to_numeric(raw[names.index(var)], errors="coerce").astype(float)
+                    if var in names else np.nan)
+        dat.loc[~np.isfinite(dat[var]) | np.isclose(dat[var], -99.0), var] = np.nan
+    return dat
 
 
 def _parse_daily_rows(data_lines):
@@ -122,9 +179,107 @@ def _parse_wth(path: str | Path, log_file: str | Path | None = None, issue: str 
         ])
         return lines, header_idx, pid, pd.DataFrame(), "skipped_no_rows"
 
-    dat = _parse_daily_rows(data_lines)
+    header = lines[header_idx]
+    if any(line.lstrip().startswith("@") and line.split() != header.split() for line in lines[header_idx + 1:]):
+        raise ValueError(f"{path} has more than one daily table; split it before repair")
+    dat = _parse_daily_rows(data_lines) if _provider_layout(header) else _parse_layout_rows(data_lines, header)
     dat["_DATE_OBJ"] = dat["DATE"].map(_date_from_code)
     return lines, header_idx, pid, dat, "ok"
+
+
+def _selected_variables(variables, header: str) -> list[str]:
+    """Requested variables this file has a column for (all forcing variables by default)."""
+    wanted = [str(v).upper() for v in variables]
+    wanted = [v for v in wanted if v in DEFAULT_WEATHER_REPAIR_VARS] or list(DEFAULT_WEATHER_REPAIR_VARS)
+    present = {column[0] for column in _header_columns(header)}
+    return [v for v in wanted if v in present]
+
+
+def _usable(name: str, values) -> np.ndarray:
+    """True where a value is present and physically possible, so it may act as a donor."""
+    return np.array([not _bad(float(v), WEATHER[name], name == "SRAD") for v in values], dtype=bool)
+
+
+def _repair_limits(max_gap_days, window_days) -> tuple[int, int]:
+    max_gap_days, window_days = int(max_gap_days), int(window_days)
+    if max_gap_days < 1:
+        raise ValueError("max_gap_days must be >= 1")
+    if window_days < 1:
+        raise ValueError("window_days must be >= 1")
+    return max_gap_days, window_days
+
+
+def _temperatures_agree(dat: pd.DataFrame, rows: list[int], var: str, fill: float) -> bool:
+    """False when a fill would put TMIN or TDEW above that day's TMAX."""
+    if var == "TMAX":
+        other = dat.loc[rows, "TMIN"]
+        return bool((other.isna() | (other <= fill)).all())
+    if var in ("TMIN", "TDEW"):
+        other = dat.loc[rows, "TMAX"]
+        return bool((other.isna() | (fill <= other)).all())
+    return True
+
+
+def _date_order(dates: list):
+    """Row numbers in calendar order, or None when a date is invalid or repeated."""
+    if any(d is None for d in dates) or len(set(dates)) != len(dates):
+        return None
+    return sorted(range(len(dates)), key=dates.__getitem__)
+
+
+def _calendar_runs(mask: np.ndarray, dates: list, order: list[int]):
+    """Yield (row numbers, first date, last date, calendar days) per run of flagged days."""
+    for start, end, _ in _missing_runs(np.asarray(mask)[order]):
+        rows = order[start:end + 1]
+        first, last = dates[rows[0]], dates[rows[-1]]
+        yield rows, first, last, (last - first).days + 1
+
+
+def _donor_rows(by_date: dict, first, last, window_days: int):
+    """Rows of the days right before and after a gap, or None when one is absent.
+
+    Neighbours are calendar days. The nearest row of a file with missing dates
+    can be weeks away and must not stand in for them.
+    """
+    days = ([first - timedelta(days=i) for i in range(window_days, 0, -1)]
+            + [last + timedelta(days=i) for i in range(1, window_days + 1)])
+    rows = [by_date.get(day) for day in days]
+    return None if None in rows else rows
+
+
+def _edited_lines(lines: list[str], header_idx: int, dat: pd.DataFrame) -> list[str]:
+    """Rewrite only the changed cells of a file that is not in the provider layout."""
+    columns = _header_columns(lines[header_idx])
+    names = [column[0] for column in columns]
+    source, notes = {}, []
+    for line in lines[header_idx + 1:]:
+        if line.strip()[:1].isdigit():
+            spans, cells = _row_cells(line, columns)
+            source[cells[0]] = line, spans, cells
+        elif line.strip() and not line.lstrip().startswith("@"):
+            notes.append(line)
+    rows = []
+    for _, row in dat.iterrows():
+        code = str(row["DATE"])
+        if code not in source:  # inserted day: other columns stay missing
+            blank = "".join(("-99" if i else code).rjust(end - start)
+                            for i, (_, start, end) in enumerate(columns))
+            source[code] = blank, [(start, end) for _, start, end in columns], [code] + ["-99"] * (len(columns) - 1)
+        line, spans, cells = source[code]
+        line = line.ljust(spans[-1][1])
+        for index, var in enumerate(names):
+            if var not in DEFAULT_WEATHER_REPAIR_VARS or names.index(var) != index:
+                continue
+            old = pd.to_numeric(cells[index], errors="coerce")
+            if abs((old if np.isfinite(old) else -99.0) - row[var]) < 1e-9:
+                continue
+            start, end = spans[index]
+            token = format_wth_value(row[var], 1).strip()
+            if len(token) >= end - start:
+                raise ValueError(f"{var} value {token} does not fit its column in {code}")
+            line = line[:start] + token.rjust(end - start) + line[end:]
+        rows.append(line.rstrip())
+    return lines[:header_idx + 1] + notes + rows
 
 
 def _write_wth(path: str | Path, lines: list[str], header_idx: int, dat: pd.DataFrame) -> None:
@@ -135,6 +290,9 @@ def _write_wth(path: str | Path, lines: list[str], header_idx: int, dat: pd.Data
         values = write_dat[col].to_numpy(dtype=float).copy()
         values[~np.isfinite(values)] = -99.0
         write_dat[col] = values
+    if not _provider_layout(lines[header_idx]):
+        Path(path).write_text("\n".join(_edited_lines(lines, header_idx, write_dat)) + "\n", encoding="utf-8")
+        return
     formatted = []
     for _, row in write_dat.iterrows():
         # Match the provider safeguard for near-freezing temperature pairs.
@@ -177,120 +335,83 @@ def repair_weather_file_missing_values(
 ) -> pd.DataFrame:
     """Repair short missing-value gaps in one DSSAT weather file.
 
-    Zero SRAD is also treated as missing, using one valid day before and after
-    the gap. Exclude SRAD from variables to disable its correction. Other
-    variables retain the configured window. Missing values encoded as
-    ``-99``/``-99.0`` are repaired only when the
-    contiguous gap is no longer than ``max_gap_days`` and the full two-day window
-    before and after the gap is present. Each corrected value is filled with the
-    mean of those surrounding days for the same weather variable.
+    Missing values (``-99``) are filled with the mean of the ``window_days``
+    calendar days before and after the gap, for the same variable. Zero and
+    negative SRAD count as missing and use one day on each side; exclude SRAD
+    from ``variables`` to disable that. A gap stays unrepaired, and is counted
+    and logged, when it is longer than ``max_gap_days`` calendar days, when a
+    neighbouring day is absent, missing or outside the physical range, or when
+    the fill would put TMIN or TDEW above TMAX.
     """
 
+    max_gap_days, window_days = _repair_limits(max_gap_days, window_days)
     path = Path(wth_file)
-    if not path.exists():
-        raise FileNotFoundError(f"Weather file not found: {path}")
-    max_gap_days = int(max_gap_days)
-    window_days = int(window_days)
-    if max_gap_days < 1:
-        raise ValueError("max_gap_days must be >= 1")
-    if window_days < 1:
-        raise ValueError("window_days must be >= 1")
-
-    lines = path.read_text(encoding="utf-8").splitlines()
-    header_idx = _find_header(lines)
-    pid = path.stem
-    if header_idx is None or header_idx >= len(lines) - 1:
-        _append_log(log_file, [
-            f"{_timestamp()} file={path.name} id={pid} status=skipped reason=no_DSSAT_weather_header"
-        ])
+    lines, header_idx, pid, dat, status = _parse_wth(path, log_file, issue="MISSING_VALUES")
+    if status != "ok":
         return pd.DataFrame([{
             "file": str(path), "id": pid, "variable": None,
             "repaired_count": 0, "unrepaired_count": 0, "repaired_runs": 0,
-            "status": "skipped_no_header",
+            "status": status,
         }])
 
-    data_lines = [line for line in lines[header_idx + 1:] if line.strip() and line.strip()[0].isdigit()]
-    if not data_lines:
-        _append_log(log_file, [
-            f"{_timestamp()} file={path.name} id={pid} status=skipped reason=no_weather_rows"
-        ])
-        return pd.DataFrame([{
-            "file": str(path), "id": pid, "variable": None,
-            "repaired_count": 0, "unrepaired_count": 0, "repaired_runs": 0,
-            "status": "skipped_no_rows",
-        }])
-
-    dat = _parse_daily_rows(data_lines)
-
-    wanted = [v.upper() for v in variables]
-    wanted = [v for v in wanted if v in DEFAULT_WEATHER_REPAIR_VARS]
-    if not wanted:
-        wanted = list(DEFAULT_WEATHER_REPAIR_VARS)
-
-    original = dat.copy(deep=True)
+    dates = dat["_DATE_OBJ"].tolist()
+    order = _date_order(dates)
+    by_date = {} if order is None else {d: i for i, d in enumerate(dates)}
     log_lines: list[str] = []
     summary: list[dict] = []
 
-    configured_window_days = window_days
-    for var in wanted:
-        before = original[var].to_numpy(dtype=float).copy()
-        window_days = 1 if var == "SRAD" else configured_window_days
-        if var == "SRAD":
-            before[before == 0] = np.nan
+    for var in _selected_variables(variables, lines[header_idx]):
+        before = dat[var].to_numpy(dtype=float).copy()
+        window = 1 if var == "SRAD" else window_days
         missing = ~np.isfinite(before)
-        repaired_count = 0
-        unrepaired_count = 0
+        if var == "SRAD":
+            missing |= before <= 0
+        counts = {"repaired": 0, "unrepaired": 0}
         repaired_runs = 0
-        for start, end, length in _missing_runs(missing):
-            if length <= max_gap_days:
-                neighbor_idx = list(range(start - window_days, start)) + list(range(end + 1, end + 1 + window_days))
-                in_bounds = all(0 <= i < len(original) for i in neighbor_idx)
-                neighbor_vals = before[neighbor_idx] if in_bounds else np.array([])
-                usable = in_bounds and len(neighbor_vals) == 2 * window_days and np.all(np.isfinite(neighbor_vals))
-                if usable:
-                    fill_value = float(np.mean(neighbor_vals))
-                    dat.loc[start:end, var] = fill_value
-                    repaired_count += length
-                    repaired_runs += 1
-                    log_lines.append(
-                        f"{_timestamp()} file={path.name} id={pid} variable={var} status=repaired "
-                        f"dates={_date_label(dat.loc[start, 'DATE'])}..{_date_label(dat.loc[end, 'DATE'])} "
-                        f"gap_days={length} fill_value={fill_value:.4f} method=mean_{window_days}_days_before_after "
-                        f"neighbor_dates={_date_label(dat.loc[neighbor_idx[0], 'DATE'])}.."
-                        f"{_date_label(dat.loc[neighbor_idx[window_days - 1], 'DATE'])};"
-                        f"{_date_label(dat.loc[neighbor_idx[window_days], 'DATE'])}.."
-                        f"{_date_label(dat.loc[neighbor_idx[-1], 'DATE'])}"
-                    )
+
+        def note(result, first, last, length, detail):
+            counts[result] += length
+            log_lines.append(
+                f"{_timestamp()} file={path.name} id={pid} variable={var} status={result} "
+                f"dates={first}..{last} gap_days={length} {detail}"
+            )
+
+        if missing.any() and order is None:
+            counts["unrepaired"] = int(missing.sum())
+            log_lines.append(f"{_timestamp()} file={path.name} id={pid} variable={var} status=unrepaired "
+                             f"count={counts['unrepaired']} reason=invalid_or_duplicate_dates")
+        elif missing.any():
+            usable = ~missing & _usable(var, before)
+            for rows, first, last, span in _calendar_runs(missing, dates, order):
+                donors = _donor_rows(by_date, first, last, window)
+                if span > max_gap_days:
+                    note("unrepaired", first, last, len(rows), f"reason=gap_exceeds_max_{max_gap_days}_days")
+                elif donors is None or not usable[donors].all():
+                    note("unrepaired", first, last, len(rows), f"reason=insufficient_{window}_day_neighbors")
                 else:
-                    unrepaired_count += length
-                    log_lines.append(
-                        f"{_timestamp()} file={path.name} id={pid} variable={var} status=unrepaired "
-                        f"dates={_date_label(dat.loc[start, 'DATE'])}..{_date_label(dat.loc[end, 'DATE'])} "
-                        f"gap_days={length} reason=insufficient_{window_days}_day_neighbors"
-                    )
-            else:
-                unrepaired_count += length
-                log_lines.append(
-                    f"{_timestamp()} file={path.name} id={pid} variable={var} status=unrepaired "
-                    f"dates={_date_label(dat.loc[start, 'DATE'])}..{_date_label(dat.loc[end, 'DATE'])} "
-                    f"gap_days={length} reason=gap_exceeds_max_{max_gap_days}_days"
-                )
+                    fill = float(np.mean(before[donors]))
+                    if not _temperatures_agree(dat, rows, var, fill):
+                        note("unrepaired", first, last, len(rows),
+                             f"reason=fill_conflicts_with_temperature fill_value={fill:.4f}")
+                        continue
+                    dat.loc[rows, var] = fill
+                    repaired_runs += 1
+                    note("repaired", first, last, len(rows),
+                         f"fill_value={fill:.4f} method=mean_{window}_days_before_after "
+                         f"neighbor_dates={dates[donors[0]]}..{dates[donors[window - 1]]};"
+                         f"{dates[donors[window]]}..{dates[donors[-1]]}")
 
         summary.append({
-            "file": str(path),
-            "id": pid,
-            "variable": var,
-            "repaired_count": repaired_count,
-            "unrepaired_count": unrepaired_count,
+            "file": str(path), "id": pid, "variable": var,
+            "repaired_count": counts["repaired"], "unrepaired_count": counts["unrepaired"],
             "repaired_runs": repaired_runs,
-            "status": "repaired" if repaired_count else ("unrepaired_missing" if unrepaired_count else "unchanged"),
+            "status": "repaired" if counts["repaired"] else (
+                "unrepaired_missing" if counts["unrepaired"] else "unchanged"),
         })
 
     _append_log(log_file, log_lines)
-
     if not dry_run and any(row["repaired_count"] > 0 for row in summary):
         _write_wth(path, lines, header_idx, dat)
-
     return pd.DataFrame(summary)
 
 
@@ -359,159 +480,98 @@ def repair_weather_file_temperature_inversions(
     method: str = "neighbor",
     max_inversion_c: float = 2.0,
 ) -> pd.DataFrame:
-    """Repair short Tmax/Tmin inversion runs in one DSSAT weather file.
+    """Repair short runs of days with ``TMIN > TMAX`` in one DSSAT weather file.
 
-    Rows where both temperatures are present but ``TMIN > TMAX`` are repaired
-    only when the contiguous inversion run is no longer than ``max_gap_days`` and
-    the full ``window_days`` before and after the run has valid, non-inverted
-    temperatures. ``TMAX`` and ``TMIN`` are replaced independently using the mean
-    of their respective neighboring values (when method='neighbor'), or swapped
-    in place if the inversion does not exceed max_inversion_c (when method='swap').
+    Runs longer than ``max_gap_days`` calendar days are never changed: they
+    point to a systematic error, such as exchanged columns. ``method='swap'``
+    exchanges the two values of a day when they differ by at most
+    ``max_inversion_c``. ``method='neighbor'`` replaces both with the means of
+    the ``window_days`` calendar days before and after the run, which must all
+    be present, physically possible and not inverted.
     """
 
-    path = Path(wth_file)
-    if not path.exists():
-        raise FileNotFoundError(f"Weather file not found: {path}")
     method = str(method or "neighbor").lower()
     if method not in ("neighbor", "swap"):
         raise ValueError(f"Unknown inversion repair method: {method!r}")
-    max_gap_days = int(max_gap_days)
-    window_days = int(window_days)
+    max_gap_days, window_days = _repair_limits(max_gap_days, window_days)
     max_inversion_c = float(max_inversion_c)  # /* VERIFY: study-specific inversion threshold */
-    if max_gap_days < 1:
-        raise ValueError("max_gap_days must be >= 1")
-    if window_days < 1:
-        raise ValueError("window_days must be >= 1")
     if max_inversion_c <= 0:
         raise ValueError("max_inversion_c must be positive")
-
-    lines = path.read_text(encoding="utf-8").splitlines()
-    header_idx = _find_header(lines)
-    pid = path.stem
-    if header_idx is None or header_idx >= len(lines) - 1:
-        _append_log(log_file, [
-            f"{_timestamp()} file={path.name} id={pid} issue=TMIN_GT_TMAX "
-            "status=skipped reason=no_DSSAT_weather_header"
-        ])
+    path = Path(wth_file)
+    lines, header_idx, pid, dat, status = _parse_wth(path, log_file, issue="TMIN_GT_TMAX")
+    if status != "ok":
         return pd.DataFrame([{
             "file": str(path), "id": pid, "issue": "TMIN_GT_TMAX",
             "repaired_count": 0, "unrepaired_count": 0, "repaired_runs": 0,
-            "status": "skipped_no_header",
+            "status": status,
         }])
 
-    data_lines = [line for line in lines[header_idx + 1:] if line.strip() and line.strip()[0].isdigit()]
-    if not data_lines:
-        _append_log(log_file, [
-            f"{_timestamp()} file={path.name} id={pid} issue=TMIN_GT_TMAX "
-            "status=skipped reason=no_weather_rows"
-        ])
-        return pd.DataFrame([{
-            "file": str(path), "id": pid, "issue": "TMIN_GT_TMAX",
-            "repaired_count": 0, "unrepaired_count": 0, "repaired_runs": 0,
-            "status": "skipped_no_rows",
-        }])
-
-    dat = _parse_daily_rows(data_lines)
-
-    original = dat.copy(deep=True)
-    tmax = original["TMAX"].to_numpy(dtype=float)
-    tmin = original["TMIN"].to_numpy(dtype=float)
+    tmax = dat["TMAX"].to_numpy(dtype=float).copy()
+    tmin = dat["TMIN"].to_numpy(dtype=float).copy()
     inversion = np.isfinite(tmax) & np.isfinite(tmin) & (tmin > tmax)
-
-    log_lines: list[str] = []
-    repaired_count = 0
-    unrepaired_count = 0
+    dates = dat["_DATE_OBJ"].tolist()
+    order = _date_order(dates)
+    counts = {"repaired": 0, "unrepaired": 0}
     repaired_runs = 0
+    log_lines: list[str] = []
 
-    if method == "swap":
-        for start, end, length in _missing_runs(inversion):
-            run_repaired = 0
-            for idx in range(start, end + 1):
-                raw_tmax = float(original.loc[idx, "TMAX"])
-                raw_tmin = float(original.loc[idx, "TMIN"])
-                diff_t = raw_tmin - raw_tmax
-                if diff_t <= max_inversion_c:
-                    dat.loc[idx, "TMAX"] = raw_tmin
-                    dat.loc[idx, "TMIN"] = raw_tmax
-                    repaired_count += 1
-                    run_repaired += 1
-                    log_lines.append(
-                        f"{_timestamp()} file={path.name} id={pid} issue=TMIN_GT_TMAX status=repaired "
-                        f"dates={_date_label(dat.loc[idx, 'DATE'])} gap_days=1 raw_TMAX={raw_tmax:.4f} "
-                        f"raw_TMIN={raw_tmin:.4f} fill_TMAX={raw_tmin:.4f} fill_TMIN={raw_tmax:.4f} "
-                        f"magnitude={diff_t:.4f} method=swap max_inversion_c={max_inversion_c:.2f}"
-                    )
-                else:
-                    unrepaired_count += 1
-                    log_lines.append(
-                        f"{_timestamp()} file={path.name} id={pid} issue=TMIN_GT_TMAX status=unrepaired "
-                        f"dates={_date_label(dat.loc[idx, 'DATE'])} gap_days=1 raw_TMAX={raw_tmax:.4f} "
-                        f"raw_TMIN={raw_tmin:.4f} magnitude={diff_t:.4f} "
-                        f"reason=inversion_exceeds_max_{max_inversion_c:.2f}_C"
-                    )
-            if run_repaired > 0:
-                repaired_runs += 1
-    else:
-        for start, end, length in _missing_runs(inversion):
-            if length <= max_gap_days:
-                neighbor_idx = list(range(start - window_days, start)) + list(range(end + 1, end + 1 + window_days))
-                in_bounds = all(0 <= i < len(original) for i in neighbor_idx)
-                neighbor_tmax = tmax[neighbor_idx] if in_bounds else np.array([])
-                neighbor_tmin = tmin[neighbor_idx] if in_bounds else np.array([])
-                usable = (
-                    in_bounds
-                    and len(neighbor_tmax) == 2 * window_days
-                    and np.all(np.isfinite(neighbor_tmax))
-                    and np.all(np.isfinite(neighbor_tmin))
-                    and np.all(neighbor_tmin <= neighbor_tmax)
-                )
-                if usable:
-                    fill_tmax = float(np.mean(neighbor_tmax))
-                    fill_tmin = float(np.mean(neighbor_tmin))
-                    dat.loc[start:end, "TMAX"] = fill_tmax
-                    dat.loc[start:end, "TMIN"] = fill_tmin
-                    repaired_count += length
-                    repaired_runs += 1
-                    log_lines.append(
-                        f"{_timestamp()} file={path.name} id={pid} issue=TMIN_GT_TMAX status=repaired "
-                        f"dates={_date_label(dat.loc[start, 'DATE'])}..{_date_label(dat.loc[end, 'DATE'])} "
-                        f"gap_days={length} fill_TMAX={fill_tmax:.4f} fill_TMIN={fill_tmin:.4f} "
-                        f"method=mean_{window_days}_days_before_after "
-                        f"neighbor_dates={_date_label(dat.loc[neighbor_idx[0], 'DATE'])}.."
-                        f"{_date_label(dat.loc[neighbor_idx[window_days - 1], 'DATE'])};"
-                        f"{_date_label(dat.loc[neighbor_idx[window_days], 'DATE'])}.."
-                        f"{_date_label(dat.loc[neighbor_idx[-1], 'DATE'])}"
-                    )
-                else:
-                    unrepaired_count += length
-                    log_lines.append(
-                        f"{_timestamp()} file={path.name} id={pid} issue=TMIN_GT_TMAX status=unrepaired "
-                        f"dates={_date_label(dat.loc[start, 'DATE'])}..{_date_label(dat.loc[end, 'DATE'])} "
-                        f"gap_days={length} reason=insufficient_{window_days}_day_valid_temperature_neighbors"
-                    )
+    def note(result, first, last, length, detail):
+        counts[result] += length
+        log_lines.append(
+            f"{_timestamp()} file={path.name} id={pid} issue=TMIN_GT_TMAX status={result} "
+            f"dates={first}..{last} gap_days={length} {detail}"
+        )
+
+    if inversion.any() and order is None:
+        counts["unrepaired"] = int(inversion.sum())
+        log_lines.append(f"{_timestamp()} file={path.name} id={pid} issue=TMIN_GT_TMAX status=unrepaired "
+                         f"count={counts['unrepaired']} reason=invalid_or_duplicate_dates")
+    elif inversion.any():
+        by_date = {d: i for i, d in enumerate(dates)}
+        usable = ~inversion & _usable("TMAX", tmax) & _usable("TMIN", tmin)
+        for rows, first, last, span in _calendar_runs(inversion, dates, order):
+            if span > max_gap_days:
+                note("unrepaired", first, last, len(rows), f"reason=gap_exceeds_max_{max_gap_days}_days")
+            elif method == "swap":
+                swapped = 0
+                for row in rows:
+                    gap = tmin[row] - tmax[row]
+                    raw = f"raw_TMAX={tmax[row]:.4f} raw_TMIN={tmin[row]:.4f}"
+                    if gap <= max_inversion_c:
+                        dat.loc[row, ["TMAX", "TMIN"]] = [tmin[row], tmax[row]]
+                        swapped += 1
+                        note("repaired", dates[row], dates[row], 1,
+                             f"{raw} fill_TMAX={tmin[row]:.4f} fill_TMIN={tmax[row]:.4f} "
+                             f"magnitude={gap:.4f} method=swap max_inversion_c={max_inversion_c:.2f}")
+                    else:
+                        note("unrepaired", dates[row], dates[row], 1,
+                             f"{raw} magnitude={gap:.4f} reason=inversion_exceeds_max_{max_inversion_c:.2f}_C")
+                repaired_runs += swapped > 0
             else:
-                unrepaired_count += length
-                log_lines.append(
-                    f"{_timestamp()} file={path.name} id={pid} issue=TMIN_GT_TMAX status=unrepaired "
-                    f"dates={_date_label(dat.loc[start, 'DATE'])}..{_date_label(dat.loc[end, 'DATE'])} "
-                    f"gap_days={length} reason=gap_exceeds_max_{max_gap_days}_days"
-                )
+                donors = _donor_rows(by_date, first, last, window_days)
+                if donors is None or not usable[donors].all():
+                    note("unrepaired", first, last, len(rows),
+                         f"reason=insufficient_{window_days}_day_valid_temperature_neighbors")
+                    continue
+                fill_tmax, fill_tmin = float(np.mean(tmax[donors])), float(np.mean(tmin[donors]))
+                dat.loc[rows, "TMAX"] = fill_tmax
+                dat.loc[rows, "TMIN"] = fill_tmin
+                repaired_runs += 1
+                note("repaired", first, last, len(rows),
+                     f"fill_TMAX={fill_tmax:.4f} fill_TMIN={fill_tmin:.4f} "
+                     f"method=mean_{window_days}_days_before_after "
+                     f"neighbor_dates={dates[donors[0]]}..{dates[donors[window_days - 1]]};"
+                     f"{dates[donors[window_days]]}..{dates[donors[-1]]}")
 
     _append_log(log_file, log_lines)
-
-    if not dry_run and repaired_count > 0:
+    if not dry_run and counts["repaired"] > 0:
         _write_wth(path, lines, header_idx, dat)
-
     return pd.DataFrame([{
-        "file": str(path),
-        "id": pid,
-        "issue": "TMIN_GT_TMAX",
-        "repaired_count": repaired_count,
-        "unrepaired_count": unrepaired_count,
-        "repaired_runs": repaired_runs,
-        "status": "repaired" if repaired_count else (
-            "unrepaired_temperature_inversion" if unrepaired_count else "unchanged"
-        ),
+        "file": str(path), "id": pid, "issue": "TMIN_GT_TMAX",
+        "repaired_count": counts["repaired"], "unrepaired_count": counts["unrepaired"],
+        "repaired_runs": int(repaired_runs),
+        "status": "repaired" if counts["repaired"] else (
+            "unrepaired_temperature_inversion" if counts["unrepaired"] else "unchanged"),
     }])
 
 
@@ -586,17 +646,12 @@ def repair_weather_file_date_gaps(
 
     Missing calendar rows are repaired only when the contiguous missing-date run
     is no longer than ``max_gap_days`` and all ``window_days`` before and after
-    the run exist with finite values. Inserted rows receive the mean of the
-    neighboring values for each requested variable.
+    the run exist with physically possible values. Inserted rows receive the
+    mean of the neighboring values for each requested variable.
     """
 
     path = Path(wth_file)
-    max_gap_days = int(max_gap_days)
-    window_days = int(window_days)
-    if max_gap_days < 1:
-        raise ValueError("max_gap_days must be >= 1")
-    if window_days < 1:
-        raise ValueError("window_days must be >= 1")
+    max_gap_days, window_days = _repair_limits(max_gap_days, window_days)
     lines, header_idx, pid, dat, status = _parse_wth(path, log_file, issue="DATE_GAP")
     if status != "ok":
         return pd.DataFrame([{
@@ -628,10 +683,8 @@ def repair_weather_file_date_gaps(
             "status": "unrepaired_duplicate_dates",
         }])
 
-    wanted = [v.upper() for v in variables]
-    wanted = [v for v in wanted if v in DEFAULT_WEATHER_REPAIR_VARS]
-    if not wanted:
-        wanted = list(DEFAULT_WEATHER_REPAIR_VARS)
+    wanted = _selected_variables(variables, lines[header_idx])
+    code_digits = len(str(dat["DATE"].iloc[0]))
 
     original_order = dat["_DATE_OBJ"].tolist()
     dat = dat.sort_values("_DATE_OBJ").reset_index(drop=True)
@@ -669,14 +722,16 @@ def repair_weather_file_date_gaps(
             in_bounds = all(d in by_date for d in neighbor_dates)
             if in_bounds:
                 neighbor_idx = [by_date[d] for d in neighbor_dates]
-                usable = all(np.all(np.isfinite(dat.loc[neighbor_idx, var].to_numpy(dtype=float))) for var in wanted)
+                usable = all(_usable(var, dat.loc[neighbor_idx, var]).all() for var in wanted)
+                if {"TMAX", "TMIN"} <= set(wanted):
+                    usable = usable and (dat.loc[neighbor_idx, "TMIN"] <= dat.loc[neighbor_idx, "TMAX"]).all()
             else:
                 neighbor_idx = []
                 usable = False
             if usable:
                 fill_values = {var: float(dat.loc[neighbor_idx, var].mean()) for var in wanted}
                 for d in [run_start + timedelta(days=i) for i in range(length)]:
-                    row = {"DATE": _code_from_date(d), "_DATE_OBJ": d}
+                    row = {"DATE": _code_from_date(d, code_digits), "_DATE_OBJ": d}
                     for var in DEFAULT_WEATHER_REPAIR_VARS:
                         row[var] = fill_values.get(var, np.nan)
                     new_rows.append(row)
@@ -864,6 +919,7 @@ def audit_weather_file_quality(
         ("diurnal_range_extreme", "warning", np.isfinite(tmax) & np.isfinite(tmin) & ((tmax - tmin) > 45), "TMAX-TMIN>45C"),
         ("rain_negative", "error", np.isfinite(rain) & (rain < 0), ""),
         ("rain_extreme", "warning", np.isfinite(rain) & (rain > 500), "RAIN>500mm"),
+        ("srad_zero", "error", np.isfinite(srad) & (srad == 0), "daily total of 0 is a data gap outside polar night"),
         ("srad_out_of_range", "warning", np.isfinite(srad) & ((srad < 0) | (srad > 40)), "bounds=0..40MJ/m2/day"),
         ("rh2m_out_of_range", "warning", np.isfinite(rh) & ((rh < 0) | (rh > 100)), "bounds=0..100%"),
         ("wind_out_of_range", "warning", np.isfinite(wind) & ((wind < 0) | (wind > 6480)), "bounds=0..6480km/day (75m/s)"),

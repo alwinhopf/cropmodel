@@ -211,3 +211,85 @@ def test_alderman_extreme_retention_oa_or_and_texture_clamp():
     assert layers.iloc[0]['SLCL'] + layers.iloc[0]['SLSI'] <= 100.0
     assert 0 < layers.iloc[0]['SLLL'] < layers.iloc[0]['SDUL'] < layers.iloc[0]['SSAT'] <= 1.0
     assert layers.iloc[2]['SLCF'] == 99.0
+
+
+# One Iowa layer (Harps-like, 14.5% organic matter): measured retention, estimated saturation.
+WET_LAYER = dict(sand=24.7, clay=25.05, soc_pct=14.5/1.724, SLLL=.2845, SDUL=.3724)
+
+
+def test_estimated_saturation_stays_within_pore_space():
+    """The same values are checked in tests/testthat/test_soil_hydraulics.R."""
+    with pytest.warns(UserWarning, match='development domain'):
+        assert h.resolve_layer(WET_LAYER)['SSAT'] == pytest.approx(.7980767336)
+        result = h.resolve_layer(dict(WET_LAYER, bdod=1.24))
+    assert result['SSAT'] == pytest.approx(1 - 1.24/2.65)
+    assert (result['SLLL'], result['SDUL']) == (.2845, .3724)
+    record = json.loads(result['hydraulic_provenance'])['SSAT']
+    assert record['raw_estimate'] == pytest.approx(.7980767336)
+    assert record['pore_space'] == pytest.approx(1 - 1.24/2.65) and record['bulk_density'] == 1.24
+
+
+def test_density_adjusts_estimated_field_capacity_and_scales_fragments():
+    loam = dict(sand=40, clay=20, soc_pct=2/1.724)
+    plain = h.resolve_layer(loam)
+    dense = h.resolve_layer(dict(loam, bdod=1.7))
+    pores = 1 - 1.7/2.65
+    assert dense['SSAT'] == pytest.approx(pores)
+    assert dense['SDUL'] == pytest.approx(plain['SDUL'] - .2*(plain['SSAT'] - pores))
+    assert dense['SLLL'] == plain['SLLL']
+    stony = h.resolve_layer(dict(loam, bdod=1.7, cfvo=30))
+    assert [stony[k] for k in h.FIELDS] == pytest.approx([.7*dense[k] for k in h.FIELDS])
+    # A loose layer is never raised, and a supplied saturation is kept.
+    assert h.resolve_layer(dict(loam, bdod=1.))['SSAT'] == plain['SSAT']
+    assert h.resolve_layer(dict(loam, bdod=1.7, SSAT=.6))['SSAT'] == .6
+    assert h.resolve_layer(dict(loam, bdod=1.7, SSAT=.6))['SDUL'] == plain['SDUL']
+
+
+def test_supplied_field_capacity_above_pore_space():
+    row = dict(sand=30, clay=30, soc_pct=1/1.724, SLLL=.2, SDUL=.36, bdod=1.75)
+    assert h.resolve_layer(row, policy='legacy')['SSAT'] == pytest.approx(.40)
+    with pytest.raises(ValueError, match='require'):
+        h.resolve_layer(row, policy='strict')
+
+
+def _old_iowa_profile(folder):
+    """An SSURGO file as written before saturation was limited."""
+    from cropmodel_data.soil_ssurgo import _write_sol
+    rows = []
+    with pytest.warns(UserWarning, match='development domain'):
+        for top, bottom, sdul in ((0, 5, .3724), (5, 20, float('nan'))):
+            layer = h.resolve_layer(dict(WET_LAYER, SDUL=sdul))
+            rows.append(dict(ID='00000170', latitude=42.345, longitude=-93.388, depth_top=top, depth_bottom=bottom,
+                clay_pct=25.05, sand_pct=24.7, silt_pct=50.25, om_pct=14.5, bulk_density=1.24, **layer,
+                SSKS=h.saxton_conductivity(layer['SSAT'], layer['SDUL'], layer['SLLL'])))
+    _write_sol(pd.DataFrame(rows), str(folder))
+    return folder / '00000170.SOL'
+
+
+def test_existing_profiles_are_flagged_and_repaired_offline(tmp_path):
+    from cropmodel_data import audit_input_quality, repair_input_quality, soil_file_issue, soil_file_warning
+    from cropmodel_data.input_quality import _layers
+    path = _old_iowa_profile(tmp_path)
+    assert soil_file_issue(path) is None
+    assert soil_file_warning(path) == (
+        'saturation 0.798 exceeds the 0.532 pore space of bulk density 1.24 at 5 cm')
+    audit = audit_input_quality(path, 'soil')
+    assert audit['valid'] and {(i['field'], i['severity']) for i in audit['issues']} == {('SSAT', 'warning')}
+    result = repair_input_quality(path, 'soil', policy=dict(pore_space=True), in_place=True)
+    assert result['published'] and not result['after']['issues'] and soil_file_warning(path) is None
+    with pytest.warns(UserWarning, match='development domain'):
+        fresh = [h.resolve_layer(dict(WET_LAYER, SDUL=sdul, bdod=1.24)) for sdul in (.3724, float('nan'))]
+    for (_, _, row, _), new in zip(_layers(path), fresh):
+        assert [row[k] for k in h.FIELDS] == pytest.approx([new[k] for k in h.FIELDS], abs=.0011)
+        assert row['SSKS'] == pytest.approx(h.saxton_conductivity(new['SSAT'], new['SDUL'], new['SLLL']), rel=.02)
+    again = repair_input_quality(path, 'soil', policy=dict(pore_space=True), in_place=True)
+    assert not again['changes']
+
+
+def test_offline_repair_needs_a_record_that_saturation_was_estimated(tmp_path):
+    from cropmodel_data import repair_input_quality, soil_file_warning
+    path = _old_iowa_profile(tmp_path)
+    (tmp_path / '00000170.SOL.hydraulics.json').unlink()
+    original = path.read_bytes()
+    assert not repair_input_quality(path, 'soil', policy=dict(pore_space=True), in_place=True)['changes']
+    assert path.read_bytes() == original and soil_file_warning(path)

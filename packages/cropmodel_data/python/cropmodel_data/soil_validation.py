@@ -83,6 +83,26 @@ def soil_file_issue(path):
         return "SOIL.SOL is empty or unreadable"
 
 
+def soil_file_warning(path):
+    """Describe a saturation above the pore space of the layer's own density, or None.
+
+    DSSAT runs such a profile, so soil_file_issue accepts it.
+    """
+    from .input_quality import PORE_SPACE_TOLERANCE, _layers
+    from .soil_hydraulics import pore_space
+    try:
+        layers = [row for _, _, row, _ in _layers(path) if {"SSAT", "SBDM"} <= set(row)]
+    except (OSError, ValueError):
+        return None  # soil_file_issue reports unreadable files
+    excess = [row["SSAT"] - pore_space(row["SBDM"]) for row in layers]
+    excess = [value if value > PORE_SPACE_TOLERANCE else 0 for value in excess]
+    if not any(excess):
+        return None
+    row = layers[excess.index(max(excess))]
+    return (f"saturation {row['SSAT']:.3f} exceeds the {pore_space(row['SBDM']):.3f} pore space "
+            f"of bulk density {row['SBDM']:.2f} at {row['SLB']:g} cm")
+
+
 def repair_soil_file_format(input_path, output_path):
     """Recover known row shifts, overflowing sentinels, and optional NA tokens.
 

@@ -118,19 +118,21 @@ soil_ptf_saxton_slll <- function(silt, clay, soc, bulk_density, coarse_fraction)
 }
 
 soil_ptf_saxton_sdul <- function(silt, clay, soc, bulk_density, coarse_fraction) {
-  mapply(function(si,cl,oc,cf) {
+  mapply(function(si,cl,oc,bd,cf) {
     if (any(!is.finite(c(si,cl,oc,cf)))) return(NA_real_)
     if (cf < 0 || cf >= 1) stop("Coarse-fragment volume fraction must be in [0,1)")
-    soil_saxton_rawls(100-si-cl,cl,oc*1.72,policy="strict",coefficient="alderman_legacy")$SDUL * (1-cf)
-  },silt,clay,soc,coarse_fraction)
+    est <- soil_saxton_rawls(100-si-cl,cl,oc*1.72,policy="strict",coefficient="alderman_legacy")
+    soil_density_limited(est,bd)$SDUL * (1-cf)
+  },silt,clay,soc,bulk_density,coarse_fraction)
 }
 
 soil_ptf_saxton_ssat <- function(silt, clay, soc, bulk_density, coarse_fraction) {
-  mapply(function(si,cl,oc,cf) {
+  mapply(function(si,cl,oc,bd,cf) {
     if (any(!is.finite(c(si,cl,oc,cf)))) return(NA_real_)
     if (cf < 0 || cf >= 1) stop("Coarse-fragment volume fraction must be in [0,1)")
-    soil_saxton_rawls(100-si-cl,cl,oc*1.72,policy="strict",coefficient="alderman_legacy")$SSAT * (1-cf)
-  },silt,clay,soc,coarse_fraction)
+    est <- soil_saxton_rawls(100-si-cl,cl,oc*1.72,policy="strict",coefficient="alderman_legacy")
+    soil_density_limited(est,bd)$SSAT * (1-cf)
+  },silt,clay,soc,bulk_density,coarse_fraction)
 }
 
 soil_ptf_saxton_ssks <- function(theta_s, theta_33, theta_1500, coarse_fraction, bulk_density) {

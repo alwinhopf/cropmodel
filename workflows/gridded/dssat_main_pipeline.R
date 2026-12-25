@@ -568,7 +568,8 @@ SOIL_REPAIR_POLICY <- list(
   saturation_gap = isTRUE(as.logical(cfg_get("soil_repair_saturation_gap", TRUE))),
   bulk_density_floor = isTRUE(as.logical(cfg_get("soil_repair_bulk_density_floor", TRUE))),
   site_spacing = isTRUE(as.logical(cfg_get("soil_repair_site_spacing", TRUE))),
-  compact_slmh = isTRUE(as.logical(cfg_get("soil_repair_compact_slmh", TRUE)))
+  compact_slmh = isTRUE(as.logical(cfg_get("soil_repair_compact_slmh", TRUE))),
+  pore_space = isTRUE(as.logical(cfg_get("soil_repair_pore_space", TRUE)))
 )
 WEATHER_REPAIR_INVERSION_METHOD <- as.character(cfg_get("weather_repair_inversion_method", "neighbor"))
 WEATHER_REPAIR_MAX_INVERSION_C <- as.numeric(cfg_get("weather_repair_max_inversion_c", 2.0))
@@ -927,8 +928,8 @@ message(sprintf("Using landcover helper scripts from: %s", SCRIPT_DIR))
 
 library(cropmodeldata)  # [cropmodeldata] shared weather/soil sources
 library(cropmodelruntime) # [cropmodelruntime] shared gridded run engine
-if (!"soil_file_issue" %in% getNamespaceExports("cropmodeldata")) {
-  stop("This driver requires the fixed-column soil preflight in the updated cropmodeldata package. ",
+if (!all(c("soil_file_issue", "soil_file_warning") %in% getNamespaceExports("cropmodeldata"))) {
+  stop("This driver requires the input checks in the updated cropmodeldata package. ",
        "Install the corrected local checkout and restart R before running; preserve existing caches.",
        call. = FALSE)
 }
@@ -1057,6 +1058,16 @@ clean_invalid_soils <- function(dir, ids) {
       if (unlink(f) != 0L || file.exists(f)) stop("Cannot remove invalid derived soil profile: ", f)
     }
   }
+}
+
+# --- Helper: Report profiles that hold more water than their own density allows ---
+warn_soil_pore_space <- function(dir, ids) {
+  found <- lapply(ids, function(id) cropmodeldata::soil_file_warning(file.path(dir, paste0(id, ".SOL"))))
+  bad <- which(lengths(found) > 0L)
+  if (length(bad)) message(sprintf(paste(
+    "WARNING: %d of %d soil profile(s) have an impossible saturation. Example %s: %s.",
+    "Set repair_soil_profiles: true to lower estimated values, or delete these .SOL files to build them again."),
+    length(bad), length(ids), ids[bad[1]], found[[bad[1]]]))
 }
 
 clear_run_diagnostics <- function(ids) {
@@ -2064,6 +2075,9 @@ if (RUN_STEP_1_SOILS) {
       n_changes <- length(res$changes)
       if (n_changes > 0L && file.exists(out_path)) {
         file.copy(out_path, src_path, overwrite = TRUE)
+        # The hydraulics record names the file it describes by its hash.
+        records <- paste0(c(out_path, src_path), ".hydraulics.json")
+        if (all(file.exists(records))) file.copy(records[1], records[2], overwrite = TRUE)
         repaired_files <<- repaired_files + 1L
         total_changes <<- total_changes + n_changes
         log_lines <<- c(log_lines, sprintf("%s: %d change(s)", basename(src_path), n_changes))
@@ -2109,6 +2123,7 @@ if (RUN_STEP_1_SOILS) {
       combined_sol = .combined_target
     )
   }
+  warn_soil_pore_space(individual_sol_output_folder, as.character(gridfile[[POINT_ID_COLUMN]]))
 }
 
 #-----------------------------------------------------------------------
@@ -2122,6 +2137,13 @@ apply_weather_repairs <- function(target_ids = NULL) {
   if (!dir.exists(output_dir)) return()
   repair_log <- file.path(output_dir, "weather_repair.log")
 
+  # Mark a message when problems remain or a file could not be read.
+  flag <- function(summary) {
+    unread <- length(unique(summary$file[startsWith(as.character(summary$status), "skipped")]))
+    if (!unread && !sum(summary$unrepaired_count, na.rm = TRUE)) return("")
+    paste0("WARNING: ", if (unread) sprintf("%d file(s) without a readable daily table were skipped. ", unread))
+  }
+
   if (REPAIR_WEATHER_MISSING_VALUES) {
     repair_summary <- cropmodeldata::repair_weather_missing_values(
       weather_dir = output_dir,
@@ -2134,8 +2156,8 @@ apply_weather_repairs <- function(target_ids = NULL) {
     repaired_values <- sum(repair_summary$repaired_count, na.rm = TRUE)
     unrepaired_values <- sum(repair_summary$unrepaired_count, na.rm = TRUE)
     message(sprintf(
-      "Weather missing-value repair complete: %d value(s) repaired; %d missing value(s) left unrepaired. Log: %s",
-      repaired_values, unrepaired_values, repair_log
+      "%sWeather missing-value repair complete: %d value(s) repaired; %d missing value(s) left unrepaired. Log: %s",
+      flag(repair_summary), repaired_values, unrepaired_values, repair_log
     ))
   }
 
@@ -2151,8 +2173,8 @@ apply_weather_repairs <- function(target_ids = NULL) {
     repaired_values <- sum(repair_summary$repaired_count, na.rm = TRUE)
     unrepaired_values <- sum(repair_summary$unrepaired_count, na.rm = TRUE)
     message(sprintf(
-      "Weather date-gap repair complete: %d missing day row(s) inserted; %d missing day row(s) left unrepaired. Log: %s",
-      repaired_values, unrepaired_values, repair_log
+      "%sWeather date-gap repair complete: %d missing day row(s) inserted; %d missing day row(s) left unrepaired. Log: %s",
+      flag(repair_summary), repaired_values, unrepaired_values, repair_log
     ))
   }
 
@@ -2169,8 +2191,8 @@ apply_weather_repairs <- function(target_ids = NULL) {
     repaired_values <- sum(repair_summary$repaired_count, na.rm = TRUE)
     unrepaired_values <- sum(repair_summary$unrepaired_count, na.rm = TRUE)
     message(sprintf(
-      "Weather Tmax/Tmin inversion repair complete (%s, max_inversion_c=%.2f): %d day(s) repaired; %d inversion day(s) left unrepaired. Log: %s",
-      WEATHER_REPAIR_INVERSION_METHOD, WEATHER_REPAIR_MAX_INVERSION_C,
+      "%sWeather Tmax/Tmin inversion repair complete (%s, max_inversion_c=%.2f): %d day(s) repaired; %d inversion day(s) left unrepaired. Log: %s",
+      flag(repair_summary), WEATHER_REPAIR_INVERSION_METHOD, WEATHER_REPAIR_MAX_INVERSION_C,
       repaired_values, unrepaired_values, repair_log
     ))
   }

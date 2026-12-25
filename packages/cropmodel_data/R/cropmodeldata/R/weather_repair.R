@@ -6,10 +6,38 @@
 
 .weather_repair_default_vars <- c("SRAD", "TMAX", "TMIN", "RAIN", "TDEW", "RH2M", "WIND")
 
+# Header written by every provider here; other DSSAT column layouts are also read.
+.weather_repair_provider_header <- "@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
+.weather_repair_aliases <- c(DEWP = "TDEW", RHUM = "RH2M")
+# Physical acceptance limits; keep equal to WEATHER in Python's input_quality.py.
+.weather_repair_bounds <- list(
+  SRAD = c(0, 60), TMAX = c(-90, 60), TMIN = c(-90, 60), RAIN = c(0, 1000),
+  TDEW = c(-100, 60), RH2M = c(0, 100), WIND = c(0, 8640))
+
+# Name and column span of each label; DSSAT values end where their label ends.
+.weather_repair_columns <- function(line) {
+  line <- sub("!.*$", "", line)
+  hits <- gregexpr("[^[:space:]@]+", line)
+  if (hits[[1]][1] < 0) return(data.frame(name = character(), start = integer(), end = integer()))
+  name <- toupper(regmatches(line, hits)[[1]])
+  known <- name %in% names(.weather_repair_aliases)
+  name[known] <- .weather_repair_aliases[name[known]]
+  end <- as.integer(hits[[1]] + attr(hits[[1]], "match.length") - 1L)
+  data.frame(name = name, start = c(1L, utils::head(end, -1L) + 1L), end = end)
+}
+
+# Find the daily table: DATE first, then at least one forcing variable, in any order.
 .weather_repair_find_header <- function(lines) {
-  hits <- grep("^\\s*@\\s*DATE\\s+SRAD\\s+TMAX\\s+TMIN\\s+RAIN\\s+TDEW\\s+RH2M\\s+WIND\\s*$",
-               lines, ignore.case = TRUE)
-  if (length(hits)) hits[1] else NA_integer_
+  for (i in grep("^\\s*@", lines)) {
+    name <- .weather_repair_columns(lines[i])$name
+    if (length(name) && name[1] == "DATE" && any(c("SRAD", "TMAX", "TMIN", "RAIN") %in% name)) return(i)
+  }
+  NA_integer_
+}
+
+.weather_repair_provider_layout <- function(header) {
+  words <- function(x) strsplit(trimws(toupper(x)), "\\s+")[[1]]
+  identical(words(header), words(.weather_repair_provider_header))
 }
 
 .weather_repair_date_label <- function(date_value) {
@@ -29,11 +57,12 @@
   out
 }
 
-.weather_repair_code_from_date <- function(date_value) {
+.weather_repair_code_from_date <- function(date_value, digits = 7L) {
   if (!inherits(date_value, "Date")) date_value <- as.Date(date_value, origin = "1970-01-01")
-  sprintf("%04d%03d",
-          as.integer(format(date_value, "%Y")),
-          as.integer(format(date_value, "%j")))
+  code <- sprintf("%04d%03d",
+                  as.integer(format(date_value, "%Y")),
+                  as.integer(format(date_value, "%j")))
+  if (digits == 5L) substring(code, 3L) else code
 }
 
 .weather_repair_runs <- function(mask) {
@@ -91,7 +120,47 @@
   dat
 }
 
+# Value spans and texts of one row of a non-provider layout. Whitespace fields
+# are used when there is one per column. Otherwise (blank or touching values)
+# the header's columns are used, as DSSAT does.
+.weather_repair_row_cells <- function(line, columns) {
+  hits <- gregexpr("[^[:space:]]+", line)[[1]]
+  end <- as.integer(hits + attr(hits, "match.length") - 1L)
+  start <- c(1L, utils::head(end, -1L) + 1L)
+  if (length(end) != nrow(columns)) {
+    start <- columns$start
+    end <- columns$end
+  }
+  cells <- trimws(substring(line, start, end))
+  value <- cells[-1L]
+  numeric <- !nzchar(value) | value %in% c("NA", "NaN", "Inf", "-Inf") |
+    !is.na(suppressWarnings(as.numeric(value)))
+  if (!grepl("^[0-9]{5}([0-9]{2})?$", cells[1]) || !all(numeric)) {
+    stop(sprintf("Malformed DSSAT daily weather row: %s", line), call. = FALSE)
+  }
+  list(start = start, end = end, cells = cells)
+}
+
+.weather_repair_number <- function(x) {
+  x <- suppressWarnings(as.numeric(x))
+  x[!is.finite(x) | abs(x + 99) < 1e-6] <- NA_real_
+  x
+}
+
+# Read the forcing variables a non-provider header names; absent ones are missing.
+.weather_repair_parse_layout_rows <- function(data_lines, header) {
+  columns <- .weather_repair_columns(header)
+  raw <- do.call(rbind, lapply(data_lines, function(line) .weather_repair_row_cells(line, columns)$cells))
+  dat <- data.frame(DATE = raw[, 1L], stringsAsFactors = FALSE)
+  for (var in .weather_repair_default_vars) {
+    index <- match(var, columns$name)
+    dat[[var]] <- if (is.na(index)) NA_real_ else .weather_repair_number(raw[, index])
+  }
+  dat
+}
+
 .weather_repair_parse_wth <- function(wth_file, log_file = NULL, issue = "WEATHER_QA") {
+  if (!file.exists(wth_file)) stop(sprintf("Weather file not found: %s", wth_file), call. = FALSE)
   lines <- readLines(wth_file, warn = FALSE)
   header_idx <- .weather_repair_find_header(lines)
   id <- tools::file_path_sans_ext(basename(wth_file))
@@ -104,7 +173,7 @@
                 dat = data.frame(), status = "skipped_no_header"))
   }
   data_lines <- lines[(header_idx + 1L):length(lines)]
-  data_lines <- data_lines[grepl("^\\s*\\d{5,7}\\s+", data_lines)]
+  data_lines <- data_lines[grepl("^\\s*[0-9]", data_lines)]
   if (!length(data_lines)) {
     .weather_repair_log_lines(log_file, sprintf(
       "%s file=%s id=%s issue=%s status=skipped reason=no_weather_rows",
@@ -113,7 +182,14 @@
     return(list(lines = lines, header_idx = header_idx, id = id,
                 dat = data.frame(), status = "skipped_no_rows"))
   }
-  dat <- .weather_repair_parse_daily_rows(data_lines)
+  header <- lines[header_idx]
+  words <- function(x) strsplit(trimws(x), "\\s+")
+  later <- grep("^\\s*@", lines[-seq_len(header_idx)], value = TRUE)
+  if (!all(vapply(words(later), identical, logical(1), words(header)[[1]]))) {
+    stop(sprintf("%s has more than one daily table; split it before repair", wth_file), call. = FALSE)
+  }
+  dat <- if (.weather_repair_provider_layout(header)) .weather_repair_parse_daily_rows(data_lines) else
+    .weather_repair_parse_layout_rows(data_lines, header)
   txt <- dat$DATE
   year <- as.integer(substr(txt, 1L, nchar(txt) - 3L))
   year[year < 100L] <- ifelse(year[year < 100L] >= 80L, 1900L, 2000L) + year[year < 100L]
@@ -124,6 +200,100 @@
   list(lines = lines, header_idx = header_idx, id = id, dat = dat, status = "ok")
 }
 
+# Requested variables this file has a column for (all forcing variables by default).
+.weather_repair_selected <- function(variables, header) {
+  variables <- intersect(toupper(as.character(variables)), .weather_repair_default_vars)
+  if (!length(variables)) variables <- .weather_repair_default_vars
+  intersect(variables, .weather_repair_columns(header)$name)
+}
+
+# TRUE where a value is present and physically possible, so it may act as a donor.
+.weather_repair_usable <- function(var, values) {
+  bounds <- .weather_repair_bounds[[var]]
+  is.finite(values) & values >= bounds[1] & values <= bounds[2] & !(var == "SRAD" & values == 0)
+}
+
+.weather_repair_limits <- function(max_gap_days, window_days) {
+  limits <- c(max_gap_days = as.integer(max_gap_days), window_days = as.integer(window_days))
+  for (name in names(limits)) {
+    if (is.na(limits[[name]]) || limits[[name]] < 1L) stop(sprintf("%s must be >= 1", name), call. = FALSE)
+  }
+  limits
+}
+
+# FALSE when a fill would put TMIN or TDEW above that day's TMAX.
+.weather_repair_temperatures_agree <- function(dat, rows, var, fill) {
+  if (var == "TMAX") return(all(is.na(dat$TMIN[rows]) | dat$TMIN[rows] <= fill))
+  if (var %in% c("TMIN", "TDEW")) return(all(is.na(dat$TMAX[rows]) | fill <= dat$TMAX[rows]))
+  TRUE
+}
+
+# Row numbers in calendar order, or NULL when a date is invalid or repeated.
+.weather_repair_date_order <- function(dates) {
+  if (anyNA(dates) || anyDuplicated(dates)) NULL else order(dates)
+}
+
+# One element per run of flagged days: row numbers, first/last date, calendar days.
+.weather_repair_calendar_runs <- function(mask, dates, order) {
+  runs <- .weather_repair_runs(mask[order])
+  lapply(seq_len(nrow(runs)), function(i) {
+    rows <- order[runs$start[i]:runs$end[i]]
+    first <- dates[rows[1]]
+    last <- dates[rows[length(rows)]]
+    list(rows = rows, first = first, last = last, span = as.integer(last - first) + 1L)
+  })
+}
+
+# Rows of the days right before and after a gap, or NULL when one is absent.
+# Neighbours are calendar days. The nearest row of a file with missing dates can
+# be weeks away and must not stand in for them.
+.weather_repair_donors <- function(dates, first, last, window_days) {
+  days <- c(first - window_days:1, last + seq_len(window_days))
+  rows <- match(days, dates)
+  if (anyNA(rows)) NULL else rows
+}
+
+.weather_repair_donor_note <- function(dates, donors, window_days) {
+  sprintf("method=mean_%d_days_before_after neighbor_dates=%s..%s;%s..%s", window_days,
+          dates[donors[1]], dates[donors[window_days]],
+          dates[donors[window_days + 1L]], dates[donors[length(donors)]])
+}
+
+# Rewrite only the changed cells of a file that is not in the provider layout.
+.weather_repair_edited_lines <- function(lines, header_idx, dat) {
+  columns <- .weather_repair_columns(lines[header_idx])
+  body <- lines[-seq_len(header_idx)]
+  is_row <- grepl("^\\s*[0-9]", body)
+  notes <- body[!is_row & nzchar(trimws(body)) & !grepl("^\\s*@", body)]
+  source <- lapply(body[is_row], function(line) c(list(line = line), .weather_repair_row_cells(line, columns)))
+  names(source) <- vapply(source, function(x) x$cells[1], character(1))
+  width <- columns$end - columns$start + 1L
+  used <- setdiff(match(.weather_repair_default_vars, columns$name), NA_integer_)
+  rows <- vapply(seq_len(nrow(dat)), function(i) {
+    code <- as.character(dat$DATE[i])
+    item <- source[[code]]
+    if (is.null(item)) {  # inserted day: other columns stay missing
+      cells <- c(code, rep("-99", nrow(columns) - 1L))
+      item <- list(line = paste(sprintf("%*s", width, cells), collapse = ""),
+                   start = columns$start, end = columns$end, cells = cells)
+    }
+    line <- sprintf("%-*s", max(item$end), item$line)
+    for (index in used) {
+      value <- dat[[columns$name[index]]][i]
+      old <- .weather_repair_number(item$cells[index])
+      if (abs(ifelse(is.na(old), -99, old) - value) < 1e-9) next
+      size <- item$end[index] - item$start[index] + 1L
+      token <- trimws(.format_wth_value(value))
+      if (nchar(token) >= size) {
+        stop(sprintf("%s value %s does not fit its column in %s", columns$name[index], token, code), call. = FALSE)
+      }
+      substr(line, item$start[index], item$end[index]) <- sprintf("%*s", size, token)
+    }
+    sub("[[:space:]]+$", "", line)
+  }, character(1))
+  c(lines[seq_len(header_idx)], notes, rows)
+}
+
 .weather_repair_write_wth <- function(wth_file, lines, header_idx, dat) {
   write_dat <- dat
   write_dat$..DATE_OBJ <- NULL
@@ -131,6 +301,10 @@
     x[is.na(x) | !is.finite(x)] <- -99
     x
   })
+  if (!.weather_repair_provider_layout(lines[header_idx])) {
+    writeLines(.weather_repair_edited_lines(lines, header_idx, write_dat), wth_file, useBytes = TRUE)
+    return(invisible())
+  }
   # Retain the provider safeguard against rounding near-freezing pairs to zero.
   near_zero <- abs(write_dat$TMAX) < 0.05 & abs(write_dat$TMIN) < 0.05
   formatted <- sprintf("%7s%s%s%s%s%s%s%s",
@@ -144,14 +318,17 @@
 
 #' Repair short missing-value gaps in one DSSAT weather file
 #'
-#' Missing values encoded as `-99`/`-99.0` are repaired only when the contiguous
-#' gap is no longer than `max_gap_days` and the full two-day window before and
-#' after the gap is present. Each corrected value is filled with the mean of
-#' those surrounding days for the same weather variable.
+#' Missing values (`-99`) are filled with the mean of the `window_days` calendar
+#' days before and after the gap, for the same variable. Zero and negative SRAD
+#' count as missing and use one day on each side; exclude SRAD from `variables`
+#' to disable that. A gap stays unrepaired, and is counted and logged, when it is
+#' longer than `max_gap_days` calendar days, when a neighbouring day is absent,
+#' missing or outside the physical range, or when the fill would put TMIN or TDEW
+#' above TMAX.
 #'
 #' @param wth_file Path to one `.WTH` file.
-#' @param max_gap_days Maximum contiguous missing run length to repair.
-#' @param window_days Number of non-missing days before and after the gap to use.
+#' @param max_gap_days Maximum gap length to repair, in calendar days.
+#' @param window_days Number of valid days before and after the gap to use.
 #' @param variables DSSAT weather variables to inspect.
 #' @param log_file Optional log file receiving correction notes.
 #' @param dry_run If TRUE, report repairs without writing the `.WTH`.
@@ -163,114 +340,74 @@ repair_weather_file_missing_values <- function(wth_file,
                                                log_file = NULL,
                                                dry_run = FALSE) {
   stopifnot(length(wth_file) == 1L)
-  if (!file.exists(wth_file)) stop(sprintf("Weather file not found: %s", wth_file), call. = FALSE)
-  max_gap_days <- as.integer(max_gap_days)
-  window_days <- as.integer(window_days)
-  if (is.na(max_gap_days) || max_gap_days < 1L) stop("max_gap_days must be >= 1", call. = FALSE)
-  if (is.na(window_days) || window_days < 1L) stop("window_days must be >= 1", call. = FALSE)
-
-  lines <- readLines(wth_file, warn = FALSE)
-  header_idx <- .weather_repair_find_header(lines)
-  id <- tools::file_path_sans_ext(basename(wth_file))
-  if (is.na(header_idx) || header_idx >= length(lines)) {
-    msg <- sprintf("%s file=%s id=%s status=skipped reason=no_DSSAT_weather_header",
-                   format(Sys.time(), "%Y-%m-%d %H:%M:%S"), basename(wth_file), id)
-    .weather_repair_log_lines(log_file, msg)
+  limits <- .weather_repair_limits(max_gap_days, window_days)
+  parsed <- .weather_repair_parse_wth(wth_file, log_file, issue = "MISSING_VALUES")
+  id <- parsed$id
+  if (parsed$status != "ok") {
     return(data.frame(file = wth_file, id = id, variable = NA_character_,
-                      repaired_count = 0L, unrepaired_count = 0L,
-                      status = "skipped_no_header", stringsAsFactors = FALSE))
+                      repaired_count = 0L, unrepaired_count = 0L, repaired_runs = 0L,
+                      status = parsed$status, stringsAsFactors = FALSE))
   }
-
-  data_lines <- lines[(header_idx + 1L):length(lines)]
-  data_lines <- data_lines[grepl("^\\s*\\d{5,7}\\s+", data_lines)]
-  if (!length(data_lines)) {
-    msg <- sprintf("%s file=%s id=%s status=skipped reason=no_weather_rows",
-                   format(Sys.time(), "%Y-%m-%d %H:%M:%S"), basename(wth_file), id)
-    .weather_repair_log_lines(log_file, msg)
-    return(data.frame(file = wth_file, id = id, variable = NA_character_,
-                      repaired_count = 0L, unrepaired_count = 0L,
-                      status = "skipped_no_rows", stringsAsFactors = FALSE))
-  }
-
-  dat <- .weather_repair_parse_daily_rows(data_lines)
-  variables <- intersect(toupper(as.character(variables)), .weather_repair_default_vars)
-  if (!length(variables)) variables <- .weather_repair_default_vars
-
+  dat <- parsed$dat
+  dates <- dat$..DATE_OBJ
+  day_order <- .weather_repair_date_order(dates)
   log_lines <- character()
-  summary_rows <- list()
-  original <- dat
+  note <- function(var, status, detail) {
+    log_lines[length(log_lines) + 1L] <<- sprintf(
+      "%s file=%s id=%s variable=%s status=%s %s",
+      format(Sys.time(), "%Y-%m-%d %H:%M:%S"), basename(wth_file), id, var, status, detail)
+  }
 
-  configured_window_days <- window_days
-  for (var in variables) {
-    before <- original[[var]]
-    window_days <- if (var == "SRAD") 1L else configured_window_days
-    if (var == "SRAD") before[!is.na(before) & before == 0] <- NA_real_
-    missing_before <- is.na(before) | !is.finite(before)
-    runs <- .weather_repair_runs(missing_before)
-    repaired_count <- 0L
-    unrepaired_count <- 0L
-    repaired_runs <- 0L
-
-    if (nrow(runs)) {
-      for (rr in seq_len(nrow(runs))) {
-        s <- runs$start[rr]; e <- runs$end[rr]; len <- runs$length[rr]
-        if (len <= max_gap_days) {
-          neighbor_idx <- c((s - window_days):(s - 1L), (e + 1L):(e + window_days))
-          in_bounds <- all(neighbor_idx >= 1L & neighbor_idx <= nrow(original))
-          neighbor_vals <- if (in_bounds) before[neighbor_idx] else numeric()
-          usable <- in_bounds && all(is.finite(neighbor_vals)) && !any(is.na(neighbor_vals))
-          if (usable) {
-            fill_value <- mean(neighbor_vals)
-            dat[[var]][s:e] <- fill_value
-            repaired_count <- repaired_count + len
-            repaired_runs <- repaired_runs + 1L
-            log_lines <- c(log_lines, sprintf(
-              "%s file=%s id=%s variable=%s status=repaired dates=%s..%s gap_days=%d fill_value=%.4f method=mean_%d_days_before_after neighbor_dates=%s..%s;%s..%s",
-              format(Sys.time(), "%Y-%m-%d %H:%M:%S"), basename(wth_file), id, var,
-              .weather_repair_date_label(dat$DATE[s]), .weather_repair_date_label(dat$DATE[e]),
-              len, fill_value, window_days,
-              .weather_repair_date_label(dat$DATE[neighbor_idx[1]]),
-              .weather_repair_date_label(dat$DATE[neighbor_idx[window_days]]),
-              .weather_repair_date_label(dat$DATE[neighbor_idx[window_days + 1L]]),
-              .weather_repair_date_label(dat$DATE[neighbor_idx[length(neighbor_idx)]])
-            ))
-          } else {
-            unrepaired_count <- unrepaired_count + len
-            log_lines <- c(log_lines, sprintf(
-              "%s file=%s id=%s variable=%s status=unrepaired dates=%s..%s gap_days=%d reason=insufficient_%d_day_neighbors",
-              format(Sys.time(), "%Y-%m-%d %H:%M:%S"), basename(wth_file), id, var,
-              .weather_repair_date_label(dat$DATE[s]), .weather_repair_date_label(dat$DATE[e]),
-              len, window_days
-            ))
-          }
+  summary_rows <- lapply(.weather_repair_selected(variables, parsed$lines[parsed$header_idx]), function(var) {
+    before <- dat[[var]]
+    window <- if (var == "SRAD") 1L else limits[["window_days"]]
+    missing <- !is.finite(before)
+    if (var == "SRAD") missing <- missing | before <= 0
+    repaired_count <- unrepaired_count <- repaired_runs <- 0L
+    if (any(missing) && is.null(day_order)) {
+      unrepaired_count <- sum(missing)
+      note(var, "unrepaired", sprintf("count=%d reason=invalid_or_duplicate_dates", unrepaired_count))
+    } else if (any(missing)) {
+      usable <- !missing & .weather_repair_usable(var, before)
+      for (run in .weather_repair_calendar_runs(missing, dates, day_order)) {
+        length_days <- length(run$rows)
+        where <- sprintf("dates=%s..%s gap_days=%d", run$first, run$last, length_days)
+        donors <- .weather_repair_donors(dates, run$first, run$last, window)
+        fill <- if (!is.null(donors) && all(usable[donors])) mean(before[donors]) else NA_real_
+        reason <- if (run$span > limits[["max_gap_days"]]) {
+          sprintf("gap_exceeds_max_%d_days", limits[["max_gap_days"]])
+        } else if (is.na(fill)) {
+          sprintf("insufficient_%d_day_neighbors", window)
+        } else if (!.weather_repair_temperatures_agree(dat, run$rows, var, fill)) {
+          sprintf("fill_conflicts_with_temperature fill_value=%.4f", fill)
+        }
+        if (!is.null(reason)) {
+          unrepaired_count <- unrepaired_count + length_days
+          note(var, "unrepaired", sprintf("%s reason=%s", where, reason))
         } else {
-          unrepaired_count <- unrepaired_count + len
-          log_lines <- c(log_lines, sprintf(
-            "%s file=%s id=%s variable=%s status=unrepaired dates=%s..%s gap_days=%d reason=gap_exceeds_max_%d_days",
-            format(Sys.time(), "%Y-%m-%d %H:%M:%S"), basename(wth_file), id, var,
-            .weather_repair_date_label(dat$DATE[s]), .weather_repair_date_label(dat$DATE[e]),
-            len, max_gap_days
-          ))
+          dat[[var]][run$rows] <<- fill
+          repaired_count <- repaired_count + length_days
+          repaired_runs <- repaired_runs + 1L
+          note(var, "repaired", sprintf("%s fill_value=%.4f %s", where, fill,
+                                        .weather_repair_donor_note(dates, donors, window)))
         }
       }
     }
-
-    summary_rows[[length(summary_rows) + 1L]] <- data.frame(
+    data.frame(
       file = wth_file, id = id, variable = var,
       repaired_count = repaired_count, unrepaired_count = unrepaired_count,
       repaired_runs = repaired_runs,
       status = if (repaired_count > 0L) "repaired" else if (unrepaired_count > 0L) "unrepaired_missing" else "unchanged",
       stringsAsFactors = FALSE
     )
-  }
+  })
+  summary <- do.call(rbind, summary_rows)
 
   .weather_repair_log_lines(log_file, log_lines)
-
-  if (!dry_run && any(vapply(summary_rows, function(x) x$repaired_count > 0L, logical(1)))) {
-    .weather_repair_write_wth(wth_file, lines, header_idx, dat)
+  if (!dry_run && sum(summary$repaired_count) > 0L) {
+    .weather_repair_write_wth(wth_file, parsed$lines, parsed$header_idx, dat)
   }
-
-  do.call(rbind, summary_rows)
+  summary
 }
 
 #' Repair short missing-value gaps in DSSAT weather files
@@ -330,13 +467,16 @@ repair_weather_missing_values <- function(weather_dir,
 
 #' Repair short Tmax/Tmin inversion runs in one DSSAT weather file
 #'
-#' Rows where both temperatures are present but `TMIN > TMAX` are repaired only
-#' when the contiguous inversion run is no longer than `max_gap_days` and the
-#' full `window_days` before and after the run has valid, non-inverted
-#' temperatures. `TMAX` and `TMIN` are replaced independently using the mean of
-#' their respective neighboring values.
+#' Runs of days with `TMIN > TMAX` longer than `max_gap_days` calendar days are
+#' never changed: they point to a systematic error, such as exchanged columns.
+#' `method = "swap"` exchanges the two values of a day when they differ by at
+#' most `max_inversion_c`. `method = "neighbor"` replaces both with the means of
+#' the `window_days` calendar days before and after the run, which must all be
+#' present, physically possible and not inverted.
 #'
 #' @inheritParams repair_weather_file_missing_values
+#' @param method `"neighbor"` or `"swap"`.
+#' @param max_inversion_c Largest TMIN - TMAX difference that `"swap"` accepts.
 #' @return A data.frame summary with one row for the inspected file.
 repair_weather_file_temperature_inversions <- function(wth_file,
                                                        max_gap_days = 3L,
@@ -346,141 +486,86 @@ repair_weather_file_temperature_inversions <- function(wth_file,
                                                        method = c("neighbor", "swap"),
                                                        max_inversion_c = 2.0) {
   stopifnot(length(wth_file) == 1L)
-  if (!file.exists(wth_file)) stop(sprintf("Weather file not found: %s", wth_file), call. = FALSE)
   method <- match.arg(method)
-  max_gap_days <- as.integer(max_gap_days)
-  window_days <- as.integer(window_days)
+  limits <- .weather_repair_limits(max_gap_days, window_days)
+  window <- limits[["window_days"]]
   max_inversion_c <- as.numeric(max_inversion_c) # /* VERIFY: study-specific inversion threshold */
-  if (is.na(max_gap_days) || max_gap_days < 1L) stop("max_gap_days must be >= 1", call. = FALSE)
-  if (is.na(window_days) || window_days < 1L) stop("window_days must be >= 1", call. = FALSE)
   if (is.na(max_inversion_c) || max_inversion_c <= 0) stop("max_inversion_c must be positive", call. = FALSE)
 
-  lines <- readLines(wth_file, warn = FALSE)
-  header_idx <- .weather_repair_find_header(lines)
-  id <- tools::file_path_sans_ext(basename(wth_file))
-  if (is.na(header_idx) || header_idx >= length(lines)) {
-    msg <- sprintf("%s file=%s id=%s issue=TMIN_GT_TMAX status=skipped reason=no_DSSAT_weather_header",
-                   format(Sys.time(), "%Y-%m-%d %H:%M:%S"), basename(wth_file), id)
-    .weather_repair_log_lines(log_file, msg)
+  parsed <- .weather_repair_parse_wth(wth_file, log_file, issue = "TMIN_GT_TMAX")
+  id <- parsed$id
+  if (parsed$status != "ok") {
     return(data.frame(file = wth_file, id = id, issue = "TMIN_GT_TMAX",
                       repaired_count = 0L, unrepaired_count = 0L,
-                      repaired_runs = 0L, status = "skipped_no_header",
+                      repaired_runs = 0L, status = parsed$status,
                       stringsAsFactors = FALSE))
   }
-
-  data_lines <- lines[(header_idx + 1L):length(lines)]
-  data_lines <- data_lines[grepl("^\\s*\\d{5,7}\\s+", data_lines)]
-  if (!length(data_lines)) {
-    msg <- sprintf("%s file=%s id=%s issue=TMIN_GT_TMAX status=skipped reason=no_weather_rows",
-                   format(Sys.time(), "%Y-%m-%d %H:%M:%S"), basename(wth_file), id)
-    .weather_repair_log_lines(log_file, msg)
-    return(data.frame(file = wth_file, id = id, issue = "TMIN_GT_TMAX",
-                      repaired_count = 0L, unrepaired_count = 0L,
-                      repaired_runs = 0L, status = "skipped_no_rows",
-                      stringsAsFactors = FALSE))
-  }
-
-  dat <- .weather_repair_parse_daily_rows(data_lines)
-  original <- dat
-  inversion <- is.finite(original$TMAX) & is.finite(original$TMIN) &
-    !is.na(original$TMAX) & !is.na(original$TMIN) &
-    original$TMIN > original$TMAX
-  runs <- .weather_repair_runs(inversion)
-
+  dat <- parsed$dat
+  dates <- dat$..DATE_OBJ
+  day_order <- .weather_repair_date_order(dates)
+  tmax <- dat$TMAX
+  tmin <- dat$TMIN
+  inversion <- is.finite(tmax) & is.finite(tmin) & tmin > tmax
+  repaired_count <- unrepaired_count <- repaired_runs <- 0L
   log_lines <- character()
-  repaired_count <- 0L
-  unrepaired_count <- 0L
-  repaired_runs <- 0L
+  note <- function(status, first, last, days, detail) {
+    if (status == "repaired") repaired_count <<- repaired_count + days else
+      unrepaired_count <<- unrepaired_count + days
+    log_lines[length(log_lines) + 1L] <<- sprintf(
+      "%s file=%s id=%s issue=TMIN_GT_TMAX status=%s dates=%s..%s gap_days=%d %s",
+      format(Sys.time(), "%Y-%m-%d %H:%M:%S"), basename(wth_file), id, status, first, last, days, detail)
+  }
 
-  if (nrow(runs)) {
-    if (method == "swap") {
-      for (rr in seq_len(nrow(runs))) {
-        s <- runs$start[rr]; e <- runs$end[rr]
-        run_repaired <- 0L
-        for (idx in s:e) {
-          raw_tmax <- original$TMAX[idx]
-          raw_tmin <- original$TMIN[idx]
-          diff_t <- raw_tmin - raw_tmax
-          if (diff_t <= max_inversion_c) {
-            dat$TMAX[idx] <- raw_tmin
-            dat$TMIN[idx] <- raw_tmax
-            repaired_count <- repaired_count + 1L
-            run_repaired <- run_repaired + 1L
-            log_lines <- c(log_lines, sprintf(
-              "%s file=%s id=%s issue=TMIN_GT_TMAX status=repaired dates=%s gap_days=1 raw_TMAX=%.4f raw_TMIN=%.4f fill_TMAX=%.4f fill_TMIN=%.4f magnitude=%.4f method=swap max_inversion_c=%.2f",
-              format(Sys.time(), "%Y-%m-%d %H:%M:%S"), basename(wth_file), id,
-              .weather_repair_date_label(dat$DATE[idx]),
-              raw_tmax, raw_tmin, raw_tmin, raw_tmax, diff_t, max_inversion_c
-            ))
+  if (any(inversion) && is.null(day_order)) {
+    unrepaired_count <- sum(inversion)
+    log_lines <- sprintf("%s file=%s id=%s issue=TMIN_GT_TMAX status=unrepaired count=%d reason=invalid_or_duplicate_dates",
+                         format(Sys.time(), "%Y-%m-%d %H:%M:%S"), basename(wth_file), id, unrepaired_count)
+  } else if (any(inversion)) {
+    usable <- !inversion & .weather_repair_usable("TMAX", tmax) & .weather_repair_usable("TMIN", tmin)
+    for (run in .weather_repair_calendar_runs(inversion, dates, day_order)) {
+      days <- length(run$rows)
+      if (run$span > limits[["max_gap_days"]]) {
+        note("unrepaired", run$first, run$last, days,
+             sprintf("reason=gap_exceeds_max_%d_days", limits[["max_gap_days"]]))
+      } else if (method == "swap") {
+        swapped <- FALSE
+        for (row in run$rows) {
+          gap <- tmin[row] - tmax[row]
+          raw <- sprintf("raw_TMAX=%.4f raw_TMIN=%.4f", tmax[row], tmin[row])
+          if (gap <= max_inversion_c) {
+            dat$TMAX[row] <- tmin[row]
+            dat$TMIN[row] <- tmax[row]
+            swapped <- TRUE
+            note("repaired", dates[row], dates[row], 1L, sprintf(
+              "%s fill_TMAX=%.4f fill_TMIN=%.4f magnitude=%.4f method=swap max_inversion_c=%.2f",
+              raw, tmin[row], tmax[row], gap, max_inversion_c))
           } else {
-            unrepaired_count <- unrepaired_count + 1L
-            log_lines <- c(log_lines, sprintf(
-              "%s file=%s id=%s issue=TMIN_GT_TMAX status=unrepaired dates=%s gap_days=1 raw_TMAX=%.4f raw_TMIN=%.4f magnitude=%.4f reason=inversion_exceeds_max_%.2f_C",
-              format(Sys.time(), "%Y-%m-%d %H:%M:%S"), basename(wth_file), id,
-              .weather_repair_date_label(dat$DATE[idx]),
-              raw_tmax, raw_tmin, diff_t, max_inversion_c
-            ))
+            note("unrepaired", dates[row], dates[row], 1L, sprintf(
+              "%s magnitude=%.4f reason=inversion_exceeds_max_%.2f_C", raw, gap, max_inversion_c))
           }
         }
-        if (run_repaired > 0L) repaired_runs <- repaired_runs + 1L
-      }
-    } else {
-      for (rr in seq_len(nrow(runs))) {
-        s <- runs$start[rr]; e <- runs$end[rr]; len <- runs$length[rr]
-        if (len <= max_gap_days) {
-          neighbor_idx <- c((s - window_days):(s - 1L), (e + 1L):(e + window_days))
-          in_bounds <- all(neighbor_idx >= 1L & neighbor_idx <= nrow(original))
-          neighbor_tmax <- if (in_bounds) original$TMAX[neighbor_idx] else numeric()
-          neighbor_tmin <- if (in_bounds) original$TMIN[neighbor_idx] else numeric()
-          neighbor_ok <- in_bounds &&
-            all(is.finite(neighbor_tmax)) && all(is.finite(neighbor_tmin)) &&
-            !any(is.na(neighbor_tmax)) && !any(is.na(neighbor_tmin)) &&
-            all(neighbor_tmin <= neighbor_tmax)
-          if (neighbor_ok) {
-            fill_tmax <- mean(neighbor_tmax)
-            fill_tmin <- mean(neighbor_tmin)
-            dat$TMAX[s:e] <- fill_tmax
-            dat$TMIN[s:e] <- fill_tmin
-            repaired_count <- repaired_count + len
-            repaired_runs <- repaired_runs + 1L
-            log_lines <- c(log_lines, sprintf(
-              "%s file=%s id=%s issue=TMIN_GT_TMAX status=repaired dates=%s..%s gap_days=%d fill_TMAX=%.4f fill_TMIN=%.4f method=mean_%d_days_before_after neighbor_dates=%s..%s;%s..%s",
-              format(Sys.time(), "%Y-%m-%d %H:%M:%S"), basename(wth_file), id,
-              .weather_repair_date_label(dat$DATE[s]), .weather_repair_date_label(dat$DATE[e]),
-              len, fill_tmax, fill_tmin, window_days,
-              .weather_repair_date_label(dat$DATE[neighbor_idx[1]]),
-              .weather_repair_date_label(dat$DATE[neighbor_idx[window_days]]),
-              .weather_repair_date_label(dat$DATE[neighbor_idx[window_days + 1L]]),
-              .weather_repair_date_label(dat$DATE[neighbor_idx[length(neighbor_idx)]])
-            ))
-          } else {
-            unrepaired_count <- unrepaired_count + len
-            log_lines <- c(log_lines, sprintf(
-              "%s file=%s id=%s issue=TMIN_GT_TMAX status=unrepaired dates=%s..%s gap_days=%d reason=insufficient_%d_day_valid_temperature_neighbors",
-              format(Sys.time(), "%Y-%m-%d %H:%M:%S"), basename(wth_file), id,
-              .weather_repair_date_label(dat$DATE[s]), .weather_repair_date_label(dat$DATE[e]),
-              len, window_days
-            ))
-          }
+        if (swapped) repaired_runs <- repaired_runs + 1L
+      } else {
+        donors <- .weather_repair_donors(dates, run$first, run$last, window)
+        if (is.null(donors) || !all(usable[donors])) {
+          note("unrepaired", run$first, run$last, days,
+               sprintf("reason=insufficient_%d_day_valid_temperature_neighbors", window))
         } else {
-          unrepaired_count <- unrepaired_count + len
-          log_lines <- c(log_lines, sprintf(
-            "%s file=%s id=%s issue=TMIN_GT_TMAX status=unrepaired dates=%s..%s gap_days=%d reason=gap_exceeds_max_%d_days",
-            format(Sys.time(), "%Y-%m-%d %H:%M:%S"), basename(wth_file), id,
-            .weather_repair_date_label(dat$DATE[s]), .weather_repair_date_label(dat$DATE[e]),
-            len, max_gap_days
-          ))
+          dat$TMAX[run$rows] <- mean(tmax[donors])
+          dat$TMIN[run$rows] <- mean(tmin[donors])
+          repaired_runs <- repaired_runs + 1L
+          note("repaired", run$first, run$last, days, sprintf(
+            "fill_TMAX=%.4f fill_TMIN=%.4f %s", mean(tmax[donors]), mean(tmin[donors]),
+            .weather_repair_donor_note(dates, donors, window)))
         }
       }
     }
   }
 
   .weather_repair_log_lines(log_file, log_lines)
-
   if (!dry_run && repaired_count > 0L) {
-    .weather_repair_write_wth(wth_file, lines, header_idx, dat)
+    .weather_repair_write_wth(wth_file, parsed$lines, parsed$header_idx, dat)
   }
-
   data.frame(
     file = wth_file, id = id, issue = "TMIN_GT_TMAX",
     repaired_count = repaired_count, unrepaired_count = unrepaired_count,
@@ -552,8 +637,8 @@ repair_weather_temperature_inversions <- function(weather_dir,
 #'
 #' Missing calendar rows are repaired only when the contiguous missing-date run
 #' is no longer than `max_gap_days` and the full `window_days` before and after
-#' the run has finite values. Inserted rows receive the mean of neighboring
-#' values for each requested weather variable.
+#' the run has physically possible values. Inserted rows receive the mean of
+#' neighboring values for each requested weather variable.
 #'
 #' @inheritParams repair_weather_file_missing_values
 #' @return A data.frame summary with one row for the inspected file.
@@ -564,11 +649,9 @@ repair_weather_file_date_gaps <- function(wth_file,
                                           log_file = NULL,
                                           dry_run = FALSE) {
   stopifnot(length(wth_file) == 1L)
-  if (!file.exists(wth_file)) stop(sprintf("Weather file not found: %s", wth_file), call. = FALSE)
-  max_gap_days <- as.integer(max_gap_days)
-  window_days <- as.integer(window_days)
-  if (is.na(max_gap_days) || max_gap_days < 1L) stop("max_gap_days must be >= 1", call. = FALSE)
-  if (is.na(window_days) || window_days < 1L) stop("window_days must be >= 1", call. = FALSE)
+  limits <- .weather_repair_limits(max_gap_days, window_days)
+  max_gap_days <- limits[["max_gap_days"]]
+  window_days <- limits[["window_days"]]
 
   parsed <- .weather_repair_parse_wth(wth_file, log_file, issue = "DATE_GAP")
   id <- parsed$id
@@ -603,8 +686,8 @@ repair_weather_file_date_gaps <- function(wth_file,
                       stringsAsFactors = FALSE))
   }
 
-  variables <- intersect(toupper(as.character(variables)), .weather_repair_default_vars)
-  if (!length(variables)) variables <- .weather_repair_default_vars
+  variables <- .weather_repair_selected(variables, parsed$lines[parsed$header_idx])
+  code_digits <- nchar(dat$DATE[1])
   original_dates <- dat$..DATE_OBJ
   dat <- dat[order(dat$..DATE_OBJ), , drop = FALSE]
   row.names(dat) <- NULL
@@ -636,17 +719,15 @@ repair_weather_file_date_gaps <- function(wth_file,
         idx <- match(as.character(neighbor_dates), date_key)
         usable <- !any(is.na(idx))
         if (usable) {
-          usable <- all(vapply(variables, function(v) {
-            vals <- dat[[v]][idx]
-            all(is.finite(vals)) && !any(is.na(vals))
-          }, logical(1)))
+          usable <- all(vapply(variables, function(v) all(.weather_repair_usable(v, dat[[v]][idx])), logical(1)))
+          if (all(c("TMAX", "TMIN") %in% variables)) usable <- usable && all(dat$TMIN[idx] <= dat$TMAX[idx])
         }
         if (usable) {
           fill_values <- vapply(variables, function(v) mean(dat[[v]][idx]), numeric(1))
           for (d in seq(s_date, e_date, by = "day")) {
             d <- as.Date(d, origin = "1970-01-01")
             row <- as.list(stats::setNames(rep(NA_real_, length(.weather_repair_default_vars)), .weather_repair_default_vars))
-            row$DATE <- .weather_repair_code_from_date(d)
+            row$DATE <- .weather_repair_code_from_date(d, code_digits)
             row$..DATE_OBJ <- d
             for (v in names(fill_values)) row[[v]] <- fill_values[[v]]
             new_rows[[length(new_rows) + 1L]] <- as.data.frame(row, stringsAsFactors = FALSE)
@@ -840,6 +921,7 @@ audit_weather_file_quality <- function(wth_file,
     list("diurnal_range_extreme", "warning", is.finite(dat$TMAX) & is.finite(dat$TMIN) & (dat$TMAX - dat$TMIN > 45), "TMAX-TMIN>45C"),
     list("rain_negative", "error", is.finite(dat$RAIN) & dat$RAIN < 0, ""),
     list("rain_extreme", "warning", is.finite(dat$RAIN) & dat$RAIN > 500, "RAIN>500mm"),
+    list("srad_zero", "error", is.finite(dat$SRAD) & dat$SRAD == 0, "daily total of 0 is a data gap outside polar night"),
     list("srad_out_of_range", "warning", is.finite(dat$SRAD) & (dat$SRAD < 0 | dat$SRAD > 40), "bounds=0..40MJ/m2/day"),
     list("rh2m_out_of_range", "warning", is.finite(dat$RH2M) & (dat$RH2M < 0 | dat$RH2M > 100), "bounds=0..100%"),
     list("wind_out_of_range", "warning", is.finite(dat$WIND) & (dat$WIND < 0 | dat$WIND > 6480), "bounds=0..6480km/day (75m/s)"),

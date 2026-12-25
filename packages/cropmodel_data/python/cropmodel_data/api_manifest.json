@@ -134,6 +134,7 @@
   ],
   "cropmodel_data.soil_validation": [
     "soil_file_issue",
+    "soil_file_warning",
     "repair_soil_file_format",
     "rebuild_soil_files_from_mapping"
   ],

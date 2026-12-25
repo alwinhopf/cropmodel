@@ -170,6 +170,8 @@ deliberately bump the pin. Workflow: branch â†’ CI smoke tests â†’ mer
   finite layer fields, alignment, positive/increasing depths and the 19-layer
   limit. This is a **format check**, not a physiological-quality guarantee.
   The gridded driver uses it before model execution. It does not change files.
+  `soil_file_warning(path)` separately describes a saturation above the pore space
+  of the layer's bulk density, which DSSAT accepts.
 
 **Offline recovery, without new downloads.** Keep original caches as evidence.
 For SSURGO and gNATSGO, their existing layer mapping CSVs contain the properties
@@ -212,6 +214,8 @@ the current R session does not automatically reload edited package source.
   `repair_weather_temperature_inversions()`, and `audit_weather_quality()`.
   Repair functions support both neighbor averaging and bounded same-day swap
   (`method = "neighbor"` or `"swap"`, with `max_inversion_c = 2.0`);
+  `max_gap_days` limits both, and neighbours must be the calendar days next to the
+  gap (see the package README);
   the audit writes flag-only findings to CSV and appends notes to
   `weather_repair.log`. Provider `NA`/`NaN`/infinite values are normalized to
   DSSAT's numeric `-99` marker before writing, and the repair reader also accepts

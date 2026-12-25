@@ -14,6 +14,8 @@ from datetime import timedelta
 
 POLICY = 'physical-inputs-v2'
 MAX_RAIN_MM = 1000.0
+# Room for particle densities other than 2.65 g/cm3 and for rounding.
+PORE_SPACE_TOLERANCE = 0.05  # VERIFY: volume fraction above 1 - SBDM/2.65
 WEATHER = {'SRAD': (0, 60), 'TMAX': (-90, 60), 'TMIN': (-90, 60),
            'RAIN': (0, MAX_RAIN_MM), 'TDEW': (-100, 60), 'RH2M': (0, 100), 'WIND': (0, 8640)}
 SOIL = {'SBDM': (0, 2.65), 'SLOC': (0, 100), 'SLCL': (0, 100),
@@ -44,7 +46,10 @@ def _layers(path):
             yield i, profile, values, spans
 
 def audit_input_quality(path, kind):
-    """Return JSON-compatible findings without writing or repairing anything."""
+    """Return JSON-compatible findings without writing or repairing anything.
+
+    Findings of severity 'warning' do not make a file invalid.
+    """
     path = Path(path)
     issues = []
     def add(field, location, value, reason, severity='error'):
@@ -70,6 +75,7 @@ def audit_input_quality(path, kind):
                 if row.TDEW > row.TMAX:
                     add('TDEW', row['DATE'], row.TDEW, 'Dewpoint exceeds daily maximum temperature')
         elif kind == 'soil':
+            from .soil_hydraulics import pore_space
             from .soil_validation import soil_file_issue
             structural = soil_file_issue(path)
             if structural:
@@ -86,17 +92,22 @@ def audit_input_quality(path, kind):
                 clay, silt = row.get('SLCL', -99), row.get('SLSI', -99)
                 if clay >= 0 and silt >= 0 and clay+silt > 100:
                     add('TEXTURE', location, clay+silt, 'Clay + silt exceeds 100%; implied sand is negative')
+                pores = pore_space(row.get('SBDM', -99))
+                if row['SSAT'] > pores + PORE_SPACE_TOLERANCE:
+                    add('SSAT', location, row['SSAT'], f'Saturation exceeds the {pores:.3f} pore space of SBDM {row["SBDM"]:g}', 'warning')
         else:
             raise ValueError('kind must be weather or soil')
     except (ValueError, TypeError, KeyError, OSError) as exc:
         add('FORMAT', 'file', '', str(exc))
-    return dict(policy=POLICY, path=str(path), sha256=_hash(path), valid=not issues, issues=issues)
+    valid = not any(issue['severity'] == 'error' for issue in issues)
+    return dict(policy=POLICY, path=str(path), sha256=_hash(path), valid=valid, issues=issues)
 
 def repair_input_quality(path, kind, output_path=None, max_gap_days=3, repair_rain=False,
                          policy=None, in_place=False, dry_run=False):
     """Write a separate repaired candidate and before/after audit, never the source.
 
-    Weather uses bounded calendar-adjacent valid donors. Soil permits only tiny
+    Weather uses bounded calendar-adjacent valid donors; temperature pairs are
+    swapped only in runs of at most ``max_gap_days`` days. Soil permits only tiny
     texture rounding excess (<=0.2 percentage points); larger errors need source
     recovery. No clipping of extreme observations or invented soil properties.
     Remaining errors are returned explicitly; candidate is not approved for use.
@@ -127,10 +138,12 @@ def repair_input_quality(path, kind, output_path=None, max_gap_days=3, repair_ra
             dates = data['_DATE_OBJ'].tolist()
             if any(d is None for d in dates) or any(b-a != timedelta(days=1) for a,b in zip(dates, dates[1:])):
                 raise ValueError('Repair date coverage separately before value repair')
-            for i, row in data.iterrows():
-                if 0 < row.TMIN-row.TMAX <= 2 and not _bad(row.TMIN, WEATHER['TMIN']) and not _bad(row.TMAX, WEATHER['TMAX']):
-                    data.loc[i, ['TMAX','TMIN']] = [row.TMIN,row.TMAX]
-                    changes.append(dict(field='TMAX/TMIN',location=str(row.DATE),old=[row.TMAX,row.TMIN],new=[row.TMIN,row.TMAX],method='swap_inversion_le_2C'))
+            # A longer run points to a systematic error, such as exchanged columns.
+            for start, end, length in _missing_runs((data.TMIN > data.TMAX).to_numpy()):
+                for i, row in data.loc[start:end].iterrows() if length <= max_gap_days else ():
+                    if row.TMIN-row.TMAX <= 2 and not _bad(row.TMIN, WEATHER['TMIN']) and not _bad(row.TMAX, WEATHER['TMAX']):
+                        data.loc[i, ['TMAX','TMIN']] = [row.TMIN,row.TMAX]
+                        changes.append(dict(field='TMAX/TMIN',location=str(row.DATE),old=[row.TMAX,row.TMIN],new=[row.TMIN,row.TMAX],method='swap_inversion_le_2C'))
             for name, bounds in WEATHER.items():
                 if name == 'RAIN' and not repair_rain:
                     continue

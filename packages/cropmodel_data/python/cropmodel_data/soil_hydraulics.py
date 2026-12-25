@@ -18,6 +18,7 @@ from .config import get_config_value
 
 FIELDS = ("SLLL", "SDUL", "SSAT")
 CM_PER_KPA = 100000.0 / (1000.0 * 9.80665)  # rho_water=1000 kg/m3, standard gravity
+PARTICLE_DENSITY = 2.65  # g/cm3; DSSAT derives pore space from SBDM with the same value
 
 
 def number(value):
@@ -110,6 +111,27 @@ def saxton_rawls(sand_pct, clay_pct, om_pct, *, policy=None, coefficient="publis
         ll = max(ll, .02)
         dul = max(dul, ll+.04)
     return dict(SLLL=ll, SDUL=dul, SSAT=dul + 1.636*ts - .107 - .097*S + .043)
+
+
+def pore_space(bulk_density):
+    """Pore volume fraction 1 - BD/2.65, or NaN without a usable density."""
+    density = number(bulk_density)
+    return 1 - density/PARTICLE_DENSITY if 0 < density < PARTICLE_DENSITY else math.nan
+
+
+def density_limited(estimates, bulk_density):
+    """Limit Saxton-Rawls estimates to the pore space of the layer's own density.
+
+    The regression assumes a soil at its normal density. In a denser layer,
+    saturation is 1 - BD/2.65 and the 33-kPa content falls by 0.2 of the change
+    in saturation (Saxton & Rawls 2006, density adjustment). Estimates are never
+    raised, and an unknown density leaves them unchanged.
+    """
+    pores = pore_space(bulk_density)
+    excess = estimates["SSAT"] - pores
+    if not excess > 0:
+        return dict(estimates)
+    return dict(estimates, SDUL=estimates["SDUL"] - .2*excess, SSAT=pores)
 
 
 def validate_limits(values):
@@ -208,7 +230,9 @@ def resolve_layer(row, *, policy=None, supplied_units="fraction", supplied_basis
             raise ValueError("Saxton-Rawls supplies 33-kPa DUL, not 10-kPa DUL")
         sand, clay, om = row.get("sand"), row.get("clay"), number(row.get("soc_pct"))*1.724
         raw = saxton_rawls(sand, clay, om, policy="strict")
-        estimated = saxton_rawls(sand, clay, om, policy=policy) if policy == "legacy" else raw
+        normal = saxton_rawls(sand, clay, om, policy=policy) if policy == "legacy" else raw
+        # A supplied saturation already states the pore space, so leave SDUL alone then.
+        estimated = density_limited(normal, row.get("bdod")) if "SSAT" in missing else normal
         for field in missing:
             out[field] = water_fraction(estimated[field], "fraction", "fine_earth", cf)
             records[field] = dict(method="saxton_rawls_2006", coefficient="published", input_basis="fine_earth",
@@ -217,6 +241,15 @@ def resolve_layer(row, *, policy=None, supplied_units="fraction", supplied_basis
                                   oc_to_om=1.724, outside_domain=om>8 or number(clay)>60 or
                                   (math.isfinite(number(row.get("bdod"))) and not 1 <= number(row.get("bdod")) <= 1.8),
                                   coarse_fragments_pct=number(cf))
+        if estimated["SSAT"] < normal["SSAT"]:
+            if policy == "legacy":
+                # Supplied field capacity can reach the pore space. Keep the
+                # library's 0.04 gaps then, but never exceed the plain estimate.
+                if "SDUL" in missing:
+                    out["SDUL"] = max(out["SDUL"], out["SLLL"]+.04)
+                out["SSAT"] = min(water_fraction(normal["SSAT"], "fraction", "fine_earth", cf),
+                                  max(out["SSAT"], out["SDUL"]+.04))
+            records["SSAT"].update(bulk_density=number(row.get("bdod")), pore_space=estimated["SSAT"])
     validate_limits(out)
     for field in FIELDS:
         records[field]["value"] = out[field]

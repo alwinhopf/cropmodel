@@ -68,6 +68,27 @@ soil_saxton_rawls <- function(sand_pct, clay_pct, om_pct, policy = NULL, coeffic
   list(SLLL = ll, SDUL = dul, SSAT = dul + 1.636*ts - .107 - .097*S + .043)
 }
 
+# Pore volume fraction 1 - BD/2.65 (the particle density DSSAT uses), or NA
+# without a usable density.
+soil_pore_space <- function(bulk_density) {
+  density <- soil_hydraulic_number(bulk_density)
+  if (is.finite(density) && density > 0 && density < 2.65) 1 - density/2.65 else NA_real_
+}
+
+# Limit Saxton-Rawls estimates to the pore space of the layer's own density.
+# The regression assumes a soil at its normal density. In a denser layer,
+# saturation is 1 - BD/2.65 and the 33-kPa content falls by 0.2 of the change in
+# saturation (Saxton & Rawls 2006, density adjustment). Estimates are never
+# raised, and an unknown density leaves them unchanged.
+soil_density_limited <- function(estimates, bulk_density) {
+  pores <- soil_pore_space(bulk_density)
+  excess <- estimates$SSAT - pores
+  if (is.na(excess) || excess <= 0) return(estimates)
+  estimates$SDUL <- estimates$SDUL - .2*excess
+  estimates$SSAT <- pores
+  estimates
+}
+
 soil_validate_limits <- function(values) {
   v <- vapply(values[c("SLLL", "SDUL", "SSAT")], soil_hydraulic_number, numeric(1))
   if (any(!is.finite(v)) || !(0 < v[1] && v[1] < v[2] && v[2] < v[3] && v[3] <= 1))
@@ -142,7 +163,9 @@ soil_resolve_layer <- function(row, policy = NULL, supplied_units = "fraction", 
     if ("SDUL" %in% missing && dul_kpa != 33) stop("Saxton-Rawls supplies 33-kPa DUL, not 10-kPa DUL")
     om <- soil_hydraulic_number(row$soc_pct) * 1.724
     raw <- soil_saxton_rawls(row$sand, row$clay, om, policy = "strict")
-    est <- if (policy == "legacy") soil_saxton_rawls(row$sand, row$clay, om, policy = policy) else raw
+    normal <- if (policy == "legacy") soil_saxton_rawls(row$sand, row$clay, om, policy = policy) else raw
+    # A supplied saturation already states the pore space, so leave SDUL alone then.
+    est <- if ("SSAT" %in% missing) soil_density_limited(normal, row$bdod) else normal
     for (field in missing) {
       out[[field]] <- soil_water_fraction(est[[field]], "fraction", "fine_earth", cf)
       records[[field]] <- list(method = "saxton_rawls_2006", coefficient = "published", input_basis = "fine_earth",
@@ -150,6 +173,16 @@ soil_resolve_layer <- function(row, policy = NULL, supplied_units = "fraction", 
         clay_pct = soil_hydraulic_number(row$clay), om_pct = om, oc_to_om = 1.724,
         outside_domain = om > 8 || soil_hydraulic_number(row$clay) > 60 ||
           (is.finite(soil_hydraulic_number(row$bdod)) && (soil_hydraulic_number(row$bdod) < 1 || soil_hydraulic_number(row$bdod) > 1.8)), coarse_fragments_pct = soil_hydraulic_number(cf))
+    }
+    if (est$SSAT < normal$SSAT) {
+      if (policy == "legacy") {
+        # Supplied field capacity can reach the pore space. Keep the library's
+        # 0.04 gaps then, but never exceed the plain estimate.
+        if ("SDUL" %in% missing) out$SDUL <- max(out$SDUL, out$SLLL + .04)
+        out$SSAT <- min(soil_water_fraction(normal$SSAT, "fraction", "fine_earth", cf), max(out$SSAT, out$SDUL + .04))
+      }
+      records$SSAT$bulk_density <- soil_hydraulic_number(row$bdod)
+      records$SSAT$pore_space <- est$SSAT
     }
   }
   soil_validate_limits(out)

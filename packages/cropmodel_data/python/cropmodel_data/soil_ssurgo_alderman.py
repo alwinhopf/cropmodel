@@ -112,25 +112,25 @@ def _ptf_saxton_slll(silt, clay, soc, bd, cf) -> float:
 
 def _ptf_saxton_sdul(silt, clay, soc, bd, cf) -> float:
     # NRCS fragvol is already a volume fraction; do not convert mass to volume.
-    from .soil_hydraulics import saxton_rawls, number
+    from .soil_hydraulics import density_limited, saxton_rawls, number
     if not all(math.isfinite(number(v)) for v in (silt, clay, soc, cf)):
         return math.nan
     if not 0 <= cf < 1:
         raise ValueError("Coarse-fragment volume fraction must be in [0,1)")
-    result = saxton_rawls(100-silt-clay, clay, soc*1.72,
-                         policy="strict", coefficient="alderman_legacy")
+    result = density_limited(saxton_rawls(100-silt-clay, clay, soc*1.72,
+                                          policy="strict", coefficient="alderman_legacy"), bd)
     return result["SDUL"] * (1-cf)
 
 
 def _ptf_saxton_ssat(silt, clay, soc, bd, cf) -> float:
     # NRCS fragvol is already a volume fraction; do not convert mass to volume.
-    from .soil_hydraulics import saxton_rawls, number
+    from .soil_hydraulics import density_limited, saxton_rawls, number
     if not all(math.isfinite(number(v)) for v in (silt, clay, soc, cf)):
         return math.nan
     if not 0 <= cf < 1:
         raise ValueError("Coarse-fragment volume fraction must be in [0,1)")
-    result = saxton_rawls(100-silt-clay, clay, soc*1.72,
-                         policy="strict", coefficient="alderman_legacy")
+    result = density_limited(saxton_rawls(100-silt-clay, clay, soc*1.72,
+                                          policy="strict", coefficient="alderman_legacy"), bd)
     return result["SSAT"] * (1-cf)
 
 

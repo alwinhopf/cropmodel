@@ -66,6 +66,7 @@ _EXPORTS = {
     "is_wth_valid": "weather_validation",
     "repair_soil_file_format": "soil_validation",
     "soil_file_issue": "soil_validation",
+    "soil_file_warning": "soil_validation",
     "rebuild_soil_files_from_mapping": "soil_validation",
     "setup_cds_credentials": "credentials",
     "era5land_set_cds_key": "credentials",

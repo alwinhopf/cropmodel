@@ -1,7 +1,10 @@
+import json
+import re
 import sys
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 def test_zero_radiation_uses_adjacent_days_and_can_be_excluded(tmp_path):
     from cropmodel_data.weather_repair import repair_weather_file_missing_values
@@ -192,3 +195,53 @@ def test_malformed_weather_row_is_not_silently_dropped():
     from cropmodel_data.weather_repair import _parse_daily_rows
     with pytest.raises(ValueError, match="Malformed"):
         _parse_daily_rows(["1984001 broken"])
+
+
+_CASES = json.loads((ROOT / "tests/fixtures/weather_repair_cases.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", _CASES, ids=[case["name"] for case in _CASES])
+def test_shared_repair_cases(tmp_path, case):
+    """The same cases run in tests/testthat/test_weather_repair.R."""
+    from cropmodel_data import weather_repair
+    wth = tmp_path / "00000001.WTH"
+    log = tmp_path / "repair.log"
+    wth.write_text("\n".join(["$WEATHER DATA: TEST", case["header"], *case["rows"]]) + "\n", encoding="utf-8")
+    original = wth.read_bytes()
+    repair = getattr(weather_repair, f"repair_weather_file_{case['function']}")
+    summary = repair(wth, log_file=log, **case.get("args", {}))
+    assert summary["repaired_count"].sum() == case["repaired"]
+    assert summary["unrepaired_count"].sum() == case["unrepaired"]
+    assert log.read_text(encoding="utf-8").count("status=unrepaired") == (case["unrepaired"] > 0)
+    if case["expected"] is None:
+        assert wth.read_bytes() == original
+    else:
+        assert wth.read_text(encoding="utf-8").splitlines()[2:] == case["expected"]
+
+
+def test_physical_limits_match_the_r_twin():
+    from cropmodel_data.input_quality import WEATHER
+    source = (ROOT / "R/cropmodeldata/R/weather_repair.R").read_text(encoding="utf-8")
+    block = source.split(".weather_repair_bounds <- list(")[1].split("))")[0] + ")"
+    limits = {name: (float(low), float(high))
+              for name, low, high in re.findall(r"(\w+) = c\((-?[\d.]+), (-?[\d.]+)\)", block)}
+    assert limits == {name: tuple(map(float, bounds)) for name, bounds in WEATHER.items()}
+
+
+def test_layouts_without_a_daily_table_are_reported(tmp_path):
+    from cropmodel_data.weather_repair import repair_weather_file_missing_values
+    wth = tmp_path / "x.WTH"
+    wth.write_text("@ INSI  LAT\n TEST  1.0\n", encoding="utf-8")
+    assert repair_weather_file_missing_values(wth).loc[0, "status"] == "skipped_no_header"
+    wth.write_text("@DATE  SRAD\n82001   5.0\n@DATE  RAIN\n82001   1.0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="more than one daily table"):
+        repair_weather_file_missing_values(wth)
+
+
+def test_quality_repair_leaves_long_inversion_runs(tmp_path):
+    from cropmodel_data.input_quality import repair_input_quality
+    wth = tmp_path / "x.WTH"
+    case = next(c for c in _CASES if c["name"] == "swap leaves a long run alone")
+    wth.write_text("\n".join([case["header"], *case["rows"]]) + "\n", encoding="utf-8")
+    result = repair_input_quality(wth, "weather", tmp_path / "fixed.WTH")
+    assert not result["changes"] and not result["after"]["valid"]

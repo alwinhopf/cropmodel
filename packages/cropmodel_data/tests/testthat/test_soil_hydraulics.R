@@ -130,3 +130,55 @@ testthat::test_that("Alderman caps upper retention limits and keeps Oa or non-be
   testthat::expect_lte(layers$SLCL[1] + layers$SLSI[1], 100.0 + 1e-6)
   testthat::expect_equal(layers$SLCF[3], 99)
 })
+testthat::test_that("estimated saturation stays within the pore space of the layer", {
+  # The same values are checked in tests/test_soil_hydraulics.py.
+  wet <- list(sand=24.7,clay=25.05,soc_pct=14.5/1.724,SLLL=.2845,SDUL=.3724)
+  testthat::expect_warning(plain <- soil_resolve_layer(wet),"development domain")
+  testthat::expect_equal(plain$SSAT,.7980767336,tolerance=1e-9)
+  result <- suppressWarnings(soil_resolve_layer(c(wet,bdod=1.24)))
+  testthat::expect_equal(result$SSAT,1-1.24/2.65)
+  testthat::expect_equal(c(result$SLLL,result$SDUL),c(.2845,.3724))
+  record <- jsonlite::fromJSON(result$hydraulic_provenance)$SSAT
+  testthat::expect_equal(record$pore_space,1-1.24/2.65)
+  testthat::expect_equal(record$bulk_density,1.24)
+})
+testthat::test_that("density adjusts estimated field capacity and scales fragments", {
+  fields <- c("SLLL","SDUL","SSAT")
+  loam <- list(sand=40,clay=20,soc_pct=2/1.724)
+  plain <- soil_resolve_layer(loam)
+  dense <- soil_resolve_layer(c(loam,bdod=1.7))
+  pores <- 1-1.7/2.65
+  testthat::expect_equal(dense$SSAT,pores)
+  testthat::expect_equal(dense$SDUL,plain$SDUL-.2*(plain$SSAT-pores))
+  testthat::expect_equal(dense$SLLL,plain$SLLL)
+  stony <- soil_resolve_layer(c(loam,bdod=1.7,cfvo=30))
+  testthat::expect_equal(unlist(stony[fields]),.7*unlist(dense[fields]))
+  testthat::expect_equal(soil_resolve_layer(c(loam,bdod=1))$SSAT,plain$SSAT)
+  testthat::expect_equal(soil_resolve_layer(c(loam,bdod=1.7,SSAT=.6))[fields[2:3]],list(SDUL=plain$SDUL,SSAT=.6))
+  row <- list(sand=30,clay=30,soc_pct=1/1.724,SLLL=.2,SDUL=.36,bdod=1.75)
+  testthat::expect_equal(soil_resolve_layer(row,"legacy")$SSAT,.40)
+  testthat::expect_error(soil_resolve_layer(row,"strict"),"require")
+})
+testthat::test_that("USDA and Alderman estimates use the same density limit", {
+  row <- data.frame(sand_pct=24.7,clay_pct=25.05,om_pct=14.5,bulk_density=1.24,
+                    wtenthbar_r=NA_real_,wthirdbar_r=37.24,wfifteenbar_r=28.45)
+  result <- suppressWarnings(soil_usda_hydraulics(row))
+  testthat::expect_equal(result$SSAT,1-1.24/2.65)
+  testthat::expect_equal(result$SSKS,soil_saxton_conductivity(1-1.24/2.65,.3724,.2845))
+  testthat::expect_equal(soil_ptf_saxton_ssat(40,20,2/1.72,1.7,.3),.7*(1-1.7/2.65))
+  testthat::expect_lt(soil_ptf_saxton_sdul(40,20,2/1.72,1.7,0),soil_ptf_saxton_sdul(40,20,2/1.72,1.4,0))
+})
+testthat::test_that("existing profiles with impossible saturation are flagged", {
+  path <- tempfile(fileext=".SOL")
+  text <- c("*SOILS: test","","*00000170    SSURGO      -99      20 SSURGO profile",
+    "@  SLB  SLMH  SLLL  SDUL  SSAT  SRGF  SSKS  SBDM  SLOC  SLCL  SLSI  SLCF",
+    "     5   -99  .284  .372  .798  1.00 15.81  1.24  8.41  25.1  50.2   -99",
+    "    20   -99  .284  .372  .580  1.00 15.81  1.24  8.41  25.1  50.2   -99")
+  writeLines(text,path)
+  testthat::expect_null(soil_file_issue(path))
+  testthat::expect_equal(soil_file_warning(path),
+    "saturation 0.798 exceeds the 0.532 pore space of bulk density 1.24 at 5 cm")
+  writeLines(sub(".798",".581",text,fixed=TRUE),path)
+  testthat::expect_null(soil_file_warning(path))
+  testthat::expect_null(soil_file_warning(tempfile()))
+})
