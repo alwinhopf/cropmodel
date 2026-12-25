@@ -771,9 +771,14 @@ def run_dssat(run_dir: str, exe: str, run_mode_flag: str = "A",
             fh.write(output.rstrip() + "\n")
     if result.returncode != 0:
         tail = " | ".join(output.splitlines()[-12:]) if output else "<no stdout/stderr captured>"
+        try:
+            from cropmodel_data.discovery import dssat_path_issue
+            hint = dssat_path_issue(exe_path, run_dir)
+        except (ImportError, OSError):
+            hint = None
         raise RuntimeError(
             f"DSSAT exited with status {result.returncode} in mode {run_mode_flag} "
-            f"using {arg}. Log: {log_path}. Tail: {tail}"
+            f"using {arg}. Log: {log_path}. Tail: {tail}" + (f". Possible cause: {hint}" if hint else "")
         )
 
 

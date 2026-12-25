@@ -153,6 +153,14 @@ def test_run_dssat_raises_on_nonzero_exit(tmp_path):
     assert "fake dssat stdout" in (tmp_path / "dssat_B_stdout_stderr.log").read_text(encoding="utf-8")
 
 
+def test_run_dssat_failure_names_an_installation_path_that_is_too_long(tmp_path):
+    exe = _fake_dssat_exe(tmp_path, exit_code=2)
+    profile = "DSSATPRO.V48" if os.name == "nt" else "DSSATPRO.L48"
+    (tmp_path / profile).write_text(f"STD // /{'x' * 70}\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Possible cause: DSSAT may stop with an array error"):
+        run_dssat(str(tmp_path), str(exe), "B")
+
+
 def test_experiment_run_uses_batch_mode_to_honour_treatment_selection(tmp_path, monkeypatch):
     """Mode A ignores DSSBatch.V48 and runs every FileX treatment. Experiment
     selection must therefore invoke mode B, as the R engine does."""

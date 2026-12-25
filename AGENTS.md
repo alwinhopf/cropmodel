@@ -59,6 +59,9 @@ function names and behavior. Parity is a contract, not a nicety:
   enough; the per-day growth/water/N files dwarf it). Watch free disk.
 - DSSAT FileX experiment names must be **8 characters** before the extension
   (e.g. `UFJA1803.BCX`); longer base names fail with "File not found".
+- Keep the DSSAT install folder at **51 characters or fewer**. DSSAT reads 80 columns
+  per line of its `DSSATPRO` file and cuts longer paths and model names off;
+  `cropmodel_data.dssat_path_issue(exe)` names the entry.
 - **`DSSBatch.V48` formatting:** The FileX path must start at column 1 (no leading
   spaces). A leading space causes Fortran `CSM.for` substring indexing crashes.
 - **Fixed-width DSSAT file formats:** `.WTH`, `.SOL`, `.CUL`, `.ECO`, `.SPE` files

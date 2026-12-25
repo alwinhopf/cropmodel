@@ -102,6 +102,7 @@ _EXPORTS = {
     "process_soils_lucas": "soil_lucas",
     "find_rscript": "discovery",
     "find_dssat": "discovery",
+    "dssat_path_issue": "discovery",
     "find_mpi_runner": "discovery",
     "extraterrestrial_radiation": "weather_solar",
     "estimate_srad_bristow_campbell": "weather_solar",

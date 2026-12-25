@@ -6,6 +6,7 @@ to avoid bare executable invocations in subprocesses.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -13,7 +14,7 @@ from typing import Optional, Union
 
 PathLike = Union[str, os.PathLike]
 
-__all__ = ["find_rscript", "find_dssat", "find_mpi_runner"]
+__all__ = ["find_rscript", "find_dssat", "find_mpi_runner", "dssat_path_issue"]
 
 
 def _is_executable_file(path: str) -> bool:
@@ -203,4 +204,47 @@ def find_mpi_runner(explicit: Optional[PathLike] = None) -> Optional[str]:
         if resolved:
             return resolved
 
+    return None
+
+
+def dssat_path_issue(exe: PathLike, run_dir: Optional[PathLike] = None) -> Optional[str]:
+    """Explain why DSSAT cannot hold an installation path, or return None.
+
+    DSSAT reads 80 columns per line of its DSSATPRO file. Longer folders are cut
+    off, and so are the crop models named at the end of a line. It also reads 13
+    characters behind each folder of an 80-character variable, which stops builds
+    that check array bounds (DSSAT's own CMake build does) with an unrelated
+    Fortran error. An installation folder of up to 51 characters avoids all of
+    this. The file in `run_dir` counts first, then the one beside `exe`.
+    """
+    home = os.path.dirname(os.path.abspath(os.fspath(exe)))
+    name = "DSSATPRO.V48" if sys.platform == "win32" else "DSSATPRO.L48"
+    local = run_dir is not None and os.path.isfile(os.path.join(os.fspath(run_dir), name))
+    profile = os.path.join(os.fspath(run_dir) if local else home, name)
+    if not os.path.isfile(profile):
+        return None
+    advice = "Install DSSAT in a shorter path."
+    if not local and len(home) > 89:
+        return f"DSSAT cannot open {name} in {home}: it keeps 89 of these {len(home)} characters. {advice}"
+    with open(profile, encoding="utf-8", errors="replace") as handle:
+        lines = handle.read().splitlines()
+    for line in lines:
+        # Genotype, pest, standard data, soil and weather folders.
+        entry = re.match(r"(CRD|PSD|STD|SLD|WED)\s+(//|[A-Za-z]:)?\s*(\S.*?)\s*$", line)
+        if not entry:
+            continue
+        code, drive, folder = entry[1], entry[2] or "", entry[3].rstrip("/\\")
+        where = f"{drive if drive != '//' else ''}{folder} ({code} in {profile})"
+        if re.search(r"\s", folder):
+            return f"DSSAT cannot use {where}: it stops reading a folder at the first space. Use a path without spaces."
+        if entry.start(3) + len(folder) > 80:
+            return (f"DSSAT cannot use {where}: it keeps {80 - entry.start(3)} characters of a folder "
+                    f"and this one has {len(folder)}. {advice}")
+        if len(drive + folder) > 66:
+            return (f"DSSAT may stop with an array error at {where}: builds that check array bounds "
+                    f"need at most {66 - len(drive)} characters and this folder has {len(folder)}. {advice}")
+    cut = [line[1:3] for line in lines if re.match(r"M\w\w\s", line) and len(line.rstrip()) > 80]
+    if cut:
+        return (f"DSSAT may not find the default model for {len(cut)} crop(s) such as {cut[0]} in {profile}: "
+                f"it reads 80 columns of a line and the model name ends beyond that. {advice}")
     return None

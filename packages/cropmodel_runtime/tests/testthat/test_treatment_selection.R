@@ -131,3 +131,16 @@ test_that("file helpers match the Python public surface", {
   expect_error(write_sequence_phase_file(source, target, 9L, 1L),
                "No sequence treatment row")
 })
+
+test_that("a failed DSSAT run names an installation path that is too long", {
+  skip_on_os("windows")
+  skip_if_not_installed("cropmodeldata")
+  run <- tempfile("run"); dir.create(run)
+  on.exit(unlink(run, recursive = TRUE), add = TRUE)
+  exe <- file.path(run, "fake_dssat")
+  writeLines(c("#!/bin/sh", "echo fake dssat stdout", "exit 2"), exe)
+  Sys.chmod(exe, "0755")
+  expect_error(run_dssat(run, exe, "B"), "status 2.*fake dssat stdout$")
+  writeLines(paste0("STD // /", strrep("x", 70)), file.path(run, "DSSATPRO.L48"))
+  expect_error(run_dssat(run, exe, "B"), "Possible cause: DSSAT may stop with an array error")
+})

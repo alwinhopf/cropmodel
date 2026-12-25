@@ -937,7 +937,7 @@ sys.path.insert(0, PY_SCRIPTS_DIR)
 
 # Use the installed monorepo packages.
 try:
-    from cropmodel_data import repair_input_quality, soil_file_issue, soil_file_warning
+    from cropmodel_data import dssat_path_issue, repair_input_quality, soil_file_issue, soil_file_warning
 except ImportError as exc:
     raise ImportError(
         "This driver requires the fixed-column soil preflight in the updated cropmodel_data package. "
@@ -1345,6 +1345,11 @@ def remove_unresolvable_point_ids(cache_path: str, ids_to_remove) -> bool:
 
 
 if __name__ == '__main__':
+    # Say this before hours of downloads; DSSAT's own message does not name the path.
+    _path_issue = None if DOWNLOAD_ONLY or ZIP_FOR_HPC else dssat_path_issue(DSSAT_EXE_PATH)
+    if _path_issue:
+        print(f"WARNING: {_path_issue}")
+
     # =============================================================================
     # STEP 0 - CREATE / LOAD GRID POINTS
     # =============================================================================

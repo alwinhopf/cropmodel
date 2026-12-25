@@ -60,6 +60,7 @@
   "cropmodel_data.discovery": [
     "find_rscript",
     "find_dssat",
+    "dssat_path_issue",
     "find_mpi_runner"
   ],
   "cropmodel_data.credentials": [

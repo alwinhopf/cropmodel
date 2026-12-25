@@ -203,3 +203,52 @@ find_python <- function(explicit = NULL) {
 
   NULL
 }
+
+#' Explain why DSSAT cannot hold an installation path
+#'
+#' DSSAT reads 80 columns per line of its DSSATPRO file. Longer folders are cut
+#' off, and so are the crop models named at the end of a line. It also reads 13
+#' characters behind each folder of an 80-character variable, which stops builds
+#' that check array bounds (DSSAT's own CMake build does) with an unrelated
+#' Fortran error. An installation folder of up to 51 characters avoids all of
+#' this. The file in `run_dir` counts first, then the one beside `exe`.
+#'
+#' @param exe Path to the DSSAT executable.
+#' @param run_dir Optional run folder.
+#' @return A message, or NULL when no problem is found.
+#' @export
+dssat_path_issue <- function(exe, run_dir = NULL) {
+  home <- dirname(normalizePath(as.character(exe)[1], winslash = "/", mustWork = FALSE))
+  name <- if (.Platform$OS.type == "windows") "DSSATPRO.V48" else "DSSATPRO.L48"
+  local <- !is.null(run_dir) && file.exists(file.path(run_dir, name))
+  profile <- file.path(if (local) run_dir else home, name)
+  if (!file.exists(profile)) return(NULL)
+  advice <- "Install DSSAT in a shorter path."
+  if (!local && nchar(home) > 89L)
+    return(sprintf("DSSAT cannot open %s in %s: it keeps 89 of these %d characters. %s", name, home, nchar(home), advice))
+  # Genotype, pest, standard data, soil and weather folders.
+  pattern <- "^(CRD|PSD|STD|SLD|WED)(\\s+)(//|[A-Za-z]:)?(\\s*)(\\S.*?)\\s*$"
+  lines <- readLines(profile, warn = FALSE, encoding = "UTF-8")
+  for (entry in regmatches(lines, regexec(pattern, lines, perl = TRUE))) {
+    if (!length(entry)) next
+    drive <- entry[4]
+    folder <- sub("[/\\\\]+$", "", entry[6])
+    start <- sum(nchar(entry[2:5]))
+    where <- sprintf("%s%s (%s in %s)", if (drive == "//") "" else drive, folder, entry[2], profile)
+    if (grepl("\\s", folder))
+      return(sprintf("DSSAT cannot use %s: it stops reading a folder at the first space. Use a path without spaces.", where))
+    if (start + nchar(folder) > 80L)
+      return(sprintf("DSSAT cannot use %s: it keeps %d characters of a folder and this one has %d. %s",
+                     where, 80L - start, nchar(folder), advice))
+    if (nchar(drive) + nchar(folder) > 66L)
+      return(sprintf(paste("DSSAT may stop with an array error at %s: builds that check array bounds",
+                           "need at most %d characters and this folder has %d. %s"),
+                     where, 66L - nchar(drive), nchar(folder), advice))
+  }
+  cut <- substr(lines[grepl("^M\\w\\w\\s", lines) & nchar(trimws(lines, "right")) > 80L], 2L, 3L)
+  if (length(cut))
+    return(sprintf(paste("DSSAT may not find the default model for %d crop(s) such as %s in %s:",
+                         "it reads 80 columns of a line and the model name ends beyond that. %s"),
+                   length(cut), cut[1], profile, advice))
+  NULL
+}

@@ -928,11 +928,14 @@ message(sprintf("Using landcover helper scripts from: %s", SCRIPT_DIR))
 
 library(cropmodeldata)  # [cropmodeldata] shared weather/soil sources
 library(cropmodelruntime) # [cropmodelruntime] shared gridded run engine
-if (!all(c("soil_file_issue", "soil_file_warning") %in% getNamespaceExports("cropmodeldata"))) {
+if (!all(c("soil_file_issue", "soil_file_warning", "dssat_path_issue") %in% getNamespaceExports("cropmodeldata"))) {
   stop("This driver requires the input checks in the updated cropmodeldata package. ",
        "Install the corrected local checkout and restart R before running; preserve existing caches.",
        call. = FALSE)
 }
+# Say this before hours of downloads; DSSAT's own message does not name the path.
+.path_issue <- if (DOWNLOAD_ONLY || ZIP_FOR_HPC) NULL else dssat_path_issue(DSSAT_EXE_PATH)
+if (!is.null(.path_issue)) message("WARNING: ", .path_issue)
 
 ensure_cropmodeldata_chirps_v3 <- function() {
   if (!identical(WEATHER_SOURCE, "NASA_POWER_CHIRPS_V3")) {

@@ -76,6 +76,11 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
   installs), which lack `posix_spawn(setsid=True)`.
 - `run_dssat` raises `FileNotFoundError` for a missing executable instead of
   `NameError`.
+- `dssat_path_issue(exe, run_dir)` (Python and R) finds DSSAT folders that are too long
+  or contain a space. DSSAT cuts long folders and crop model names off, and builds that
+  check array bounds, such as its own CMake build, stop with an unrelated Fortran error.
+  An install folder of up to 51 characters is safe. The gridded engine warns before it
+  downloads anything, and a failed run names the folder.
 - `load_existing_points` keeps user IDs: integral numbers stay as they are
   (Python renumbered `105.0`, R renumbered `1e5`), and the original value is
   kept in `ORIG_ID` whenever IDs are padded or remapped.

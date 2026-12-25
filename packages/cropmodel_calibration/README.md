@@ -100,7 +100,8 @@ These rules hold in both languages unless listed above.
 
 Tests against a real DSSAT install need `DSSAT_TEST_HEMP_DIR`, `DSSATCAL_HEMP_DIR`,
 `DSSATCAL_DSSAT_DIR` and `DSSATCAL_DSSAT_EXE`. The folders named in the install's
-`DSSATPRO` file must exist, and long paths there are cut off by DSSAT.
+`DSSATPRO` file must exist. Keep the install folder at 51 characters or fewer, because
+DSSAT cuts long paths off; `cropmodel_data.dssat_path_issue(exe)` checks an installation.
 
 ## Implementation ownership
 

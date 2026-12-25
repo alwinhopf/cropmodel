@@ -773,8 +773,14 @@ run_dssat <- function(run_dir, exe, run_mode_flag = "A", filex = "",
   }
   if (!identical(as.integer(status), 0L)) {
     tail_msg <- if (length(output)) paste(tail(output, 12), collapse = " | ") else "<no stdout/stderr captured>"
+    hint <- NULL
+    if (requireNamespace("cropmodeldata", quietly = TRUE) &&
+        exists("dssat_path_issue", asNamespace("cropmodeldata"), mode = "function")) {
+      hint <- cropmodeldata::dssat_path_issue(exe_path, getwd())
+    }
     stop(sprintf("DSSAT exited with status %s in mode %s using %s. Log: %s. Tail: %s",
                  status, run_mode_flag, arg, file.path(run_dir, out_file), tail_msg),
+         if (!is.null(hint)) paste0(". Possible cause: ", hint),
          call. = FALSE)
   }
   invisible(output)
