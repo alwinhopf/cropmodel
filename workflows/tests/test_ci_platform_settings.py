@@ -111,7 +111,9 @@ def test_r_dependency_input_evaluates_as_r(tmp_path, workflow, job):
     ("validate.yml", "language-parity", "Native R suites and Python bridge", "packages/cropmodel_data/r-tests.log"),
     ("integration.yml", "real-apsim", "Verify R dependency loading", "workflows/r-dependencies.log"),
     ("integration.yml", "real-apsim", "Real APSIM suite", "workflows/model-tests.log"),
+    ("integration.yml", "real-dssat", "Real DSSAT suite", "workflows/model-tests.log"),
     ("integration.yml", "live-providers", "Live providers", "packages/cropmodel_data/provider-tests.log"),
+    ("integration.yml", "live-providers", "Gridded provider downloads", "workflows/gridded/provider-tests.log"),
 ])
 def test_logged_ci_commands_propagate_failure(tmp_path, workflow, job, step_name, log):
     bash = shutil.which("bash")

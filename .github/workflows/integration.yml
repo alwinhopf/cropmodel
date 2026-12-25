@@ -17,11 +17,20 @@ jobs:
         run: python -m pip install -r requirements.txt
       - run: python -m pip check
       - name: Live providers
+        timeout-minutes: 45
         shell: bash
         working-directory: packages/cropmodel_data
         env:
           DSSATUTILS_RUN_LIVE_CHIRPS: '1'
         run: python -m pytest -m live -q --junit-xml=test-results.xml 2>&1 | tee provider-tests.log
+      - name: Gridded provider downloads
+        # A provider that fails above must not hide the result of this step.
+        if: ${{ !cancelled() }}
+        # SoilGrids alone can need an hour; an unreachable service must not run for six.
+        timeout-minutes: 120
+        shell: bash
+        working-directory: workflows/gridded
+        run: python -m pytest tests/test_e2e_comprehensive.py -q -rs --junit-xml=test-results.xml 2>&1 | tee provider-tests.log
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
@@ -78,6 +87,50 @@ jobs:
           export CROPMODEL_PYTHON="$(python -c 'import sys; print(sys.executable)')"
           python workflows/scripts/install_apsim.py runtime_cache/apsim
           python workflows/scripts/validate_all_apsim.py runtime_cache/apsim validation/apsim --rscript "$(command -v Rscript)" 2>&1 | tee workflows/model-tests.log
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: ${{ github.job }}-${{ runner.os }}
+          path: |
+            packages/*/test-results.xml
+            packages/*/r-test-results.xml
+            packages/*/*.log
+            workflows/test-results.xml
+            workflows/*.log
+            workflows/gridded/test-results.xml
+            workflows/gridded/*.log
+            validation/**/*.json
+            validation/**/*.log
+          if-no-files-found: ignore
+  real-dssat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+      - name: Install local packages
+        run: python -m pip install -r requirements.txt
+      - run: python -m pip check
+      - name: Build DSSAT from its public source
+        shell: bash
+        run: |
+          fetch() {
+            git init -q "runtime_cache/$1"
+            git -C "runtime_cache/$1" fetch -q --depth 1 "https://github.com/DSSAT/$1" "$2"
+            git -C "runtime_cache/$1" checkout -q FETCH_HEAD
+          }
+          fetch dssat-csm-os 25c93b9a2f73f8ec45bf441b198dac5fb7b22849 # v4.8.6.4
+          fetch dssat-csm-data 6f83f1f0197c3e0afee5467a2a4a77249e27a6de # v4.8.6.0
+          cmake -S runtime_cache/dssat-csm-os -B runtime_cache/dssat-build -DCMAKE_BUILD_TYPE=RELEASE
+          cmake --build runtime_cache/dssat-build --parallel 4
+      - name: Real DSSAT suite
+        shell: bash
+        run: |
+          # DSSAT cuts off install folders above 51 characters, so stay outside the checkout.
+          work="$RUNNER_TEMP/w"
+          python workflows/scripts/validate_dssat.py runtime_cache/dssat-build/bin/dscsm048 runtime_cache/dssat-csm-os runtime_cache/dssat-csm-data "$work" validation/dssat 2>&1 | tee workflows/model-tests.log
+          DSSAT_EXE="$work/dssat/dscsm048" python -m pytest workflows/gridded/tests/test_dssat_model_e2e.py -q -rs --junit-xml=workflows/test-results.xml 2>&1 | tee -a workflows/model-tests.log
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:

@@ -58,7 +58,8 @@ The required Linux gate runs the exact root pre-push script: deterministic offli
 Python tests from all three packages and workflow tools. Separate jobs cover
 macOS/Windows and native R/Python contracts. Clean wheels and inherited public API
 inventories are checked. All jobs upload logs and JUnit XML even on failure.
-Live providers and real APSIM have scheduled/manual integration lanes.
+Live providers, gridded downloads, real APSIM and real DSSAT have scheduled/manual
+integration lanes.
 
 Sampling grid parity checks load R's GIS dependencies before running. An
 incidental R installation without those packages does not break Python-only
@@ -67,8 +68,8 @@ execute the sampling suite explicitly on Linux, Windows and macOS.
 
 Model executables, full study inputs and generated caches are external inputs;
 they are not bundled with source. Small fixed-width fixtures and default DSSAT
-templates are included. Real DSSAT can be verified with validate_dssat.py and
-explicit binary/source/data paths. No live weather download is needed for offline
+templates are included. Real DSSAT can also be verified locally with
+validate_dssat.py and explicit binary/source/data paths. No live weather download is needed for offline
 APSIM integration; committed provider responses can be replayed.
 
 See [VALIDATION.md](docs/validation/VALIDATION.md) for completed local checks and limits and

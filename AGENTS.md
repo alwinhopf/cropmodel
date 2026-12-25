@@ -79,9 +79,9 @@ function names and behavior. Parity is a contract, not a nicety:
      isolated from the primary PR lane so secondary OS quirks do not block development.
   4. *Live provider / integration* — external downloads (Daymet, NASA POWER, AgERA5,
      SSURGO, SoilGrids, Polaris), scheduled nightly/weekly and manual dispatch.
-  5. *Real model tests* — scheduled/dispatch. `integration.yml` runs real APSIM;
-     real DSSAT is verified locally (`validate_dssat.py`, the gridded
-     `test_dssat_model_e2e.py` with `DSSAT_EXE`) and has no hosted lane yet.
+  5. *Real model tests* — scheduled/dispatch. `integration.yml` runs real APSIM and
+     a DSSAT built from its public source (`validate_dssat.py` and the gridded
+     `test_dssat_model_e2e.py`). Full gridded runs are verified locally.
 - **Never invoke external tools by bare names:** Centralize discovery for `Rscript`,
   DSSAT (`dscsm048`), MPI (`mpirun`/`mpiexec`). When launching subprocesses, always
   pass the resolved absolute `Path` or string, never bare `'Rscript'` or `'dscsm048'`.

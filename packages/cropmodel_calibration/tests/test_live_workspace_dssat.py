@@ -1,5 +1,6 @@
 """Portable real-DSSAT integration check against the sibling workspace install."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,8 @@ from cropmodel_calibration.spawn import spawn_and_run
 @pytest.mark.slow
 def test_current_workspace_hemp_spawn_selected_treatment(tmp_path):
     repo = Path(__file__).resolve().parents[1]
-    dssat_root = repo.parent / "DSSAT48"
+    # DSSAT48 sits beside the cropmodel checkout, two levels above this package.
+    dssat_root = Path(os.environ.get("DSSATCAL_DSSAT_DIR") or repo.parents[2] / "DSSAT48")
     hemp_dir = dssat_root / "Hemp"
     experiment = "UFCI2101"
     required = [

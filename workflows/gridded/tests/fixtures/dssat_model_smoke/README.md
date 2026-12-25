@@ -20,8 +20,8 @@ Rscript --vanilla tests/test_dssat_model_e2e.R
 ```
 
 The tests skip when no executable or adjacent `DSSATPRO.V48` /
-`DSSATPRO.L48` is available. Hosted provider CI keeps model validation separate
-and reports that DSSAT was unavailable rather than pretending it executed.
+`DSSATPRO.L48` is available. The weekly `real-dssat` job in `integration.yml` builds
+DSSAT 4.8.6.4 from its public source and runs the Python test.
 
 This historical binary fixture is preserved byte for byte. Its weather includes
 one missing SRAD value and its soil layout predates the stricter input preflight.
