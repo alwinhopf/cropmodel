@@ -732,6 +732,14 @@ def _estimate_glue(work_cfg, space, setup, method, *, seed, n_workers, extras, p
                              best_theta=glue.best_theta, best=best, glue=glue, extras=extras)
 
 
+def _begins_with_start(design, space, cfg) -> bool:
+    """Whether the first row of a saved design is the prepended start point, not a draw."""
+    if not (cfg.get("method", {}).get("sample", {}) or {}).get("include_start", True):
+        return False
+    start = space.to_theta(space.start)
+    return all(np.isclose(float(design[n].iloc[0]), start[n], rtol=1e-9, atol=0) for n in space.names)
+
+
 def calibrate_fixed_design(cfg: dict, samples: pd.DataFrame, *, progress=True) -> CalibrationResult:
     """Evaluate a caller-supplied design through the standard GLUE/report path.
 
@@ -759,7 +767,8 @@ def calibrate_fixed_design(cfg: dict, samples: pd.DataFrame, *, progress=True) -
         work_cfg, samples, progress=progress
     )
     spawn_manifest = design.attrs.get("spawn_manifest")
-    glue = run_glue(design, space.names, work_cfg, space=space)
+    glue = run_glue(design, space.names, work_cfg, space=space,
+                    has_start=_begins_with_start(design, space, work_cfg))
     best = obj_results[glue.best_sample_id]
     extras = {"engine": "glue", "fixed_design": True}
     if spawn_manifest is not None:
@@ -936,7 +945,10 @@ def combine_runs(cfg: dict, run_dirs: list[str | Path]) -> CalibrationResult:
         p = Path(rdir) / "design.csv"
         if not p.exists():
             raise FileNotFoundError(f"No design.csv found in {rdir}")
-        dfs.append(pd.read_csv(p))
+        df = pd.read_csv(p)
+        known = set(space.names) <= set(df.columns)
+        df["_start"] = (df.index == 0) & (known and _begins_with_start(df, space, cfg))
+        dfs.append(df)
 
     combined = pd.concat(dfs, ignore_index=True)
 
@@ -952,9 +964,10 @@ def combine_runs(cfg: dict, run_dirs: list[str | Path]) -> CalibrationResult:
 
     combined = combined.reset_index(drop=True)
     combined["sample_id"] = combined.index
+    start = combined.pop("_start").to_numpy(dtype=bool)
 
     # Run GLUE on the aggregated dataset
-    glue = run_glue(combined, space.names, cfg, space=space)
+    glue = run_glue(combined, space.names, cfg, space=space, has_start=start)
 
     # Evaluate the overall best theta across all experiments
     print(f"Evaluating combined best theta across all {len(experiments)} experiments...")

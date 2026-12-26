@@ -30,7 +30,7 @@ class GlueResult:
 
 
 def run_glue(design: pd.DataFrame, param_names: list[str], cfg: dict,
-             space=None, has_start: bool = False) -> GlueResult:
+             space=None, has_start: bool | np.ndarray = False) -> GlueResult:
     """Turn an evaluated design into GLUE weights + a behavioural set.
 
     ``space`` is optional: when given and any parameter declares a non-uniform
@@ -39,8 +39,8 @@ def run_glue(design: pd.DataFrame, param_names: list[str], cfg: dict,
     constant and the weights are pure likelihood — the original behaviour.
 
     ``has_start`` says that row 0 is the configured start point, not a draw from
-    the prior. It can win ``best_theta`` but gets no posterior weight and is not
-    in the behavioural set.
+    the prior; a mask marks it in another row. It can win ``best_theta`` but gets
+    no posterior weight and is not in the behavioural set.
     """
     d = design.copy().reset_index(drop=True)
     ll = d["loglik"].to_numpy(dtype=float)
@@ -56,8 +56,8 @@ def run_glue(design: pd.DataFrame, param_names: list[str], cfg: dict,
             ll = ll + lp
 
     drawn = np.ones(len(d), dtype=bool)
-    if has_start and len(d) > 1:
-        drawn[0] = False
+    if len(d) > 1:
+        drawn[np.flatnonzero(has_start)] = False     # True alone means row 0
     finite = np.isfinite(ll) & drawn
     w = np.zeros(len(d))
     if finite.any():

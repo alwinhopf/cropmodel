@@ -65,7 +65,8 @@ cluster. The runner resolves the model executable before launching subprocesses.
 | `VALIDATE_INITIAL_WATER` (environment) | relative | `validate_against_observed.R` starts every soil source at the available-water fraction that the experiment's own soil had. `template` keeps the FileX's SH2O. |
 | `VALIDATE_SOIL_ANALYSIS` (environment) | off | The FileX's soil analysis describes the experiment's soil, so it is not applied to other soils. `keep` applies it to all. Initial soil nitrogen still comes from the FileX. |
 
-Delete saved cropland grids after changing `cropland_nodata` if they come from an older version.
+After changing `cropland_nodata`, delete the saved cropland grid before an R run: R reuses it
+without noticing the change. Python rebuilds it.
 
 Defaults use packaged templates. template_dir or DSSAT_TEMPLATE_DIR selects
 study-specific templates; relative template paths resolve against this directory.

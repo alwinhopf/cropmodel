@@ -81,6 +81,45 @@ test_that("the GLUE start point can win but carries no weight", {
   expect_gt(run_glue(d, "a", cfg)$design$weight[1], 0)
 })
 
+start_cfg <- function(include_start = TRUE) list(
+  calibrator = list(num_cores = 1), method = list(sample = list(include_start = include_start)),
+  parameters = list(genetic_cultivar = list(
+    CSDL = list(active = TRUE, role = "obligatory", min = 12, max = 16, start = 12.8),
+    PPSEN = list(active = TRUE, role = "obligatory", min = 0.2, max = 1, start = 0.9))))
+# A scored design in which earlier rows fit better.
+evaluated <- function(csdl, ppsen) {
+  i <- seq_along(csdl) - 1L
+  data.frame(sample_id = i, CSDL = csdl, PPSEN = ppsen, score = i + 0.4, loglik = -(i + 0.4), n_obs = 10L)
+}
+
+test_that("combined chunks keep the start point out of the posterior", {
+  dirs <- replicate(2, tempfile()); lapply(dirs, dir.create); on.exit(unlink(dirs, recursive = TRUE))
+  utils::write.csv(evaluated(c(12.8, 14), c(0.9, 0.6)), file.path(dirs[1], "design.csv"), row.names = FALSE)
+  utils::write.csv(evaluated(c(15, 13), c(0.7, 0.5)), file.path(dirs[2], "design.csv"), row.names = FALSE)
+  local_mocked_bindings(.setup = function(cfg) list(space = parameter_space_from_config(cfg), experiments = "E"),
+                        .score_theta = function(...) list(score = 0.4), .package = "cropmodelcalibration")
+  for (order in list(1:2, 2:1)) {
+    d <- combine_runs(start_cfg(), dirs[order])$design
+    expect_named(d, c("sample_id", "CSDL", "PPSEN", "score", "loglik", "n_obs", "weight"))
+    expect_equal(d$weight[d$CSDL == 12.8], 0)
+    expect_true(all(d$weight[d$CSDL != 12.8] > 0)); expect_equal(sum(d$weight), 1)
+    expect_true(all(combine_runs(start_cfg(FALSE), dirs[order])$design$weight > 0))
+  }
+})
+
+test_that("a fixed design is read by name and excludes only a prepended start point", {
+  seen <- NULL; design <- evaluated(c(12.8, 14), c(0.9, 0.6))
+  local_mocked_bindings(evaluate_design = function(cfg, samples, ...) {
+    seen <<- samples; list(design = design, obj_results = list(`0` = list(score = 0.4)))
+  }, .package = "cropmodelcalibration")
+  file <- data.frame(design_id = 0:1, PPSEN = c(0.9, 0.6), CSDL = c(12.8, 14))
+  fit <- calibrate_fixed_design(start_cfg(), file, progress = FALSE)
+  expect_equal(seen, file[c("CSDL", "PPSEN")])
+  expect_equal(fit$design$weight, c(0, 1)); expect_equal(fit$best_theta$CSDL, 12.8)
+  design <- evaluated(c(12, 12.8, 13.6), c(0.9, 0.9, 0.9)) # A hand-made grid.
+  expect_true(all(calibrate_fixed_design(start_cfg(), file, progress = FALSE)$design$weight > 0))
+})
+
 test_that("the placeholder autocorrelation time is announced", {
   expect_warning(ns$.autocorr_settings(list(objective = list(obs_autocorr = TRUE))), "placeholder decorrelation time")
 })

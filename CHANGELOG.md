@@ -40,7 +40,11 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
   parameter's `step`. The configured start point is no longer an extra particle.
 - **(results)** GLUE gives the configured start point no posterior weight and leaves it
   out of the behavioural set. It can still be the best run. R now honours
-  `method.sample.include_start`.
+  `method.sample.include_start`. Chunked (`--design-csv`) and combined (`--combine`)
+  runs follow the same rule when a design file begins with the start point.
+- **(results)** R `calibrate_fixed_design` reads parameters by column name. Extra or
+  reordered columns, such as the `design_id` that `--generate-design` writes, used to
+  shift the values to other parameters.
 - **(results)** `objective.weighting: user` is the weighted sum of normalised RMSE, as
   documented. It was identical to `unified`; `score_metric: mse` restores that.
 - `objective.missing_simulation_penalty` applies to scalar outputs too (it was fixed at

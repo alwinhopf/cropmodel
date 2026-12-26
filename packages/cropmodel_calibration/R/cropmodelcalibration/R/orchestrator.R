@@ -800,6 +800,15 @@ spawn_results_for <- function(cfg, theta, experiments = NULL) {
   out
 }
 
+# Whether the first row of a saved design is the prepended start point, not a draw.
+# Mirrors orchestrator.py:_begins_with_start.
+.begins_with_start <- function(design, space, cfg) {
+  sample_cfg <- .cfg_get(.cfg_get(cfg, "method", list()), "sample", list())
+  if (!isTRUE(as.logical(.cfg_get(sample_cfg, "include_start", TRUE)))) return(FALSE)
+  start <- ps_to_theta(space, space$start)
+  all(vapply(space$names, function(n) abs(as.numeric(design[[n]][1]) - start[[n]]) <= 1e-9 * abs(start[[n]]), logical(1)))
+}
+
 #' Combine results from multiple completed calibration directories.
 #' Mirrors orchestrator.py:combine_runs.
 #' @export
@@ -809,7 +818,10 @@ combine_runs <- function(cfg, run_dirs) {
   dfs <- lapply(run_dirs, function(rdir) {
     p <- file.path(rdir, "design.csv")
     if (!file.exists(p)) stop(sprintf("No design.csv found in %s", rdir))
-    utils::read.csv(p, stringsAsFactors = FALSE, check.names = FALSE)
+    d <- utils::read.csv(p, stringsAsFactors = FALSE, check.names = FALSE)
+    known <- all(space$names %in% names(d))
+    d$.start <- seq_len(nrow(d)) == 1L & (known && .begins_with_start(d, space, cfg))
+    d
   })
   combined <- do.call(rbind, dfs)
   param_cols <- intersect(space$names, names(combined))
@@ -817,7 +829,8 @@ combine_runs <- function(cfg, run_dirs) {
   key <- apply(combined[param_cols], 1, function(r) paste(round(as.numeric(r), 6), collapse = "_"))
   combined <- combined[!duplicated(key), ]; rownames(combined) <- NULL
   combined$sample_id <- seq_len(nrow(combined)) - 1L
-  glue <- run_glue(combined, space$names, cfg, space = space)
+  start <- combined$.start; combined$.start <- NULL
+  glue <- run_glue(combined, space$names, cfg, space = space, has_start = start)
   best <- .score_theta(glue$best_theta, setup$experiments, cfg = cfg, crop = setup$crop, specs = setup$specs,
                        run_root = setup$run_root, treatments = setup$treatments, exe = setup$exe,
                        obs = setup$obs, n_workers = n_workers)
@@ -950,8 +963,10 @@ calibrate_fixed_design <- function(cfg, samples, progress = TRUE) {
   missing <- setdiff(space$names, names(samples))
   if (length(missing)) stop("Fixed design is missing active parameter columns: ", paste(missing, collapse = ", "))
   if (!nrow(samples)) stop("Fixed design contains no rows to evaluate.")
+  samples <- samples[space$names] # evaluate_design reads the columns by position.
   ev <- evaluate_design(cfg, samples, progress = progress)
-  glue <- run_glue(ev$design, space$names, cfg, space = space)
+  glue <- run_glue(ev$design, space$names, cfg, space = space,
+                   has_start = .begins_with_start(ev$design, space, cfg))
   best <- ev$obj_results[[as.character(glue$best_sample_id)]]
   structure(list(cfg = cfg, space = space, obs = ev$obs, experiments = ev$experiments,
                  design = glue$design, obj_results = ev$obj_results, best_theta = glue$best_theta,

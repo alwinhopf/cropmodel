@@ -24,9 +24,10 @@ run_glue <- function(design, param_names, cfg, space = NULL, has_start = FALSE) 
     ll <- ll + lp
   }
 
-  # The start point is not a draw from the prior. It can win "best" but gets no
-  # posterior weight and is not in the behavioural set. Mirrors engines/glue.py.
-  drawn <- !(isTRUE(has_start) & seq_len(nrow(d)) == 1L & nrow(d) > 1L)
+  # The start point (row 1, or the row that a mask marks) is not a draw from the
+  # prior. It can win "best" but gets no posterior weight and is not in the
+  # behavioural set. Mirrors engines/glue.py.
+  drawn <- !(seq_len(nrow(d)) %in% which(has_start) & nrow(d) > 1L)
   finite <- is.finite(ll) & drawn
   w <- numeric(nrow(d))
   if (any(finite)) {
