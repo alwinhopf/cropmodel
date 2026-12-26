@@ -42,5 +42,5 @@ aov_ss <- summary(aov(y ~ weather + soil, u))[[1]][["Sum Sq"]]
 stopifnot(isTRUE(all.equal(unname(s1), round(100 * aov_ss / sum(aov_ss), 2))), abs(s1[["soil"]] - s2[["soil"]]) > 0.01)
 stopifnot(is.null(variance_shares(rep(1, 6), g[1:6, c("weather", "soil")])))
 ''', encoding="utf-8")
-    done = subprocess.run([rscript, str(script)], capture_output=True, text=True)
+    done = subprocess.run([rscript, "--vanilla", str(script)], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr

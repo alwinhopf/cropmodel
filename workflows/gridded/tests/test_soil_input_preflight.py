@@ -10,7 +10,7 @@ from typing import Optional
 
 import pytest
 
-from tests.helpers.discovery import find_rscript
+from tests.helpers.discovery import find_rscript, require_r_packages
 
 ROOT = Path(__file__).resolve().parents[1]
 UTILS = ROOT.parents[1] / "packages" / "cropmodel_data"
@@ -272,6 +272,7 @@ def test_impossible_saturation_is_reported_and_repaired(tmp_path, capsys, langua
         rscript = find_rscript()
         if not rscript:
             pytest.skip("Rscript unavailable")
+        require_r_packages(rscript, ["cropmodeldata"])
         script = tmp_path / "hooks.R"
         script.write_text(R_HOOKS, encoding="utf-8")
         proc = subprocess.run([rscript, "--vanilla", str(script), str(UTILS), str(ROOT / "dssat_main_pipeline.R"),

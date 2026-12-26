@@ -47,7 +47,7 @@ def _r(code, tmp_path):
         pytest.skip("Rscript is not available")
     script = tmp_path / "check.R"
     script.write_text(f"source({json.dumps(str(ROOT / 'r_scripts/initial_soil_water.R'))})\n{code}", encoding="utf-8")
-    done = subprocess.run([rscript, str(script)], capture_output=True, text=True)
+    done = subprocess.run([rscript, "--vanilla", str(script)], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     return done.stdout
 
