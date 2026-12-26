@@ -249,6 +249,9 @@ CROPLAND_RASTER_FILE  = str(cfg_get("cropland_raster_file", ""))
 CROPLAND_CLASSES      = [int(x) for x in cfg_get("cropland_classes", [82])]
 CROPLAND_MIN_FRACTION = float(cfg_get("cropland_min_fraction", 0))
 CROPLAND_STRICT       = bool(cfg_get("cropland_strict", False))
+CROPLAND_NODATA       = str(cfg_get("cropland_nodata", "noncrop")).strip().lower()
+if CROPLAND_NODATA not in {"noncrop", "exclude"}:
+    raise ValueError("cropland_nodata must be 'noncrop' or 'exclude'.")
 REUSE_CROPLAND_GRID   = bool(cfg_get("reuse_cropland_grid", True))
 CROPLAND_FILTER_BASIS = str(cfg_get("cropland_filter_basis", "cell_fraction")).strip().lower()
 CROPLAND_CLIP_TO_BOUNDARY = bool(cfg_get("cropland_clip_to_boundary", True))
@@ -514,6 +517,10 @@ if isinstance(WEATHER_REPAIR_VARIABLES, str):
 # Legacy templates may instead use SOIL_ID / ID_SOIL for soil and 00000000 for
 # WSTA; both engines still handle those as a fallback (see _create_folders_and_files).
 TEMPLATE_SOIL_ID_PLACEHOLDER = str(cfg_get("template_soil_id_placeholder", "SOIL_ID"))
+INITIAL_SOIL_WATER = str(cfg_get("initial_soil_water", "template")).strip().lower()
+INITIAL_SOIL_WATER_FRACTION = cfg_get("initial_soil_water_fraction", 1.0)
+if INITIAL_SOIL_WATER not in {"template", "soil_fraction"}:
+    raise ValueError("initial_soil_water must be 'template' or 'soil_fraction'.")
 
 # --- 0.8 DSSAT settings -----------------------------------------------------
 _CONFIGURED_DSSAT_EXE = resolve_config_path(cfg_get("dssat_exe_path", ""))
@@ -687,7 +694,7 @@ RUN_PROVENANCE = {
                          "path": os.path.abspath(MASTER_GRID_PATH) if USE_MASTER_GRID else None}},
     "cropland": {"enabled": USE_CROPLAND_MASK, "raster_sha256": _sha256_file(_raster_path),
                  "classes": CROPLAND_CLASSES, "min_fraction": CROPLAND_MIN_FRACTION,
-                 "filter_basis": CROPLAND_FILTER_BASIS,
+                 "filter_basis": CROPLAND_FILTER_BASIS, "nodata": CROPLAND_NODATA,
                  "clip_to_boundary": CROPLAND_CLIP_TO_BOUNDARY,
                  "relocate_anchor": CROPLAND_RELOCATE_ANCHOR,
                  "sampling_identity": _SAMPLING_GRID_KEY,
@@ -702,6 +709,8 @@ RUN_PROVENANCE = {
               "treatments": TREATMENT_LIST or list(range(TREATMENT_START, TREATMENT_END + 1)),
               "sequences": [SEQUENCE_START, SEQUENCE_END]},
 }
+if INITIAL_SOIL_WATER != "template":
+    RUN_PROVENANCE["model"]["initial_soil_water"] = [INITIAL_SOIL_WATER, INITIAL_SOIL_WATER_FRACTION]
 RUN_CACHE_KEY = hashlib.sha256(
     json.dumps(RUN_PROVENANCE, sort_keys=True, default=str).encode("utf-8")
 ).hexdigest()[:12]
@@ -768,7 +777,8 @@ def apply_cropland_mask(points_gdf, raster_file: str, grid_spacing_m: float,
                         filter_basis: str = "cell_fraction",
                         boundary_gdf=None,
                         clip_to_boundary: bool = True,
-                        relocate_anchor: bool = False):
+                        relocate_anchor: bool = False,
+                        nodata_as: str = "noncrop"):
     """Attach cropland support and keep eligible cells.
 
     By default the square represented by each point is intersected with the
@@ -776,6 +786,10 @@ def apply_cropland_mask(points_gdf, raster_file: str, grid_spacing_m: float,
     Optionally move the retained simulation point to the nearest cropland pixel
     centre inside that clipped cell while preserving the point ID and original
     coordinates for auditability.
+
+    ``nodata_as="noncrop"`` counts raster gaps, and any part of a cell beyond the
+    raster, as not cropland. ``"exclude"`` leaves them out of the fraction, which
+    then overstates ``crop_ha`` where the raster covers only part of a cell.
     """
     def fallback(message: str):
         if strict:
@@ -789,6 +803,7 @@ def apply_cropland_mask(points_gdf, raster_file: str, grid_spacing_m: float,
 
     try:
         import rasterio
+        from rasterio.features import geometry_mask
         from rasterio.mask import mask as rio_mask
     except Exception as exc:  # noqa: BLE001
         return fallback(f"Cropland mask enabled, but rasterio is not available: {exc}")
@@ -852,7 +867,13 @@ def apply_cropland_mask(points_gdf, raster_file: str, grid_spacing_m: float,
                     nearest_crop_xy.append(None)
                     continue
                 crop_pixels = valid & np.isin(np.asarray(data), classes)
-                fractions.append(float(crop_pixels.sum() / valid.sum()))
+                pixels = valid.sum()
+                raster_share = 1.0
+                if nodata_as == "noncrop":
+                    pixels = geometry_mask([mapping(domain_cell)], data.shape, arr_transform,
+                                           invert=True).sum()
+                    raster_share = domain_cell.intersection(box(*src.bounds)).area / domain_cell.area
+                fractions.append(float(crop_pixels.sum() / pixels * raster_share))
                 if relocate_anchor and np.any(crop_pixels):
                     rc = np.argwhere(crop_pixels)
                     xs, ys = rasterio.transform.xy(
@@ -934,6 +955,7 @@ print(f"Parallelism: soil={SOIL_CORES}  weather={WEATHER_CORES}  dssat={DSSAT_CO
 # SECTION 1 - LOAD HELPER MODULES
 # =============================================================================
 sys.path.insert(0, PY_SCRIPTS_DIR)
+from initial_soil_water import set_initial_soil_water
 
 # Use the installed monorepo packages.
 try:
@@ -1471,6 +1493,7 @@ if __name__ == '__main__':
             boundary_gdf=boundary_sf,
             clip_to_boundary=CROPLAND_CLIP_TO_BOUNDARY,
             relocate_anchor=CROPLAND_RELOCATE_ANCHOR,
+            nodata_as=CROPLAND_NODATA,
         )
 
     if not USE_EXISTING_POINT_SHAPEFILE:
@@ -2343,6 +2366,8 @@ if __name__ == '__main__':
                     lambda m: m.group(1) + ID[:8].ljust(8) + m.group(2),
                     content,
                 )
+            if INITIAL_SOIL_WATER == "soil_fraction":
+                content = set_initial_soil_water(content, dst_sol, INITIAL_SOIL_WATER_FRACTION)
             # Substitute real per-point coordinates into every *FIELDS tier-2 line.
             # Preserve placeholder widths so DSSAT's fixed-column parser stays aligned.
             def _fit_field(value, width, digits):

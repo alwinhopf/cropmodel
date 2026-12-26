@@ -89,7 +89,7 @@ def _fetch_open_meteo(lat: float, lon: float, start: str, end: str,
         "end_date": end,
         "daily": ",".join(_DAILY_VARS),
         "windspeed_unit": "ms",
-        "timezone": "UTC",
+        "timezone": _day_boundary(),
         # ERA5-Seamless uses ERA5-Land for temperature/humidity and ERA5 for
         # forcing variables that ERA5-Land does not expose through Open-Meteo
         # (notably radiation and wind). This produces a complete DSSAT record.
@@ -122,6 +122,19 @@ def _fetch_open_meteo(lat: float, lon: float, start: str, end: str,
                 raise error_type(f"Open-Meteo fetch failed: {exc}") from exc
 
 
+def _day_boundary() -> str:
+    """Time zone whose midnight separates days (``weather.openmeteo.timezone``)."""
+    return str(get_config_value("weather.openmeteo.timezone", "auto"))
+
+
+def _same_day_boundary(path: str) -> bool:
+    """Whether an existing file was written with the configured day boundary."""
+    if not os.path.exists(path):
+        return False
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        return f"days: {_day_boundary()})" in handle.readline()
+
+
 def _process_single_point(args: dict) -> None:
     lat = args["latitude"]
     lon = args["longitude"]
@@ -132,7 +145,7 @@ def _process_single_point(args: dict) -> None:
     log_file = args["log_file"]
 
     out_path = os.path.join(output_dir, f"{pid}.WTH")
-    if is_wth_valid(out_path, start_date=start_date, end_date=end_date, required_columns=("SRAD","TMAX","TMIN","RAIN")):
+    if _same_day_boundary(out_path) and is_wth_valid(out_path, start_date=start_date, end_date=end_date, required_columns=("SRAD","TMAX","TMIN","RAIN")):
         return
 
     try:
@@ -174,7 +187,7 @@ def _process_single_point(args: dict) -> None:
         amp = _calc_amp(df)
 
         header = (
-            f"$WEATHER DATA: OPEN-METEO ERA5-SEAMLESS (Point ID: {pid})\n"
+            f"$WEATHER DATA: OPEN-METEO ERA5-SEAMLESS (Point ID: {pid}; days: {_day_boundary()})\n"
             f"{format_wth_station('OMET', lat, lon, None, tav, amp, 2.0, 2.0)}\n"
             f"@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND"
         )

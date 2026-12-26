@@ -51,6 +51,8 @@ from .credentials import (
     read_cdsapirc as _shared_read_cdsapirc,
 )
 
+from .config import get_config_value
+
 logger = logging.getLogger(__name__)
 
 # AgERA5 CDS variable -> (cds 'variable', selector_kind, selector_value).
@@ -689,6 +691,23 @@ def _process_weather_agera5_timeseries(
           f"written to '{output_dir}'.\n")
 
 
+def _daily_rh2m(frame: pd.DataFrame) -> pd.Series:
+    """RH2M to write: a daily mean from TDEW, or AgERA5's 15:00 value.
+
+    ``weather.agera5.rh2m`` selects it. The 15:00 value is near the daily minimum,
+    while DSSAT and the other weather sources use a daily mean.
+    """
+    mode = str(get_config_value("weather.agera5.rh2m", "daily_mean")).lower()
+    if mode == "15h":
+        return frame["RH2M"]
+    if mode != "daily_mean":
+        raise ValueError("weather.agera5.rh2m must be 'daily_mean' or '15h'")
+    def vapour_pressure(t):
+        return np.exp(17.67 * t / (t + 243.5))
+    mean_t = (frame["TMAX"] + frame["TMIN"]) / 2
+    return (100 * vapour_pressure(frame["TDEW"]) / vapour_pressure(mean_t)).clip(0, 100)
+
+
 def _write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
                output_dir: str, filename: str | None = None) -> str:
     """Write one DSSAT .WTH from a daily DataFrame.
@@ -700,6 +719,7 @@ def _write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
     # decisions to the shared engine-level is_wth_valid() gate. This keeps
     # AgERA5 consistent with the other weather adapters and preserves the raw
     # daily values for diagnostics.
+    df = df.assign(RH2M=_daily_rh2m(df))
     climatology = df.copy()
     tav = _calc_tav(climatology)
     amp = _calc_amp(climatology)

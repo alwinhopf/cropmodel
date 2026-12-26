@@ -36,3 +36,56 @@ test_that("history matching says when nothing is plausible", {
   expect_equal(result$waves[[1]]$n_passed_cutoff, 0)
   expect_gt(result$waves[[1]]$cutoff_used, 3)
 })
+
+normal_problem <- function() {
+  specs <- list(list(name = "P1", min = 0, max = 10, start = 5), list(name = "P2", min = 0, max = 100, start = 50))
+  list(space = list(names = c("P1", "P2"), low = c(0, 0), high = c(10, 100), start = c(5, 50),
+                    step = c(NA_real_, NA_real_), specs = specs),
+       scorer = function(thetas) lapply(thetas, function(t) {
+         z <- ((t$P1 - 4) / 0.5)^2 + ((t$P2 - 60) / 5)^2
+         list(score = z, loglik = -0.5 * z, residuals = data.frame(resid = 0), per_var = list())
+       }))
+}
+
+test_that("DE-MC split updates recover a known posterior", {
+  p <- normal_problem()
+  cfg <- list(calibrator = list(seed = 3), method = list(bayesian = list(
+    n_chains = 8, n_generations = 1500, burn_in = 300)))
+  d <- run_dream(cfg, p$scorer, p$space, progress = FALSE)$design
+  expect_equal(nrow(d), 8 * 1200)
+  expect_equal(mean(d$P1), 4, tolerance = 0.03)
+  expect_equal(stats::sd(d$P1), 0.5, tolerance = 0.15)
+  expect_equal(stats::sd(d$P2), 5, tolerance = 0.15)
+})
+
+test_that("DE-MC runs each half as one batch and validates chain_update", {
+  p <- normal_problem(); batches <- integer()
+  spy <- function(thetas) { batches <<- c(batches, length(thetas)); p$scorer(thetas) }
+  cfg <- list(calibrator = list(seed = 3), method = list(bayesian = list(n_chains = 7, n_generations = 2, burn_in = 0)))
+  run_dream(cfg, spy, p$space, progress = FALSE)
+  expect_equal(batches, c(7, 3, 4, 3, 4))
+  cfg$method$bayesian$chain_update <- "snapshot"; batches <- integer()
+  run_dream(cfg, spy, p$space, progress = FALSE)
+  expect_equal(batches, c(7, 7, 7))
+  cfg$method$bayesian$chain_update <- "other"
+  expect_error(run_dream(cfg, spy, p$space, progress = FALSE), "chain_update")
+})
+
+test_that("the GLUE start point can win but carries no weight", {
+  d <- data.frame(a = c(5, 1, 2), score = c(0, 1, 2), loglik = c(0, -0.5, -1))
+  cfg <- list(method = list(bayesian = list(behavioural_quantile = 1)))
+  g <- run_glue(d, "a", cfg, has_start = TRUE)
+  expect_equal(g$best_theta$a, 5)
+  expect_equal(g$design$weight[1], 0); expect_equal(sum(g$design$weight), 1)
+  expect_equal(g$behavioural$a, c(1, 2))
+  expect_gt(run_glue(d, "a", cfg)$design$weight[1], 0)
+})
+
+test_that("the placeholder autocorrelation time is announced", {
+  expect_warning(ns$.autocorr_settings(list(objective = list(obs_autocorr = TRUE))), "placeholder decorrelation time")
+})
+
+test_that("the missing penalty comes from the configuration", {
+  expect_equal(ns$.missing_penalty(list()), 1000)
+  expect_equal(ns$.missing_penalty(list(objective = list(missing_simulation_penalty = 7))), 7)
+})

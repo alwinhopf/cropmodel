@@ -289,6 +289,9 @@ CROPLAND_STRICT <- isTRUE(as.logical(cfg_get("cropland_strict", FALSE)))
 REUSE_CROPLAND_GRID <- isTRUE(as.logical(cfg_get("reuse_cropland_grid", TRUE)))
 CROPLAND_CLIP_TO_BOUNDARY <- isTRUE(as.logical(cfg_get("cropland_clip_to_boundary", TRUE)))
 CROPLAND_RELOCATE_ANCHOR <- isTRUE(as.logical(cfg_get("cropland_relocate_anchor", FALSE)))
+CROPLAND_NODATA <- tolower(trimws(as.character(cfg_get("cropland_nodata", "noncrop"))))
+if (!CROPLAND_NODATA %in% c("noncrop", "exclude"))
+  stop("cropland_nodata must be 'noncrop' or 'exclude'.", call. = FALSE)
 CROPLAND_FILTER_BASIS <- tolower(trimws(as.character(cfg_get("cropland_filter_basis", "cell_fraction"))))
 SAMPLING_STRATEGY <- cfg_get("sampling_strategy", NULL)
 SAMPLING_STRATA <- cfg_get("sampling_strata", 5)
@@ -590,6 +593,10 @@ WEATHER_REPAIR_VARIABLES <- as.character(unlist(cfg_get(
 # Legacy templates may instead use SOIL_ID / ID_SOIL for soil and 00000000 for
 # WSTA; both engines still handle those as a fallback (see HANDLE EXPERIMENT FILE).
 TEMPLATE_SOIL_ID_PLACEHOLDER <- as.character(cfg_get("template_soil_id_placeholder", "SOIL_ID"))
+INITIAL_SOIL_WATER <- tolower(trimws(as.character(cfg_get("initial_soil_water", "template"))))
+INITIAL_SOIL_WATER_FRACTION <- as.numeric(unlist(cfg_get("initial_soil_water_fraction", 1.0)))
+if (!INITIAL_SOIL_WATER %in% c("template", "soil_fraction"))
+  stop("initial_soil_water must be 'template' or 'soil_fraction'.", call. = FALSE)
 
 # --- 5. DSSAT Settings ---
 CONFIGURED_DSSAT_EXE <- resolve_config_path(cfg_get("dssat_exe_path", ""), CODE_ROOT_DIR)
@@ -1340,7 +1347,8 @@ apply_cropland_mask <- function(points_sf, raster_file, grid_spacing_m, classes,
                                 filter_basis = "cell_fraction",
                                 boundary_sf = NULL,
                                 clip_to_boundary = TRUE,
-                                relocate_anchor = FALSE) {
+                                relocate_anchor = FALSE,
+                                nodata_as = "noncrop") {
   fallback <- function(text) {
     if (strict) stop(text, call. = FALSE)
     message("WARNING: ", text, " Continuing with all grid cells.")
@@ -1389,6 +1397,11 @@ apply_cropland_mask <- function(points_sf, raster_file, grid_spacing_m, classes,
   }
   point_crop <- ifelse(is.na(point_values), NA_real_, as.numeric(point_values %in% classes))
   half <- grid_spacing_m / 2
+  # "noncrop": raster gaps, and any part of a cell beyond the raster, count as not
+  # cropland. "exclude" leaves them out, which overstates crop_ha there.
+  raster_box <- sf::st_as_sfc(sf::st_bbox(c(
+    xmin = terra::xmin(r), ymin = terra::ymin(r), xmax = terra::xmax(r), ymax = terra::ymax(r)),
+    crs = sf::st_crs(pts_r)))
   stats <- lapply(seq_len(nrow(pts_r)), function(i) {
     x <- xy[i, 1]; y <- xy[i, 2]
     cell_geom <- sf::st_sfc(sf::st_polygon(list(matrix(c(
@@ -1425,7 +1438,14 @@ apply_cropland_mask <- function(points_sf, raster_file, grid_spacing_m, classes,
         nearest <- crop_xy[which.min((crop_xy[, 1] - x)^2 + (crop_xy[, 2] - y)^2), ]
       }
     }
-    list(frac = mean(vals %in% classes), cell_ha = domain_ha, nearest = nearest)
+    frac <- mean(vals %in% classes)
+    if (nodata_as == "noncrop") {
+      inside <- terra::rasterize(domain_v, terra::rast(cell_r), field = 1, background = 0)
+      on_raster <- suppressWarnings(sf::st_intersection(domain_geom, raster_box))
+      frac <- sum(vals %in% classes) / sum(terra::values(inside, mat = FALSE)) *
+        sum(as.numeric(sf::st_area(on_raster))) / sum(as.numeric(sf::st_area(domain_geom)))
+    }
+    list(frac = frac, cell_ha = domain_ha, nearest = nearest)
   })
   frac <- vapply(stats, `[[`, numeric(1), "frac")
   domain_ha <- vapply(stats, `[[`, numeric(1), "cell_ha")
@@ -1623,7 +1643,8 @@ if(!is.null(SAMPLING_STRATEGY) && !USE_EXISTING_POINT_SHAPEFILE && !("samp_meth"
     filter_basis = CROPLAND_FILTER_BASIS,
     boundary_sf = boundary_sf,
     clip_to_boundary = CROPLAND_CLIP_TO_BOUNDARY,
-    relocate_anchor = CROPLAND_RELOCATE_ANCHOR
+    relocate_anchor = CROPLAND_RELOCATE_ANCHOR,
+    nodata_as = CROPLAND_NODATA
   )
 }
 
@@ -2686,6 +2707,7 @@ if (!RESUME_DSSAT_RUNS) {
 }
 
 # --- 3.3. Create Folders Function ---
+source(file.path(R_SCRIPTS_DIR, "initial_soil_water.R"), local = TRUE)
 create_folders_and_files <- function(i) {
   ID <- points[[POINT_ID_COLUMN]][i]       
   assigned_soil_id <- points$SOIL_ID[i]    
@@ -2752,6 +2774,8 @@ create_folders_and_files <- function(i) {
       content <- gsub("00000000", ID, content, fixed = TRUE)
     }
     content <- gsub(tools::file_path_sans_ext(TEMPLATE_FILE_NAME), ID, content, fixed = TRUE)
+    if (INITIAL_SOIL_WATER == "soil_fraction")
+      content <- set_initial_soil_water(content, dest_path, INITIAL_SOIL_WATER_FRACTION)
 
     # Substitute real per-point coordinates into the *FIELDS tier-2 line so DSSAT
     # does not log "Error reading latitude/longitude/elevation". The template
@@ -2848,7 +2872,7 @@ if (RESUME_DSSAT_RUNS) {
 if (length(ids_to_create_indices) > 0) {
   cl <- makeCluster(SOIL_CORES)
   on.exit(tryCatch(stopCluster(cl), error = function(e) NULL), add = TRUE)
-  clusterExport(cl, varlist = c("points", "SOIL_SOURCE", "PER_POINT_SOIL", "individual_soil_folder", "TEMPLATE_FILE_PATH", "create_folders_and_files", "TEMPLATE_FILE_NAME", "TEMPLATE_SOIL_ID_PLACEHOLDER", "POINT_ID_COLUMN", "weather_repo", "TEMPLATE_DIR", "SUPPORT_FILES", "LAT_COLUMN", "LONG_COLUMN"), envir = environment())
+  clusterExport(cl, varlist = c("points", "SOIL_SOURCE", "PER_POINT_SOIL", "individual_soil_folder", "TEMPLATE_FILE_PATH", "create_folders_and_files", "TEMPLATE_FILE_NAME", "TEMPLATE_SOIL_ID_PLACEHOLDER", "POINT_ID_COLUMN", "weather_repo", "TEMPLATE_DIR", "SUPPORT_FILES", "LAT_COLUMN", "LONG_COLUMN", "INITIAL_SOIL_WATER", "INITIAL_SOIL_WATER_FRACTION", "set_initial_soil_water", "read_water_limits", "limits_between", ".isw_rows", ".isw_column"), envir = environment())
   parLapply(cl, ids_to_create_indices, create_folders_and_files)
   stopCluster(cl)
   on.exit()  # clear the guard — cluster stopped cleanly

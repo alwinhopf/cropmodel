@@ -26,6 +26,7 @@ Config (under ``method.bayesian`` when ``engine: dream``)::
     thin: 1               # keep every k-th sample
     snooker: 0.1          # fraction of jumps that are gamma=1 mode-hops
     eps: 1e-4             # jitter added to each proposal (as a fraction of range)
+    chain_update: split   # split (two half-populations) | snapshot (all at once, approximate)
 """
 
 from __future__ import annotations
@@ -42,7 +43,8 @@ def run_dream(cfg: dict, score_results, space, *, progress: bool = True) -> Mcmc
 
     This implementation does not include the archive machinery required to
     claim full DREAM(ZS). ``score_results(list_of_theta)`` is the framework's
-    parallel evaluator; one generation is one parallel batch.
+    parallel evaluator; one generation is two parallel
+    batches (one with ``chain_update: snapshot``).
     """
     bcfg = cfg.get("method", {}).get("bayesian", {})
     n_chains = int(bcfg.get("n_chains", max(2 * space.ndim, 6)))
@@ -51,6 +53,9 @@ def run_dream(cfg: dict, score_results, space, *, progress: bool = True) -> Mcmc
     thin = max(1, int(bcfg.get("thin", 1)))
     snooker = float(bcfg.get("snooker", 0.1))
     eps = float(bcfg.get("eps", 1e-4))
+    update = str(bcfg.get("chain_update", "split")).lower()
+    if update not in ("split", "snapshot"):
+        raise ValueError("method.bayesian.chain_update must be 'split' or 'snapshot'")
     seed = int(cfg["calibrator"].get("seed", 42))
     rng = np.random.default_rng(seed)
 
@@ -88,32 +93,40 @@ def run_dream(cfg: dict, score_results, space, *, progress: bool = True) -> Mcmc
     accepts = proposals = 0
 
     for gen in range(n_gen):
-        # Snapshot the current chain states; difference vectors come from OTHER
-        # chains (classic DE-MC), so the proposal self-scales as chains contract.
-        cur_vecs = [vec(t) for t in cur_theta]
-        prop = []
-        for c in range(n_chains):
-            others = [k for k in range(n_chains) if k != c]
-            a, b = rng.choice(others, size=2, replace=False)
-            gamma = 1.0 if rng.uniform() < snooker else gamma_default
-            jump = gamma * (cur_vecs[a] - cur_vecs[b]) + eps * ranges * rng.standard_normal(d)
-            prop.append(space.to_theta(reflect(cur_vecs[c] + jump)))
+        # ``split``: update one random half of the chains using difference vectors
+        # from the other half, which stays fixed meanwhile. That keeps the update
+        # valid while each half still runs as one parallel batch. ``snapshot`` moves
+        # all chains at once from the same old population (approximate).
+        order = rng.permutation(n_chains)
+        half = n_chains // 2
+        groups = [order[:half], order[half:]] if update == "split" else [np.arange(n_chains)]
+        for group in groups:
+            cur_vecs = [vec(t) for t in cur_theta]
+            prop = {}
+            for c in group:
+                if update == "split":
+                    others = [k for k in range(n_chains) if k not in group]
+                else:
+                    others = [k for k in range(n_chains) if k != c]
+                a, b = rng.choice(others, size=2, replace=False)
+                gamma = 1.0 if rng.uniform() < snooker else gamma_default
+                jump = gamma * (cur_vecs[a] - cur_vecs[b]) + eps * ranges * rng.standard_normal(d)
+                prop[c] = space.to_theta(reflect(cur_vecs[c] + jump))
 
-        lp_prop = np.array([priors.log_prior_vec(space, t) for t in prop])
-        idx_in = [c for c in range(n_chains) if np.isfinite(lp_prop[c])]
-        res_in = score_results([prop[c] for c in idx_in]) if idx_in else []
-        logpost_prop = np.full(n_chains, -np.inf)
-        res_prop = [None] * n_chains
-        for c, r in zip(idx_in, res_in):
-            ll = r.loglik if np.isfinite(r.loglik) else -1e300
-            logpost_prop[c] = lp_prop[c] + ll
-            res_prop[c] = r
+            lp_prop = {c: priors.log_prior_vec(space, prop[c]) for c in group}
+            idx_in = [c for c in group if np.isfinite(lp_prop[c])]
+            res_prop = dict(zip(idx_in, score_results([prop[c] for c in idx_in]))) if idx_in else {}
+            for c in group:
+                proposals += 1
+                if c not in res_prop:
+                    continue
+                r = res_prop[c]
+                logpost = lp_prop[c] + (r.loglik if np.isfinite(r.loglik) else -1e300)
+                if np.log(rng.uniform()) < (logpost - cur_logpost[c]):
+                    cur_theta[c], cur_logpost[c], cur_res[c] = prop[c], logpost, r
+                    accepts += 1
 
         for c in range(n_chains):
-            proposals += 1
-            if np.log(rng.uniform()) < (logpost_prop[c] - cur_logpost[c]):
-                cur_theta[c], cur_logpost[c], cur_res[c] = prop[c], logpost_prop[c], res_prop[c]
-                accepts += 1
             chain_rows.append({"step": gen, "walker": c, "logpost": float(cur_logpost[c]),
                                **cur_theta[c]})
             if gen >= burn and ((gen - burn) % thin == 0):

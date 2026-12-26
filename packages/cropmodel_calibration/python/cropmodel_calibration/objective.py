@@ -175,6 +175,11 @@ def pointwise_loss(resid: pd.DataFrame, cfg: dict) -> pd.Series:
     return loss
 
 
+def _missing_penalty(cfg: dict) -> float:
+    """Offset added to an observation whose simulated value is missing."""
+    return float((cfg.get("objective", {}) or {}).get("missing_simulation_penalty", 1000.0))
+
+
 def _group_loss(group: pd.DataFrame, cfg: dict) -> float:
     """Aggregate standardized point losses for one output variable.
 
@@ -347,7 +352,7 @@ def build_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.Dat
             if pd.isna(sim) or pd.isna(meas):
                 if not pd.isna(meas) and pd.isna(sim):
                     # Penalise missing simulation for an observed variable by introducing a large residual
-                    penalty_sim = meas + 1000.0
+                    penalty_sim = meas + _missing_penalty(cfg)
                     rows.append(dict(exp_id=exp, treatment=int(r["treatment"]), user_var=sc_inv[base],
                                      dssat=base, kind=kind, date=pd.NaT, obs=float(meas),
                                      sim=float(penalty_sim), missing_simulation=True))
@@ -400,7 +405,7 @@ def build_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.Dat
                     rows.append(dict(exp_id=exp, treatment=int(r["treatment"]),
                                      user_var=user_var, dssat=dssat_var, kind=r["kind"],
                                      date=pd.NaT, obs=float(r["value"]),
-                                     sim=float(r["value"]) + 1000.0,
+                                     sim=float(r["value"]) + _missing_penalty(cfg),
                                      missing_simulation=True))
                     seen_scalar.add(key)
                     continue
@@ -411,7 +416,7 @@ def build_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.Dat
                 if pd.isna(r["value"]):
                     continue
                 if sub.empty or pd.isna(sub.iloc[0]["sim"]):
-                    sim_value = float(r["value"]) + 1000.0
+                    sim_value = float(r["value"]) + _missing_penalty(cfg)
                 else:
                     sim_value = float(sub.iloc[0]["sim"])
                 rows.append(dict(exp_id=exp, treatment=int(r["treatment"]),
@@ -452,9 +457,7 @@ def build_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.Dat
                     )
                 missing_simulation = bool(pd.isna(simv))
                 if missing_simulation:
-                    simv = float(r["value"]) + float(
-                        (cfg.get("objective", {}) or {}).get("missing_simulation_penalty", 1000.0)
-                    )
+                    simv = float(r["value"]) + _missing_penalty(cfg)
                 rows.append(dict(exp_id=exp, treatment=int(r["treatment"]),
                                  user_var=ts_inv.get(col, col), dssat=col, kind="timeseries",
                                  date=r["date"], obs=float(r["value"]), sim=float(simv),
@@ -546,6 +549,10 @@ def _autocorr_settings(cfg: dict) -> dict | None:
     """Parse ``objective.obs_autocorr`` (``true``, ``{rho: …}`` or ``{correlation_days: …}``)."""
     raw = (cfg.get("objective", {}) or {}).get("obs_autocorr", False)
     if raw is True:
+        warnings.warn(
+            "objective.obs_autocorr: true uses a placeholder decorrelation time of "
+            f"{DEFAULT_AUTOCORR_DAYS:g} days. Set obs_autocorr: {{correlation_days: N}} "
+            "from your own data.", UserWarning, stacklevel=2)
         return {"correlation_days": DEFAULT_AUTOCORR_DAYS}
     if not raw:
         return None
@@ -669,8 +676,10 @@ def score(results: dict, obs_table: pd.DataFrame, cfg: dict) -> ObjectiveResult:
         # is what the Bayesian engines expect.
         sc = float(np.sum(resid["_loss"] * resid["weight"]))
     elif weighting == "user":
-        # Raw normalised RMSE per variable x explicit weights. Full manual control,
-        # no automatic balancing of counts or scales.
+        # Normalised RMSE per variable x explicit weights, summed. RMSE is linear in
+        # the error, so a weight means the same at any misfit. An explicit
+        # ``score_metric`` still wins (``mse`` gives the ``unified`` score).
+        cfg = {**cfg, "objective": {"score_metric": "rmse", **(cfg.get("objective", {}) or {})}}
         sc = 0.0
         for uv, g in resid.groupby("user_var"):
             sc += float(wts.get(uv, 1.0)) * _group_loss(g, cfg)

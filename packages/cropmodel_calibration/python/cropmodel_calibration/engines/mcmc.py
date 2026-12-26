@@ -131,6 +131,7 @@ def run_mcmc(cfg: dict, score_results, space, *, progress: bool = True) -> McmcR
 
     chain_rows, samples = [], []          # samples: list of (theta, ObjectiveResult)
     accepts = proposals = 0
+    seen_accepts = seen_proposals = 0        # totals at the last adaptation
 
     for step in range(n_steps):
         sd = scale * ranges
@@ -163,8 +164,11 @@ def run_mcmc(cfg: dict, score_results, space, *, progress: bool = True) -> McmcR
                 samples.append((cur_theta[w], cur_res[w]))
 
         # Adapt the jump size during burn-in only (keeps the kept samples valid).
-        if step < burn and (step + 1) % adapt_every == 0 and proposals > 0:
-            ar = accepts / proposals
+        # Use the acceptance since the last adaptation: the cumulative rate still
+        # reflects old scales and makes the scale overshoot.
+        if step < burn and (step + 1) % adapt_every == 0:
+            ar = (accepts - seen_accepts) / (proposals - seen_proposals)
+            seen_accepts, seen_proposals = accepts, proposals
             scale = float(np.clip(scale * np.exp(ar - target), 1e-3, 1.0))
         if progress and (step + 1) % max(1, n_steps // 10) == 0:
             print(f"  step {step+1}/{n_steps}  acceptance {accepts/max(proposals,1):.2f}  "

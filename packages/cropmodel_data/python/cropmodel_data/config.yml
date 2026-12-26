@@ -14,6 +14,9 @@ weather:
     archive_url: "https://archive-api.open-meteo.com/v1/archive"
     # ERA5-Seamless: ERA5-Land temperature/humidity plus ERA5 forcing fields.
     model: "era5_seamless"
+    # Day boundaries of the daily values: auto = local time at the point,
+    # UTC = the former behaviour, or an IANA name such as "America/Chicago".
+    timezone: "auto"
     archive_lag_days: 6
     request_delay_seconds: 20
     minutely_limit_sleep_seconds: 75
@@ -21,6 +24,10 @@ weather:
     max_attempts: 12
     fetch_retries: 4
     fetch_backoff_seconds: 5
+  agera5:
+    # daily_mean = from the 24 h mean dew point and (TMAX+TMIN)/2;
+    # 15h = AgERA5's 15:00 value (the former behaviour, well below the daily mean).
+    rh2m: "daily_mean"
   chirps_v3:
     product: "rnl"
     stream: "final"

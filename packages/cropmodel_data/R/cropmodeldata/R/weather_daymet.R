@@ -69,7 +69,7 @@ process_weather_daymet <- function(shapefile, start_year, end_year, output_dir,
       # Calculate other weather variables
       weather_data$srad_mj <- (weather_data$`srad..W.m.2.` * weather_data$`dayl..s.`) / 1000000
       vp_Pa <- weather_data$`vp..Pa.`
-      weather_data$t_dew <- (237.3 * log(vp_Pa / 611.2)) / (17.27 - log(vp_Pa / 611.2))
+      weather_data$t_dew <- (243.5 * log(vp_Pa / 611.2)) / (17.67 - log(vp_Pa / 611.2))
       es_Pa <- 611.2 * exp((17.67 * weather_data$t_avg) / (weather_data$t_avg + 243.5))
       weather_data$rh_2m <- 100 * (vp_Pa / es_Pa)
       weather_data$rh_2m[weather_data$rh_2m > 100] <- 100

@@ -158,7 +158,7 @@ load_config <- function(path, validate = TRUE) {
     staging surrogate validation",
   `method.sample` = "active engine include_start n",
   `method.validation` = "k scheme",
-  `method.bayesian` = "adapt_interval batch_size behavioural_quantile burn_in engine ensemble_size eps
+  `method.bayesian` = "adapt_interval batch_size behavioural_quantile burn_in chain_update engine ensemble_size eps
     ess_frac implausibility implausibility_cutoff iterations kernel_floor
     kernel_scale min_accept move_kernel mutation_scale n n_chains n_generations
     n_init n_iter n_particles n_per_wave n_steps n_walkers oversample pad_frac

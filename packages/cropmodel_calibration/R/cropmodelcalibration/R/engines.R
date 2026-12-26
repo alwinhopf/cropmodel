@@ -11,7 +11,7 @@
 #' Mirrors engines/glue.py:run_glue. `design` is a data.frame with the parameter
 #' columns plus `score` and `loglik`.
 #' @export
-run_glue <- function(design, param_names, cfg, space = NULL) {
+run_glue <- function(design, param_names, cfg, space = NULL, has_start = FALSE) {
   d <- design
   rownames(d) <- NULL
   ll <- as.numeric(d$loglik)
@@ -24,7 +24,10 @@ run_glue <- function(design, param_names, cfg, space = NULL) {
     ll <- ll + lp
   }
 
-  finite <- is.finite(ll)
+  # The start point is not a draw from the prior. It can win "best" but gets no
+  # posterior weight and is not in the behavioural set. Mirrors engines/glue.py.
+  drawn <- !(isTRUE(has_start) & seq_len(nrow(d)) == 1L & nrow(d) > 1L)
+  finite <- is.finite(ll) & drawn
   w <- numeric(nrow(d))
   if (any(finite)) {
     m <- max(ll[finite])
@@ -43,8 +46,10 @@ run_glue <- function(design, param_names, cfg, space = NULL) {
     stop("GLUE found no valid candidates: every evaluated score is non-finite. ",
          "Inspect the spawn manifest and per-run DSSAT errors.", call. = FALSE)
   }
-  threshold <- as.numeric(quantile(valid_scores, q, names = FALSE, type = 7))
-  behavioural <- d[is.finite(d$score) & d$score <= threshold, , drop = FALSE]
+  drawn_scores <- d$score[is.finite(d$score) & drawn]
+  threshold <- as.numeric(quantile(if (length(drawn_scores)) drawn_scores else valid_scores,
+                                   q, names = FALSE, type = 7))
+  behavioural <- d[is.finite(d$score) & drawn & d$score <= threshold, , drop = FALSE]
 
   best_id0 <- which.min(score_for_min) - 1L
   best_theta <- setNames(as.list(as.numeric(d[best_id0 + 1L, param_names])), param_names)
@@ -518,6 +523,7 @@ run_mcmc <- function(cfg, score_results, space, progress = TRUE) {
   initial_design <- do.call(rbind, lapply(seq_len(n_walkers), function(w) as.data.frame(c(list(sample_id = w - 1L), cur_theta[[w]]), stringsAsFactors = FALSE)))
 
   chain_rows <- list(); samples <- list(); accepts <- 0L; proposals <- 0L
+  seen_accepts <- 0L; seen_proposals <- 0L        # totals at the last adaptation
   for (step in seq_len(n_steps) - 1L) {
     sd <- scale * ranges
     raw_props <- lapply(seq_len(n_walkers), function(w) vec(cur_theta[[w]]) + rnorm(ps_ndim(space), 0, sd))
@@ -542,8 +548,11 @@ run_mcmc <- function(cfg, score_results, space, progress = TRUE) {
       chain_rows[[length(chain_rows) + 1L]] <- c(list(step = step, walker = w - 1L, logpost = cur_logpost[w]), cur_theta[[w]])
       if (step >= burn && ((step - burn) %% thin == 0)) samples[[length(samples) + 1L]] <- list(theta = cur_theta[[w]], res = cur_res[[w]])
     }
-    if (step < burn && (step + 1L) %% adapt_every == 0 && proposals > 0) {
-      ar <- accepts / proposals; scale <- min(max(scale * exp(ar - target), 1e-3), 1.0)
+    # Acceptance since the last adaptation; the cumulative rate reflects old scales.
+    if (step < burn && (step + 1L) %% adapt_every == 0) {
+      ar <- (accepts - seen_accepts) / (proposals - seen_proposals)
+      seen_accepts <- accepts; seen_proposals <- proposals
+      scale <- min(max(scale * exp(ar - target), 1e-3), 1.0)
     }
   }
   if (length(samples) == 0) samples <- lapply(seq_len(n_walkers), function(w) list(theta = cur_theta[[w]], res = cur_res[[w]]))
@@ -691,6 +700,9 @@ run_dream <- function(cfg, score_results, space, progress = TRUE) {
   thin <- max(1L, as.integer(.cfg_get(bcfg, "thin", 1L)))
   snooker <- as.numeric(.cfg_get(bcfg, "snooker", 0.1))
   eps <- as.numeric(.cfg_get(bcfg, "eps", 1e-4))
+  update <- tolower(as.character(.cfg_get(bcfg, "chain_update", "split")))
+  if (!update %in% c("split", "snapshot"))
+    stop("method.bayesian.chain_update must be 'split' or 'snapshot'", call. = FALSE)
   set.seed(as.integer(.cfg_get(cfg$calibrator, "seed", 42L)))
   ranges <- space$high - space$low
   gamma_default <- 2.38 / sqrt(2 * d)
@@ -707,30 +719,32 @@ run_dream <- function(cfg, score_results, space, progress = TRUE) {
 
   samples <- list(); accepts <- 0L; proposals <- 0L
   for (gen in seq_len(n_gen)) {
-    cur_vecs <- lapply(cur_theta, vec)
-    prop <- vector("list", n_chains)
-    for (c in seq_len(n_chains)) {
-      others <- setdiff(seq_len(n_chains), c)
-      ab <- sample(others, 2L)
-      gamma <- if (runif(1) < snooker) 1.0 else gamma_default
-      jump <- gamma * (cur_vecs[[ab[1]]] - cur_vecs[[ab[2]]]) + eps * ranges * rnorm(d)
-      prop[[c]] <- ps_to_theta(space, ps_reflect(space, cur_vecs[[c]] + jump))
-    }
-    lp_prop <- vapply(prop, function(t) log_prior_vec(space, t), numeric(1))
-    idx_in <- which(is.finite(lp_prop))
-    res_in <- if (length(idx_in)) score_results(prop[idx_in]) else list()
-    lpost_prop <- rep(-Inf, n_chains); res_prop <- vector("list", n_chains)
-    for (j in seq_along(idx_in)) {
-      c <- idx_in[j]; r <- res_in[[j]]
-      ll <- if (is.finite(r$loglik)) r$loglik else -1e300
-      lpost_prop[c] <- lp_prop[c] + ll; res_prop[[c]] <- r
-    }
-    for (c in seq_len(n_chains)) {
-      proposals <- proposals + 1L
-      if (log(runif(1)) < (lpost_prop[c] - cur_lpost[c])) {
-        cur_theta[[c]] <- prop[[c]]; cur_lpost[c] <- lpost_prop[c]; cur_res[[c]] <- res_prop[[c]]
-        accepts <- accepts + 1L
+    # "split" updates one random half of the chains from the other, fixed half;
+    # "snapshot" moves all chains at once (approximate). Mirrors engines/dream.py.
+    ord <- sample.int(n_chains); half <- n_chains %/% 2L
+    groups <- if (update == "split") list(ord[seq_len(half)], ord[-seq_len(half)]) else list(seq_len(n_chains))
+    for (group in groups) {
+      cur_vecs <- lapply(cur_theta, vec)
+      prop <- lapply(group, function(c) {
+        ab <- sample(setdiff(seq_len(n_chains), if (update == "split") group else c), 2L)
+        gamma <- if (runif(1) < snooker) 1.0 else gamma_default
+        jump <- gamma * (cur_vecs[[ab[1]]] - cur_vecs[[ab[2]]]) + eps * ranges * rnorm(d)
+        ps_to_theta(space, ps_reflect(space, cur_vecs[[c]] + jump))
+      })
+      lp_prop <- vapply(prop, function(t) log_prior_vec(space, t), numeric(1))
+      idx_in <- which(is.finite(lp_prop))
+      res_in <- if (length(idx_in)) score_results(prop[idx_in]) else list()
+      proposals <- proposals + length(group)
+      for (j in seq_along(idx_in)) {
+        c <- group[idx_in[j]]; r <- res_in[[j]]
+        lpost <- lp_prop[idx_in[j]] + (if (is.finite(r$loglik)) r$loglik else -1e300)
+        if (log(runif(1)) < (lpost - cur_lpost[c])) {
+          cur_theta[[c]] <- prop[[idx_in[j]]]; cur_lpost[c] <- lpost; cur_res[[c]] <- r
+          accepts <- accepts + 1L
+        }
       }
+    }
+    for (c in seq_len(n_chains)) {
       if (gen > burn && ((gen - burn - 1L) %% thin == 0L))
         samples[[length(samples) + 1L]] <- list(theta = cur_theta[[c]], res = cur_res[[c]])
     }

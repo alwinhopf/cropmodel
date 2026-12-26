@@ -43,6 +43,14 @@ CROP_DIR    <- file.path(DSSAT_DIR, "Maize")
 CROP_EXT    <- "MZ"                       # MZX experiment / MZA observed
 OUT_DIR     <- file.path(PROJECT_ROOT, "validation")
 MAX_PARALLEL <- 2                         # passed through to the pipeline sweep
+# Starting soil water in the pipeline runs: soil_fraction = as wet, relative to its
+# own limits, as the FileX was on the experiment's soil; template = the FileX's SH2O.
+INITIAL_WATER <- Sys.getenv("VALIDATE_INITIAL_WATER", "soil_fraction")
+# *SOIL ANALYSIS of the FileX in the pipeline runs: drop (use each source's own soil
+# carbon and density) or keep. Applies to templates that this script writes.
+SOIL_ANALYSIS <- Sys.getenv("VALIDATE_SOIL_ANALYSIS", "drop")
+stopifnot(INITIAL_WATER %in% c("soil_fraction", "template"), SOIL_ANALYSIS %in% c("drop", "keep"))
+source(file.path(PROJECT_ROOT, "r_scripts", "initial_soil_water.R"))
 MODEL_CODE  <- "MZCER048"                 # CERES-Maize, for the original run
 
 # Experiments to validate (must each have a matching .MZA observed file).
@@ -262,7 +270,40 @@ adapt_template <- function(meta, out_path) {
       di <- di + 1L
     }
   }
+  if (SOIL_ANALYSIS == "drop") ln <- drop_soil_analysis(ln)
   writeLines(ln, out_path)
+}
+
+# Switch *SOIL ANALYSIS off (factor level SA = 0). It holds measurements of the
+# experiment's own soil and would overwrite the carbon and density of every source.
+drop_soil_analysis <- function(ln) {
+  header <- ""; end <- -1L
+  for (i in seq_along(ln)) {
+    if (startsWith(ln[i], "*")) header <- ""
+    if (startsWith(ln[i], "@N") && grepl(" SA ", ln[i], fixed = TRUE)) {
+      header <- ln[i]; end <- regexpr(" SA ", header, fixed = TRUE)[[1]] + 2L
+    } else if (nzchar(header) && grepl("^ *[0-9]+ *$", substr(ln[i], 1, 2)))
+      ln[i] <- paste0(substr(ln[i], 1, end - 2L), " 0", substring(ln[i], end + 1L))
+  }
+  ln
+}
+
+# Fraction of available water in the FileX's initial conditions on the experiment's
+# own soil, so that every soil source starts equally wet. NULL when unknown.
+native_water_fractions <- function(meta) {
+  sols <- list.files(file.path(DSSAT_DIR, "Soil"), pattern = "\\.SOL$", full.names = TRUE)
+  for (sol in sols) {
+    lines <- readLines(sol, warn = FALSE)
+    start <- which(startsWith(lines, paste0("*", meta$soil_id)))
+    if (!length(start)) next
+    profile <- tempfile(fileext = ".SOL"); on.exit(unlink(profile), add = TRUE)
+    rest <- lines[start[1]:length(lines)]
+    stop_at <- which(startsWith(rest, "*"))[2]
+    writeLines(if (is.na(stop_at)) rest else rest[seq_len(stop_at - 1L)], profile)
+    return(tryCatch(initial_water_fractions(readLines(meta$filex, warn = FALSE), profile),
+                    error = function(e) { message("  [pipeline] ", conditionMessage(e)); NULL }))
+  }
+  NULL
 }
 
 # ---- Pathway 3: pipeline sweep at the experiment's own coordinates ---------
@@ -281,7 +322,12 @@ run_pipeline_sweep <- function(meta, srcs) {
   tmpl <- file.path(tdir, basename(meta$filex))
   if (!file.exists(tmpl)) adapt_template(meta, tmpl) else
     message("  [pipeline] using the existing template ", tmpl, "; check that it matches ", meta$filex)
-  message("  [pipeline] initial soil water, soil N and soil analysis come from the FileX for every soil source")
+  water <- if (INITIAL_WATER == "soil_fraction") native_water_fractions(meta)
+  if (is.null(water)) {
+    message("  [pipeline] initial soil water is the FileX's own SH2O for every soil source")
+  } else message("  [pipeline] every soil source starts at the FileX's available-water fraction: ",
+                 paste(round(water, 2), collapse = ", "))
+  message("  [pipeline] initial soil N comes from the FileX for every soil source")
   for (e in c("CUL","ECO","SPE")) {                       # custom genotype, if any ships with the experiment
     g <- file.path(CROP_DIR, paste0(meta$exp, ".", e)); if (file.exists(g)) file.copy(g, tdir, overwrite = TRUE)
   }
@@ -304,6 +350,9 @@ run_pipeline_sweep <- function(meta, srcs) {
                    summary_csv  = file.path(OUT_DIR, paste0(meta$exp, "_pipeline_summary.csv")),
                    plot_png     = file.path(OUT_DIR, paste0(meta$exp, "_pipeline_boxplot.png")),
                    variance_csv = file.path(OUT_DIR, paste0(meta$exp, "_pipeline_variance.csv"))))
+  if (!is.null(water)) yml$base <- c(yml$base, list(
+    initial_soil_water = "soil_fraction",
+    initial_soil_water_fraction = if (length(water) == 1) water else as.list(water)))
   yml_path <- file.path(OUT_DIR, paste0("experiment_val_", meta$exp, ".yml"))
   yaml::write_yaml(yml, yml_path)
   status <- system2(cropmodeldata::find_rscript(), args = c(shQuote("run_experiment.R"), shQuote(yml_path)),
