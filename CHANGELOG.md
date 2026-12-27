@@ -4,6 +4,20 @@
 
 Changes that can alter results are marked **(results)**. Re-run affected studies.
 
+### Templates
+- **(results)** The bundled `CARINATA1984.SQX` (Python and R) is the corrected version of
+  7 November 2026 from DSSAT-Gridded-Run-Tutorial: winter fallow no longer gets a tillage
+  operation, carinata has its own simulation controls and harvest, and the cotton and peanut
+  rotations use their own planting and tillage dates. Re-run studies made with the bundled file.
+- New sequence templates: `CARINATA1985`, `CARINATA1986`, `STG0`-`STG2`, `IRSTG0`-`IRSTG2` and
+  `RFSTG0`-`RFSTG2`.
+- `MZCER048.ECO` gives CDAY as `15` instead of `15.0`. DSSAT 4.8.6.x stops on `15.0`; earlier
+  versions could not read it either and used their default of 15, so results do not change.
+
+### Runtime
+- Environmentally stratified grids work with affine 2 again (`TypeError: unsupported operand
+  type(s) for @`); the package allows it, but only affine 3 was tested.
+
 ### Calibration
 - **(results)** `objective.obs_autocorr` weights no longer depend on the candidate
   being scored. Python estimated the AR(1) correlation from each candidate's

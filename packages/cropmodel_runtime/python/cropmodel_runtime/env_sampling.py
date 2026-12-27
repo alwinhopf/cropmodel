@@ -800,8 +800,10 @@ def build_domain_env_stratified_grid(
                 w = min(block_size, c1 - col_off)
                 win = Window(col_off, row_off, w, h)
                 win_tf = crop_src.window_transform(win)
-                left, top = win_tf @ (0, 0)
-                right, bottom = win_tf @ (w, h)
+                # Written out: affine 2 has no `@` for points and affine 3 deprecates `*`.
+                left, top = win_tf.c, win_tf.f
+                right = win_tf.a * w + win_tf.b * h + win_tf.c
+                bottom = win_tf.d * w + win_tf.e * h + win_tf.f
                 win_box = box(min(left, right), min(bottom, top), max(left, right), max(bottom, top))
                 if not prep_domain_r.intersects(win_box):
                     continue
