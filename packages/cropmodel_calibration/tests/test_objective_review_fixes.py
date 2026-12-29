@@ -1,4 +1,6 @@
 """Regressions for the December 2026 objective review fixes."""
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -51,3 +53,52 @@ def test_metrics_exclude_missing_simulation_placeholders():
     m = obj._metrics_by(resid, "user_var")["yield"]
     assert m["n"] == 2 and m["n_missing"] == 1
     assert m["RMSE"] == pytest.approx(100.0)
+
+
+# The cases below run on DSSAT output; testthat/test_objective_review_fixes.R scores the
+# same numbers and expects the same results.
+OBS_COLUMNS = ["exp_id", "treatment", "variable", "kind", "date", "value", "sigma", "weight"]
+
+
+def _dssat_cfg(**objective):
+    return {"engine": {"scalar_outputs": {"yield": "HWAM"}, "timeseries_outputs": {"lai": "LAID"}},
+            "objective": objective}
+
+
+def _dssat_run(evaluate=None, plantgro=None):
+    return {"E": SimpleNamespace(status="success", evaluate=evaluate, plantgro=plantgro)}
+
+
+@pytest.mark.parametrize("source", ["evaluate", "table"])
+def test_failed_dssat_yield_is_penalised_or_rejected(source):
+    measured = [3200.0, 3100.0, 3000.0]
+    evaluate = pd.DataFrame(dict(treatment=[1, 2, 3], variable="HWAM", sim=[3000.0, np.nan, 3100.0], meas=measured))
+    table = pd.DataFrame(columns=OBS_COLUMNS)
+    if source == "table":   # the observation table replaces Evaluate.OUT's measured values
+        table = pd.DataFrame([("E", trt, "HWAM", "scalar", pd.NaT, value, np.nan, 1.0)
+                              for trt, value in zip([1, 2, 3], measured)], columns=OBS_COLUMNS)
+    results = _dssat_run(evaluate=evaluate)
+    scored = obj.score(results, table, _dssat_cfg())
+    assert scored.residuals["missing_simulation"].tolist() == [False, True, False]
+    assert scored.score == pytest.approx(((200 / 320) ** 2 + 1e6 + (100 / 300) ** 2) / 3)
+    assert scored.loglik == pytest.approx(-0.5 * ((200 / 320) ** 2 + 1e6 + (100 / 300) ** 2))
+    assert scored.per_var["yield"]["n_missing"] == 1
+    assert scored.per_var["yield"]["RMSE"] == pytest.approx(np.sqrt((200 ** 2 + 100 ** 2) / 2))
+    for policy in ("reject", "Reject"):
+        assert obj.score(results, table, _dssat_cfg(missing_simulation_policy=policy)).score == np.inf
+
+
+def test_observation_after_the_simulated_season_is_missing_unless_carried_forward():
+    plantgro = pd.DataFrame(dict(treatment=1, date=pd.date_range("2020-06-01", periods=3), DAP=[1, 2, 3],
+                                 LAID=[1.0, 2.0, 4.0]))
+    table = pd.DataFrame([("E", 1, "LAID", "timeseries", pd.Timestamp(day), value, np.nan, 1.0)
+                          for day, value in (("2020-06-02", 2.0), ("2020-06-13", 5.0))], columns=OBS_COLUMNS)
+    results = _dssat_run(plantgro=plantgro)
+    for cfg in (_dssat_cfg(), _dssat_cfg(timeseries_after_simulation_policy="missing")):
+        scored = obj.score(results, table, cfg)
+        assert scored.residuals["missing_simulation"].tolist() == [False, True]
+        assert scored.score == pytest.approx((1000 / 0.5) ** 2 / 2)
+    carried = obj.score(results, table, _dssat_cfg(timeseries_after_simulation_policy="carry_forward"))
+    assert carried.residuals["sim"].tolist() == [2.0, 4.0]
+    assert not carried.residuals["missing_simulation"].any()
+    assert carried.score == pytest.approx((1 / 0.5) ** 2 / 2)

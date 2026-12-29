@@ -219,7 +219,9 @@ metrics <- function(obs, sim) {
   as.numeric(row$value)
 }
 
-.timeseries_sim_value <- function(pg, treatment, date, col) {
+# Missing is the safe default after the last simulated date: carrying the final model
+# state forward can bias late observations toward agreement. Mirrors objective.py.
+.timeseries_sim_value <- function(pg, treatment, date, col, after_simulation_policy = "missing") {
   if (is.null(pg) || nrow(pg) == 0 || !all(c("treatment", "date", col) %in% names(pg))) {
     return(NA_real_)
   }
@@ -231,7 +233,8 @@ metrics <- function(obs, sim) {
   exact <- which(!is.na(dates) & dates == target)
   if (length(exact)) return(suppressWarnings(as.numeric(sub[[col]][exact[1]])))
   valid_dates <- which(!is.na(dates))
-  if (length(valid_dates) && !is.na(target) && target > max(dates[valid_dates])) {
+  if (identical(after_simulation_policy, "carry_forward") &&
+      length(valid_dates) && !is.na(target) && target > max(dates[valid_dates])) {
     last <- valid_dates[which.max(dates[valid_dates])]
     return(suppressWarnings(as.numeric(sub[[col]][last])))
   }
@@ -364,7 +367,8 @@ build_residuals <- function(results, obs_table, cfg) {
           add(data.frame(exp_id = exp, treatment = as.integer(r$treatment),
                          user_var = sc_inv[[base_var]], dssat = base_var, kind = kind,
                          date = as.Date(NA), obs = as.numeric(meas),
-                         sim = as.numeric(penalty_sim), stringsAsFactors = FALSE))
+                         sim = as.numeric(penalty_sim), missing_simulation = TRUE,
+                         stringsAsFactors = FALSE))
           seen_scalar <- c(seen_scalar, key)
         }
         next
@@ -373,7 +377,7 @@ build_residuals <- function(results, obs_table, cfg) {
       add(data.frame(exp_id = exp, treatment = as.integer(r$treatment),
                      user_var = sc_inv[[base_var]], dssat = base_var, kind = kind,
                      date = as.Date(NA), obs = as.numeric(meas), sim = as.numeric(sim),
-                     stringsAsFactors = FALSE))
+                     missing_simulation = FALSE, stringsAsFactors = FALSE))
       seen_scalar <- c(seen_scalar, key)
     }
   }
@@ -416,11 +420,12 @@ build_residuals <- function(results, obs_table, cfg) {
         sub <- if (nrow(ev) && all(c("treatment", "variable", "sim") %in% names(ev))) {
           ev[ev$treatment == r$treatment & ev$variable == dssat_var, , drop = FALSE]
         } else data.frame()
-        sim_value <- if (nrow(sub) == 0 || is.na(sub$sim[1])) obs_value + .missing_penalty(cfg) else as.numeric(sub$sim[1])
+        missing_simulation <- nrow(sub) == 0 || is.na(sub$sim[1])
+        sim_value <- if (missing_simulation) obs_value + .missing_penalty(cfg) else as.numeric(sub$sim[1])
         add(data.frame(exp_id = exp, treatment = as.integer(r$treatment),
                        user_var = user_var, dssat = dssat_var, kind = r$kind,
-                       date = as.Date(NA), obs = obs_value,
-                       sim = sim_value, stringsAsFactors = FALSE))
+                       date = as.Date(NA), obs = obs_value, sim = sim_value,
+                       missing_simulation = missing_simulation, stringsAsFactors = FALSE))
         seen_scalar <- c(seen_scalar, key)
       }
     }
@@ -429,6 +434,8 @@ build_residuals <- function(results, obs_table, cfg) {
   # time-series from PlantGro matched to FileT/CSV obs
   if (!is.null(obs_table) && nrow(obs_table) > 0) {
     ts_obs <- obs_table[obs_table$kind == "timeseries", , drop = FALSE]
+    late_series_policy <- tolower(as.character(.cfg_get(
+      .cfg_get(cfg, "objective", list()), "timeseries_after_simulation_policy", "missing")))
     for (exp in names(results)) {
       pg <- results[[exp]]$plantgro
       o <- ts_obs[ts_obs$exp_id == exp, , drop = FALSE]
@@ -442,18 +449,16 @@ build_residuals <- function(results, obs_table, cfg) {
         # scorable, matching the Python objective contract.
         if (!col %in% names(ts_inv)) next
         simv <- if (!is.null(pg) && nrow(pg) && col %in% names(pg)) {
-          .timeseries_sim_value(pg, r$treatment, r$date, col)
+          .timeseries_sim_value(pg, r$treatment, r$date, col,
+                                after_simulation_policy = late_series_policy)
         } else NA_real_
-        if (is.na(simv)) {
-          penalty <- as.numeric(.cfg_get(.cfg_get(cfg, "objective", list()),
-                                         "missing_simulation_penalty", 1000.0))
-          simv <- as.numeric(r$value) + penalty
-        }
+        missing_simulation <- is.na(simv)
+        if (missing_simulation) simv <- as.numeric(r$value) + .missing_penalty(cfg)
         uv <- ts_inv[[col]]
         add(data.frame(exp_id = exp, treatment = as.integer(r$treatment),
                        user_var = uv, dssat = col, kind = "timeseries",
                        date = r$date, obs = as.numeric(r$value), sim = as.numeric(simv),
-                       stringsAsFactors = FALSE))
+                       missing_simulation = missing_simulation, stringsAsFactors = FALSE))
       }
     }
   }
@@ -546,7 +551,8 @@ score <- function(results, obs_table, cfg) {
   resid$`_loss` <- .pointwise_loss(resid, cfg)
   failed <- any(vapply(results, function(r) identical(r$status, "error"), logical(1)))
   missing <- if ("missing_simulation" %in% names(resid)) resid$missing_simulation else rep(FALSE, nrow(resid))
-  policy <- .cfg_get(.cfg_get(cfg, "objective", list()), "missing_simulation_policy", "penalize")
+  policy <- tolower(as.character(.cfg_get(.cfg_get(cfg, "objective", list()),
+                                          "missing_simulation_policy", "penalize")))
   if (failed || (any(missing) && identical(policy, "reject"))) {
     return(structure(list(score = Inf, loglik = -Inf, residuals = resid,
                          per_var = lapply(split(resid, resid$user_var), .metrics_real),

@@ -13,7 +13,8 @@ test_that("the reference config validates", {
 test_that("validate_config collects every problem", {
   bad <- list(
     method = list(preset = "Z", validation = list(scheme = "weekly")),
-    objective = list(weighting = "bogus"),
+    objective = list(weighting = "bogus", missing_simulation_policy = "ignore",
+                     timeseries_after_simulation_policy = "carry-forward"),
     execution = list(backend = "spark"),
     assimilation = list(mode = "kalman"),
     gating = list(cultivar = "loose"),
@@ -26,6 +27,7 @@ test_that("validate_config collects every problem", {
   )
   msg <- tryCatch(validate_config(bad), error = function(e) conditionMessage(e))
   for (needle in c("method.preset", "validation.scheme", "objective.weighting",
+                   "missing_simulation_policy 'ignore'", "timeseries_after_simulation_policy 'carry-forward'",
                    "execution.backend", "assimilation.mode", "gating.cultivar",
                    "num_cores", "min (5) must be < max (1)", "start (50) is outside",
                    "prior.dist 'cauchy'")) {

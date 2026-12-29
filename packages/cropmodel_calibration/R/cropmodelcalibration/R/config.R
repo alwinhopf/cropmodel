@@ -296,6 +296,14 @@ validate_config <- function(cfg) {
   if (!weighting %in% WEIGHTING_MODES)
     errors <- c(errors, sprintf("objective.weighting '%s' is not one of %s.",
                                 weighting, paste(WEIGHTING_MODES, collapse = ", ")))
+  missing_policy <- tolower(as.character(.cfg_get(cfg$objective, "missing_simulation_policy", "penalize")))
+  if (!missing_policy %in% c("penalize", "reject"))
+    errors <- c(errors, sprintf("objective.missing_simulation_policy '%s' is not one of penalize, reject.",
+                                missing_policy))
+  late_policy <- tolower(as.character(.cfg_get(cfg$objective, "timeseries_after_simulation_policy", "missing")))
+  if (!late_policy %in% c("carry_forward", "missing"))
+    errors <- c(errors, sprintf("objective.timeseries_after_simulation_policy '%s' is not one of carry_forward, missing.",
+                                late_policy))
 
   backend <- tolower(as.character(.cfg_get(cfg$execution, "backend", "native")))
   if (!backend %in% EXECUTION_BACKENDS)

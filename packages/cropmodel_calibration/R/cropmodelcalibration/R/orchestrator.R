@@ -481,8 +481,17 @@ calibrate <- function(cfg, progress = TRUE) {
   scores <- vapply(results, function(r) if (is.finite(r$score)) r$score else Inf, numeric(1))
   best <- results[[which.min(scores)]]
   weights <- .cfg_get(.cfg_get(cfg, "objective", list()), "weights", list())
-  if (nrow(best$residuals) > 0) {
-    z2 <- tapply((best$residuals$resid / best$residuals$sigma)^2, best$residuals$user_var, mean)
+  # Rows without a simulated value hold a synthetic penalty, not an error of the
+  # variable. A variable with only such rows keeps its configured weight.
+  real <- best$residuals
+  if ("missing_simulation" %in% names(real)) real <- real[!real$missing_simulation %in% TRUE, , drop = FALSE]
+  unsimulated <- sort(setdiff(as.character(best$residuals$user_var), as.character(real$user_var)))
+  if (length(unsimulated)) {
+    warning("agmip_wls: the best probe run has no simulated values for ", paste(unsimulated, collapse = ", "),
+            "; the configured weight is kept.", call. = FALSE)
+  }
+  if (nrow(real) > 0) {
+    z2 <- tapply((real$resid / real$sigma)^2, as.character(real$user_var), mean)
     usable <- is.finite(z2) & z2 > 1e-12
     # A perfectly fitted variable gets the largest weight found for the others.
     ceiling_w <- if (any(usable)) max(1.0 / z2[usable]) else 1.0

@@ -28,7 +28,8 @@ def test_validate_config_accepts_custom_pipeline():
 def test_validate_config_collects_all_problems():
     bad = {
         "method": {"preset": "Z", "validation": {"scheme": "weekly"}},
-        "objective": {"weighting": "bogus"},
+        "objective": {"weighting": "bogus", "missing_simulation_policy": "ignore",
+                      "timeseries_after_simulation_policy": "carry-forward"},
         "execution": {"backend": "spark"},
         "assimilation": {"mode": "kalman"},
         "gating": {"cultivar": "loose"},
@@ -45,6 +46,7 @@ def test_validate_config_collects_all_problems():
         cfgmod.validate_config(bad)
     msg = str(ei.value)
     for needle in ("method.preset", "validation.scheme", "objective.weighting",
+                   "missing_simulation_policy 'ignore'", "timeseries_after_simulation_policy 'carry-forward'",
                    "execution.backend", "assimilation.mode", "gating.cultivar",
                    "num_cores", "min (5) must be < max (1)", "start (50) is outside",
                    "prior.dist 'cauchy'"):

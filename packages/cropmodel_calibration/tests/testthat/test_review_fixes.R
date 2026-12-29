@@ -115,6 +115,18 @@ test_that("agmip weights do not depend on units", {
   expect_equal(unlist(out$objective$weights)[c("yield", "date", "perfect")], c(yield = 0.25, date = 0.25, perfect = 0.25))
 })
 
+test_that("agmip weights ignore missing simulations", {
+  # A synthetic +1000 penalty says nothing about the error of LAI or biomass.
+  residuals <- data.frame(user_var = c("yield", "lai", "lai", "biomass"),
+                          resid = c(200, 0.6, 1000, 1000), sigma = c(100, 0.3, 0.3, 500),
+                          missing_simulation = c(FALSE, FALSE, TRUE, TRUE))
+  local_mocked_bindings(evaluate_thetas = function(cfg, thetas, ...)
+    list(results = lapply(thetas, function(t) fix_scored(1, residuals))), .package = "cropmodelcalibration")
+  cfg <- list(calibrator = list(wls_probe_n = 3), objective = list(weights = list(biomass = 0.5)))
+  expect_warning(out <- .agmip_reweight(cfg, list(space = fix_space()), 1, 1, FALSE), "no simulated values for biomass")
+  expect_equal(unlist(out$objective$weights)[c("yield", "lai", "biomass")], c(yield = 0.25, lai = 0.25, biomass = 0.5))
+})
+
 test_that("failed evaluations are not cached", {
   expect_true(.cacheable(list(E1 = list(status = "success")), fix_scored(1)))
   expect_false(.cacheable(list(E1 = list(status = "error")), fix_scored(1)))

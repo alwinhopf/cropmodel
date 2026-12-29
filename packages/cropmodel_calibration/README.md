@@ -61,8 +61,6 @@ Known differences between the twins:
 
 - `step` (rounding a parameter to the writer's grid) is applied in Python only.
 - `fixed_parameters()` lists non-calibrated cultivars in Python only.
-- Residuals flag `missing_simulation` rows in Python only.
-- Between output dates, R always carries the last simulated value forward.
 - `obs_autocorr` uses residuals in Python and observations in R.
 - Weather gap filling (`weather.fill_gap`, `NasaPowerProvider`) is Python only.
 
@@ -81,7 +79,12 @@ These rules hold in both languages unless listed above.
   the smallest error an observation can have. Set it when observations can be zero: a
   percentage of zero is no error, and such rows then decide the score (a warning says so).
 - **`agmip_wls`.** Weights come from sigma-standardised residuals, so they do not depend
-  on units.
+  on units. Rows without a simulated value do not count; a variable with only such rows
+  keeps its configured weight, with a warning.
+- **Missing simulations.** An observation without a simulated value adds a penalty
+  (`missing_simulation_policy: penalize`) or rejects the parameter set (`reject`). That
+  includes observations after the last simulated date, unless
+  `timeseries_after_simulation_policy: carry_forward` compares them with the last value.
 - **ABC-SMC.** Particles carry importance weights, and `ess` is computed from them. The
   posterior differs from earlier versions, which widened with every wave.
 - **Failed runs.** They are not cached and never become the best result. An optimizer

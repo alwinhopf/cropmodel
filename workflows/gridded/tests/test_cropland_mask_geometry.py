@@ -186,3 +186,59 @@ def test_raster_gaps_are_not_cropland(tmp_path, x, noncrop, exclude):
     assert done.returncode == 0, done.stderr
     values = [float(line.split()[1]) for line in done.stdout.splitlines() if line.startswith("FRAC")]
     assert values == pytest.approx([noncrop, exclude])
+
+
+def test_cells_that_cut_through_pixels_get_the_same_fraction_in_both_languages(tmp_path):
+    # Real grid cells do not line up with the raster. Pixels that only touch the cell
+    # edge must not count: with them, a 100 m cell of 30 m pixels exceeds 1.0 here.
+    raster = tmp_path / "unaligned.tif"
+    values = np.where(np.random.default_rng(3).random((60, 60)) < 0.8, 82, 1).astype(np.uint8)
+    with rasterio.open(raster, "w", driver="GTiff", height=60, width=60, count=1, dtype=values.dtype,
+                       crs="EPSG:5070", transform=from_origin(0, 1800, 30, 30), nodata=255) as dst:
+        dst.write(values, 1)
+    xy = [(307.0, 411.0), (907.0, 911.0), (1307.0, 611.0)]
+    points = gpd.GeoDataFrame({"ID": ["00000001", "00000002", "00000003"], "LAT": 0.0, "LONG": 0.0},
+                              geometry=[Point(*p) for p in xy], crs="EPSG:5070")
+    apply_mask = _python_mask_function(tmp_path)
+    centres = np.arange(60) * 30 + 15.0
+    expected, got = [], []
+    for size in (100, 500):
+        for x, y in xy:
+            cols = np.abs(centres - x) < size / 2
+            rows = np.abs(1800 - centres - y) < size / 2
+            expected.append((values[np.ix_(rows, cols)] == 82).mean())
+        for mode in ("noncrop", "exclude"):
+            fractions = apply_mask(points, raster, size, [82], strict=True, clip_to_boundary=False,
+                                   nodata_as=mode).crop_frac.tolist()
+            assert fractions == pytest.approx(expected[-3:])
+            got += fractions
+
+    rscript = find_rscript()
+    if rscript is None:
+        pytest.skip("Rscript is not installed")
+    script = tmp_path / "unaligned.R"
+    script.write_text(f"""
+    if (!requireNamespace("sf", quietly=TRUE) || !requireNamespace("terra", quietly=TRUE)) quit(status=3)
+    library(sf)
+    parsed <- parse(file={json.dumps(str(ROOT / 'dssat_main_pipeline.R'))})
+    hit <- which(vapply(parsed, function(x) grepl('^apply_cropland_mask <- function', paste(deparse(x), collapse=' ')), logical(1)))
+    eval(parsed[[hit]])
+    resolve_optional_path <- function(path) path
+    POINT_SHAPEFILE_PATH <- {json.dumps(str(tmp_path / 'r_unaligned.shp'))}
+    pts <- st_sf(ID=c('00000001', '00000002', '00000003'), LAT=0, LONG=0, geometry=st_sfc(
+      {", ".join(f"st_point(c({x},{y}))" for x, y in xy)}, crs=5070))
+    for (size in c(100, 500)) for (mode in c("noncrop", "exclude")) {{
+      out <- apply_cropland_mask(pts, {json.dumps(str(raster))}, size, 82, strict=TRUE,
+        clip_to_boundary=FALSE, relocate_anchor=TRUE, nodata_as=mode)
+      cat("FRAC", format(out$crop_frac, digits=10), "\\n")
+      moved <- abs(st_coordinates(out) - st_coordinates(pts))
+      cat("INSIDE", all(moved <= size / 2), "\\n")
+    }}
+    """, encoding="utf-8")
+    done = subprocess.run([rscript, "--vanilla", str(script)], capture_output=True, text=True)
+    if done.returncode == 3:
+        pytest.skip("R sf/terra packages are not installed")
+    assert done.returncode == 0, done.stderr
+    lines = [line.split() for line in done.stdout.splitlines()]
+    assert [float(v) for line in lines if line[0] == "FRAC" for v in line[1:]] == pytest.approx(got)
+    assert [line[1] for line in lines if line[0] == "INSIDE"] == ["TRUE"] * 4

@@ -61,6 +61,15 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
   shift the values to other parameters.
 - **(results)** `objective.weighting: user` is the weighted sum of normalised RMSE, as
   documented. It was identical to `unified`; `score_metric: mse` restores that.
+- **(results)** R flags missing DSSAT simulations, as Python does. R scored them as an
+  ordinary residual of +1000, so the standardized penalty, `missing_simulation_policy:
+  reject`, `n_missing` and the SMC-PF and ES-MDA rules above had no effect on DSSAT runs.
+- **(results)** R follows `objective.timeseries_after_simulation_policy` for DSSAT runs. The
+  default, `missing`, penalises observations after the last simulated date; R always carried
+  the last value forward. `carry_forward` restores that. R also rejects unknown values of
+  this setting and of `missing_simulation_policy`.
+- **(results)** `agmip_wls` leaves rows without a simulated value out of its weights (Python
+  and R). One observation after harvest could reduce the weight of a variable to almost zero.
 - `objective.missing_simulation_penalty` applies to scalar outputs too (it was fixed at
   1000 there).
 - `obs_autocorr: true` warns that its 14-day decorrelation time is a placeholder.
@@ -87,6 +96,14 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
   former split.
 - **(results)** Raster gaps inside a grid cell count as not cropland.
   `cropland_nodata: exclude` leaves them out of the fraction, as before.
+- **(results)** The R cropland mask counts pixels whose centre lies in the cell, as Python
+  does. It also counted pixels that only touch the edge: with 30 m pixels, `crop_frac` and
+  `crop_ha` were about 13% too high for 500 m cells, 6% for 1 km and 1% for 5 km.
+- **(results)** R rebuilds a saved grid when its settings, boundary or cropland raster
+  changed, as Python does, and rebuilds grids saved by earlier versions once. The record is
+  `<grid>.grid-provenance.json`. A driver also rebuilds a grid that the other language saved.
+- Both drivers identify a cropland raster given relative to `input_root_dir` by its contents.
+  They looked for it in the code folder, so a changed raster could go unnoticed.
 
 ### Weather inputs
 - **(results)** TAV/AMP in every DSSAT `.WTH` writer (Python and R) use one

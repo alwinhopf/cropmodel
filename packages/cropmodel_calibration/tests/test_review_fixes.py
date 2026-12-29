@@ -189,6 +189,19 @@ def test_agmip_weights_do_not_depend_on_units(monkeypatch):
     assert out["objective"]["weights"] == {"yield": 0.25, "date": 0.25, "perfect": 0.25}
 
 
+def test_agmip_weights_ignore_missing_simulations(monkeypatch):
+    # A synthetic +1000 penalty says nothing about the error of LAI or biomass.
+    residuals = pd.DataFrame({"user_var": ["yield", "lai", "lai", "biomass"],
+                              "resid": [200.0, 0.6, 1000.0, 1000.0], "sigma": [100.0, 0.3, 0.3, 500.0],
+                              "missing_simulation": [False, False, True, True]})
+    monkeypatch.setattr(orchestrator, "evaluate_thetas",
+                        lambda cfg, thetas, **kw: ([_scored(1, residuals)] * len(thetas), None))
+    cfg = {"calibrator": {"wls_probe_n": 3}, "objective": {"weights": {"biomass": 0.5}}}
+    with pytest.warns(RuntimeWarning, match="no simulated values for biomass"):
+        out = orchestrator._agmip_reweight(cfg, (_space(),), 1, 1, False)
+    assert out["objective"]["weights"] == pytest.approx({"yield": 0.25, "lai": 0.25, "biomass": 0.5})
+
+
 # --- evaluation cache and ties -----------------------------------------------
 
 def test_failed_evaluations_are_not_cached():

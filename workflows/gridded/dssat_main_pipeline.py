@@ -679,7 +679,10 @@ def _sha256_file_collection(paths) -> str | None:
 
 
 _boundary_path = os.path.join(SHAPEFILE_DIR, BOUNDARY_SHAPEFILE_NAME)
-_raster_path = resolve_config_path(CROPLAND_RASTER_FILE, CODE_ROOT_DIR) if CROPLAND_RASTER_FILE else ""
+# The mask reads a relative raster path from the input root, the sampler from the code root.
+_raster_path = resolve_config_path(
+    CROPLAND_RASTER_FILE, INPUT_ROOT_DIR if SAMPLING_STRATEGY is None else CODE_ROOT_DIR
+) if CROPLAND_RASTER_FILE else ""
 RUN_PROVENANCE = {
     "schema": 2,
     "grid": {"spacing_m": GRID_SPACING_METERS, "existing": USE_EXISTING_POINT_SHAPEFILE,
@@ -1390,13 +1393,19 @@ if __name__ == '__main__':
     grid_identity = {"grid": RUN_PROVENANCE["grid"], "cropland": RUN_PROVENANCE["cropland"]}
     boundary_sf = None
 
-    if (not USE_EXISTING_POINT_SHAPEFILE
-            and ((USE_CROPLAND_MASK and REUSE_CROPLAND_GRID)
-                 or (USE_MASTER_GRID and REUSE_MASTER_GRID))
-            and os.path.exists(POINT_SHAPEFILE_PATH)
-            and (SAMPLING_STRATEGY is None or all(Path(POINT_SHAPEFILE_PATH).with_suffix(ext).exists()
-                 for ext in (".cells.gpkg", ".sampling.json")))
-            and recorded_grid_provenance == grid_identity):
+    can_reuse_derived = (
+        not USE_EXISTING_POINT_SHAPEFILE
+        and ((USE_CROPLAND_MASK and REUSE_CROPLAND_GRID)
+             or (USE_MASTER_GRID and REUSE_MASTER_GRID))
+        and os.path.exists(POINT_SHAPEFILE_PATH)
+        and (SAMPLING_STRATEGY is None or all(Path(POINT_SHAPEFILE_PATH).with_suffix(ext).exists()
+             for ext in (".cells.gpkg", ".sampling.json")))
+        and recorded_grid_provenance == grid_identity)
+    if not can_reuse_derived:
+        # An interrupted rebuild must not leave a new grid beside the old identity.
+        grid_manifest_path.unlink(missing_ok=True)
+
+    if can_reuse_derived:
         print(f"Reusing existing derived grid: {POINT_SHAPEFILE_PATH}")
         gridfile = gpd.read_file(POINT_SHAPEFILE_PATH)
     elif USE_EXISTING_POINT_SHAPEFILE:
@@ -1496,7 +1505,9 @@ if __name__ == '__main__':
             nodata_as=CROPLAND_NODATA,
         )
 
-    if not USE_EXISTING_POINT_SHAPEFILE:
+    # Without a usable raster the mask keeps all cells and writes no derived grid.
+    if not USE_EXISTING_POINT_SHAPEFILE and (
+            not USE_CROPLAND_MASK or {"crop_pct", "samp_meth"} & set(gridfile.columns)):
         grid_manifest_path.write_text(
             json.dumps(grid_identity, indent=2, sort_keys=True, default=str) + "\n",
             encoding="utf-8",

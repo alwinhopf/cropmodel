@@ -15,6 +15,7 @@ import gc
 import json
 import logging
 import re
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -905,7 +906,17 @@ def _agmip_reweight(cfg: dict, setup, n_workers, seed, progress) -> dict:
     weights = dict(out.get("objective", {}).get("weights", {}) or {})
     if not best.residuals.empty:
         derived = {}
-        for uv, g in best.residuals.groupby("user_var"):
+        # Rows without a simulated value hold a synthetic penalty, not an error of the
+        # variable. A variable with only such rows keeps its configured weight.
+        missing = best.residuals.get(
+            "missing_simulation", pd.Series(False, index=best.residuals.index)).astype(bool)
+        real = best.residuals[~missing]
+        unsimulated = sorted(set(best.residuals["user_var"]) - set(real["user_var"]))
+        if unsimulated:
+            warnings.warn(
+                f"agmip_wls: the best probe run has no simulated values for {', '.join(unsimulated)}; "
+                "the configured weight is kept.", RuntimeWarning, stacklevel=2)
+        for uv, g in real.groupby("user_var"):
             z2 = float(np.mean((g["resid"] / g["sigma"]) ** 2))
             derived[uv] = 1.0 / z2 if np.isfinite(z2) and z2 > 1e-12 else None
         # A perfectly fitted variable has no usable variance estimate: give it the

@@ -1420,7 +1420,9 @@ apply_cropland_mask <- function(points_sf, raster_file, grid_spacing_m, classes,
     domain_v <- terra::vect(domain_geom)
     cell_r <- tryCatch({
       cropped <- terra::crop(r, domain_v, snap = "out")
-      terra::mask(cropped, domain_v)
+      # Pixel centres decide, as in rasterize() below and in rasterio. The default also
+      # keeps pixels that only touch the edge, which overstates the cropland fraction.
+      terra::mask(cropped, domain_v, touches = FALSE)
     }, error = function(e) NULL)
     if (is.null(cell_r) || terra::ncell(cell_r) == 0) {
       return(list(frac = NA_real_, cell_ha = domain_ha, nearest = c(NA_real_, NA_real_)))
@@ -1541,11 +1543,53 @@ dir.create(OUTPUT_ROOT_DIR, recursive = TRUE, showWarnings = FALSE)
 setwd(OUTPUT_ROOT_DIR)
 dir.create(GRIDPOINTS_OUTPUT_DIR, recursive = TRUE, showWarnings = FALSE)
 
+.hash_file_set <- function(path) {
+  path <- path[!is.na(path) & nzchar(path) & file.exists(path)]
+  if (!length(path)) return(NA_character_)
+  files <- unlist(lapply(path, function(p) {
+    if (tolower(tools::file_ext(p)) == "shp") {
+      list.files(dirname(p), pattern = paste0("^", tools::file_path_sans_ext(basename(p)), "[.]"),
+                 full.names = TRUE)
+    } else p
+  }), use.names = FALSE)
+  files <- sort(unique(files[file.info(files)$isdir %in% FALSE]))
+  if (!length(files)) return(NA_character_)
+  paste(paste0(basename(files), "=", unname(tools::md5sum(files))), collapse = ":")
+}
+.BOUNDARY_HASH <- .hash_file_set(file.path(SHAPEFILE_DIR, BOUNDARY_SHAPEFILE_NAME))
+# The mask reads a relative raster path from the input root, the sampler from the code root.
+.CROPLAND_RASTER_HASH <- .hash_file_set(if (nzchar(CROPLAND_RASTER_FILE)) resolve_config_path(
+  CROPLAND_RASTER_FILE, if (is.null(SAMPLING_STRATEGY)) INPUT_ROOT_DIR else CODE_ROOT_DIR) else "")
+
+# Settings and input files behind the saved grid; a grid made from others is rebuilt.
+# Python keeps its own identity in the same file, so each driver rebuilds the other's grid.
+GRID_MANIFEST_PATH <- paste0(tools::file_path_sans_ext(POINT_SHAPEFILE_PATH), ".grid-provenance.json")
+.grid_identity <- as.character(jsonlite::toJSON(list(
+  driver = "R",
+  grid = list(spacing_m = GRID_SPACING_METERS, boundary = .BOUNDARY_HASH,
+              filter = if (ENABLE_BOUNDARY_FILTER) list(BOUNDARY_FILTER_COLUMN, BOUNDARY_FILTER_VALUE),
+              master = if (USE_MASTER_GRID) list(
+                spacing_m = MASTER_GRID_SPACING_METERS, crs = MASTER_GRID_CRS,
+                origin = c(MASTER_GRID_ORIGIN_X, MASTER_GRID_ORIGIN_Y),
+                phase = c(MASTER_GRID_PHASE_ROW, MASTER_GRID_PHASE_COL), path = MASTER_GRID_PATH)),
+  cropland = if (USE_CROPLAND_MASK) list(
+    raster = .CROPLAND_RASTER_HASH, classes = CROPLAND_CLASSES, min_fraction = CROPLAND_MIN_FRACTION,
+    filter_basis = CROPLAND_FILTER_BASIS, nodata = CROPLAND_NODATA,
+    clip_to_boundary = CROPLAND_CLIP_TO_BOUNDARY, relocate_anchor = CROPLAND_RELOCATE_ANCHOR,
+    sampling_identity = .SAMPLING_GRID_KEY, sampling_strategy = SAMPLING_STRATEGY)
+), auto_unbox = TRUE, pretty = TRUE, digits = NA, null = "null", na = "null"))
+.recorded_grid_identity <- if (file.exists(GRID_MANIFEST_PATH))
+  paste(readLines(GRID_MANIFEST_PATH, warn = FALSE, encoding = "UTF-8"), collapse = "\n") else ""
+
 gridfile <- NULL
 boundary_sf <- NULL
 can_reuse_derived <- !USE_EXISTING_POINT_SHAPEFILE &&
   ((USE_CROPLAND_MASK && REUSE_CROPLAND_GRID) ||
    (USE_MASTER_GRID && REUSE_MASTER_GRID)) && file.exists(POINT_SHAPEFILE_PATH)
+if (can_reuse_derived && !identical(.recorded_grid_identity, enc2utf8(.grid_identity))) {
+  message("Saved grid was made with other settings, input files or an older version; rebuilding it: ", POINT_SHAPEFILE_PATH)
+  can_reuse_derived <- FALSE
+}
 if(!is.null(SAMPLING_STRATEGY)) can_reuse_derived <- can_reuse_derived &&
   all(file.exists(paste0(tools::file_path_sans_ext(POINT_SHAPEFILE_PATH),c(".cells.gpkg",".sampling.json"))))
 if (can_reuse_derived) {
@@ -1561,6 +1605,8 @@ if (can_reuse_derived) {
     message("Existing derived grid does not match the master-grid settings; regenerating it.")
   }
 }
+# An interrupted rebuild must not leave a new grid beside the old identity.
+if (is.null(gridfile)) unlink(GRID_MANIFEST_PATH)
 
 if (is.null(gridfile) && USE_EXISTING_POINT_SHAPEFILE) {
   message(sprintf("Using existing point shapefile: %s", EXISTING_POINT_SHAPEFILE_PATH))
@@ -1646,6 +1692,12 @@ if(!is.null(SAMPLING_STRATEGY) && !USE_EXISTING_POINT_SHAPEFILE && !("samp_meth"
     relocate_anchor = CROPLAND_RELOCATE_ANCHOR,
     nodata_as = CROPLAND_NODATA
   )
+}
+
+# Without a usable raster the mask keeps all cells and writes no derived grid.
+if (!USE_EXISTING_POINT_SHAPEFILE &&
+    (!USE_CROPLAND_MASK || any(c("crop_pct", "samp_meth") %in% names(gridfile)))) {
+  writeLines(enc2utf8(.grid_identity), GRID_MANIFEST_PATH, useBytes = TRUE)
 }
 
 message(sprintf("Grid points ready: %d point(s)", nrow(gridfile)))
@@ -2573,19 +2625,6 @@ message("STEP 3: RUNNING DSSAT SIMULATIONS")
 # Content-address the per-point run root from the merged configuration and the
 # actual file-backed scientific inputs. The combined output filename remains
 # stable, while stale point OUT files cannot leak into a changed scenario.
-.hash_file_set <- function(path) {
-  path <- path[!is.na(path) & nzchar(path) & file.exists(path)]
-  if (!length(path)) return(NA_character_)
-  files <- unlist(lapply(path, function(p) {
-    if (tolower(tools::file_ext(p)) == "shp") {
-      list.files(dirname(p), pattern = paste0("^", tools::file_path_sans_ext(basename(p)), "[.]"),
-                 full.names = TRUE)
-    } else p
-  }), use.names = FALSE)
-  files <- sort(unique(files[file.info(files)$isdir %in% FALSE]))
-  if (!length(files)) return(NA_character_)
-  paste(paste0(basename(files), "=", unname(tools::md5sum(files))), collapse = ":")
-}
 .hash_object <- function(x) {
   tf <- tempfile(fileext = ".rds")
   on.exit(unlink(tf), add = TRUE)
@@ -2596,8 +2635,8 @@ RUN_PROVENANCE <- list(
   schema = 2L,
   config = .CONFIG,
   existing_points = .hash_file_set(EXISTING_POINT_SHAPEFILE_PATH),
-  boundary = .hash_file_set(file.path(SHAPEFILE_DIR, BOUNDARY_SHAPEFILE_NAME)),
-  cropland = .hash_file_set(if (nzchar(CROPLAND_RASTER_FILE)) resolve_config_path(CROPLAND_RASTER_FILE, CODE_ROOT_DIR) else ""),
+  boundary = .BOUNDARY_HASH,
+  cropland = .CROPLAND_RASTER_HASH,
   template = .hash_file_set(TEMPLATE_FILE_PATH),
   external_soil = if (CHECK_PROVENANCE) .hash_file_set(EXTERNAL_SOIL_FILE) else NULL,
   resolved_inputs = list(

@@ -79,7 +79,7 @@ cropland_classes:       [82]         # NLCD class 82 = cultivated crops
 cropland_min_fraction:  0            # 0 means keep cells with >0 cropland
 cropland_nodata:        "noncrop"    # raster gaps inside a cell: noncrop = count as not cropland; exclude = leave out of the fraction
 cropland_strict:        false        # true = stop if raster/dependency is missing
-reuse_cropland_grid:    true         # reuse saved cropland grid for same project/res/classes/threshold
+reuse_cropland_grid:    true         # reuse the saved cropland grid while its settings and input files are unchanged
 cropland_filter_basis:  "cell_fraction" # cell_fraction (legacy) or point (strict nested membership)
 cropland_clip_to_boundary: true      # clip square cells to the selected study boundary before area/fraction
 cropland_relocate_anchor: false      # optionally move retained points to the nearest in-cell cropland pixel

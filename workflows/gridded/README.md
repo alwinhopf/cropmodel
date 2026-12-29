@@ -65,8 +65,11 @@ cluster. The runner resolves the model executable before launching subprocesses.
 | `VALIDATE_INITIAL_WATER` (environment) | relative | `validate_against_observed.R` starts every soil source at the available-water fraction that the experiment's own soil had. `template` keeps the FileX's SH2O. |
 | `VALIDATE_SOIL_ANALYSIS` (environment) | off | The FileX's soil analysis describes the experiment's soil, so it is not applied to other soils. `keep` applies it to all. Initial soil nitrogen still comes from the FileX. |
 
-After changing `cropland_nodata`, delete the saved cropland grid before an R run: R reuses it
-without noticing the change. Python rebuilds it.
+With `reuse_cropland_grid` or `reuse_master_grid`, a saved grid is reused only while its
+settings, boundary and cropland raster are unchanged. `<grid>.grid-provenance.json` records them.
+Each language keeps its own record, so switching between R and Python rebuilds the grid.
+With `cropland_relocate_anchor: true`, points can move in a rebuild. Saved soil and weather files
+are found by point ID only, so delete those of the old grid after changing the raster.
 
 Defaults use packaged templates. template_dir or DSSAT_TEMPLATE_DIR selects
 study-specific templates; relative template paths resolve against this directory.
