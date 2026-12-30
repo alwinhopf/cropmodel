@@ -34,6 +34,7 @@ offline tests under `tests/`.
 | Objective + metrics (RMSE/nRMSE/MBE/d/EF/R²) | implemented | `objective.py` | always on |
 | Weighting: unified / sigma / count_scale / user | implemented | `objective.py` | `objective.weighting` |
 | Weighting: `agmip_wls` (iterative reweighted LS) | implemented | `orchestrator.py` | `objective.weighting: agmip_wls` |
+| Several objectives with chosen shares | implemented | `objective.py` | `objective.targets` |
 | `obs_autocorr` time-series down-weighting | implemented | `objective.py` | `objective.obs_autocorr: true` |
 | GLUE (preset C) | implemented | `engines/glue.py` | `method.bayesian.engine: glue` |
 | SMC particle filter + MH (preset A) | implemented | `engines/smc_pf.py` | `method.bayesian.engine: smc_pf` |
@@ -55,8 +56,8 @@ offline tests under `tests/`.
 | Multi-source fusion (keep_all / inverse-variance / priority) | implemented | `fusion.py` | `fusion.conflict_resolution` |
 | In-season **recalibration** (coupled: re-estimate params as data arrives) | implemented | `engines/recalibration.py` | `assimilation.mode: recalibration` + `--assimilate` |
 | In-season **EnKF / forcing** state assimilation | **prototype — UNCOUPLED** (no DSSAT state re-injection; gated by `allow_uncoupled`) | `engines/enkf.py`, `engines/forcing.py` | `assimilation.mode: enkf\|forcing`, `allow_uncoupled: true` |
-| In-season LAI **forecast/nowcast** (ensemble band + anchor continuity) | implemented | `forecast.py` | `forecast.active: true` / `--forecast` |
-| Operational **nowcast** (as-of date, persist, warm-start, forecast) | implemented | `orchestrator.nowcast` | `--nowcast YYYY-MM-DD` |
+| In-season **prediction**, DSSAT and APSIM (best curve + range, curve weighting, anchor continuity) | implemented | `forecast.py` | `forecast.active: true` / `--forecast` |
+| Operational **nowcast** (as-of date, persist, warm-start, best curves on observed weather) | implemented | `orchestrator.nowcast` | `--nowcast YYYY-MM-DD` |
 | **Weather driver** layer (file / NASA POWER / cropmodel_data) + gap-fill | implemented (file default; cropmodel_data is optional) | `weather.py` | `weather.provider` |
 | **Planting date** ingestion → FileX PDATE (input, not fit) | implemented | `spawn.py` + `observations.planting_dates` | `management_options.use_source_planting_date` |
 | Satellite **cloud masking** + LAI observation operator | implemented | `sources/satellite.py` | `max_cloud_fraction`, `obs_operator` |
@@ -65,7 +66,7 @@ offline tests under `tests/`.
 | **Identifiability + structural-adequacy** diagnostics | implemented | `diagnostics.py` | `diagnostics.active: true` / `--diagnostics` |
 | **Parameter staging** (freeze groups/params) | implemented | `orchestrator._apply_staging` | `method.staging.freeze_groups` |
 | Cross-validation schemes (loeo / **year / site / random**) | implemented | `orchestrator.validate_cv` | `--validate --cv-scheme …` |
-| In-season yield/maturity **forecasting** (true NWP-driven look-ahead) | **future** (LAI nowcast done; needs a forecast-weather provider) | — | — |
+| Prediction **beyond the observed weather** (seasonal or NWP forecasts) | not planned: predictions use observed weather only | — | — |
 
 **Optional dependencies** (lazy-imported, only when that engine runs): Sobol needs
 `SALib`; the surrogate needs `scikit-learn`. Install both with
@@ -258,6 +259,8 @@ objective:
                         # rho = exp(-median gap / correlation_days), default 14 d (VERIFY),
                         # or {rho: 0.5} / {correlation_days: 21}. Never estimated from residuals.
   weights:   { LAI: 1.0, biomass: 1.0, grain_yield: 1.0, phenology: 1.0 }  # priority multipliers
+  # or, instead of weights, fit only some variables with chosen shares of the score:
+  # targets: { LAI: 0.5, biomass: 0.5 }
   # default per-variable measurement error / scale (used as sigma by Bayesian engines,
   # as the normalizing scale otherwise); overridable per-observation via the CSV `sigma` col.
   error_model:
@@ -693,6 +696,11 @@ four are built and selectable.
 | **`count_scale`** | per-variable mean of `((sim−obs)/scale)²`, averaged so point-rich vars don't dominate, then × `weights` | Robust; every target gets a fair say; units cancel | Not a strict likelihood |
 | **`user`** | normalized RMSE × explicit `weights`, summed; no auto-balancing | Full control, transparent | User must hand-manage unit scale + count imbalance |
 
+**`objective.targets`** (`{LAI: 0.5, biomass: 0.5}`) sets the balance directly: only these
+variables are fitted, the score is Σ share × normalised RMSE, and the row weights of each
+variable sum to its share, so `loglik` follows the same balance. It replaces `weights` and
+applies with `unified` and `user`.
+
 In every mode the per-variable `weights` apply as priority multipliers, and the per-row
 `sigma` column (or the `error_model` defaults — relative ~15% for LAI/biomass, ~10% for
 yield, absolute days/BBCH for phenology) is honoured.
@@ -914,20 +922,27 @@ Two further use cases drove the modules below. Everything here is **optional and
 default** (a bare config behaves exactly as before), and the pure logic is unit-tested in
 `tests/test_new_features.py`.
 
-### 18.1 In-season LAI nowcast (`forecast.py`, `orchestrator.nowcast`)
+### 18.1 In-season prediction (`forecast.py`, `orchestrator.nowcast`)
 
-Once calibrated, DSSAT already simulates the whole season, so a forward LAI estimate is the
-calibrated run read past the last observation. `forecast.py` turns that into a product:
+A run already simulates the whole season, so a prediction is a calibrated run read past the
+last observation. The design is deliberately simple: simulate an ensemble wide enough to
+contain the real season, choose the curves that fit the observations best, and follow them on
+observed weather. Runs are never paused or restarted, so it works for DSSAT and APSIM alike.
 
-* **`ensemble_percentiles`** — propagate the behavioural parameter sets (`n_ensemble`) and
-  take daily P10/P50/P90, so the forecast carries parameter uncertainty that widens with lead
-  time (`lead_time_table` summarises this).
-* **`anchor_correction`** — shift the forward curve to start from the last observation and
-  decay the correction to zero over `decay_days`. A seam-free nowcast without injecting state
-  into DSSAT (which CSM does not support) — the pragmatic alternative to coupled EnKF.
 * **`orchestrator.nowcast(cfg, as_of_date)`** — the operational loop: filter obs ≤ date,
-  (re)calibrate, **persist** `nowcast_state.json`, **warm-start** the next call from it, and
-  forecast. CLI: `--nowcast YYYY-MM-DD [--forecast]`.
+  limit the runs to observed weather, (re)calibrate, **persist** `nowcast_state.json`,
+  **warm-start** the next call from it, and predict. CLI: `--nowcast YYYY-MM-DD [--forecast]`.
+* **`forecast_variables`** — run the `n_ensemble` best parameter sets once and give each
+  variable's `best` curve with daily P10/P50/P90. `curve_weighting: inverse_error` weights
+  each curve by `(smallest error / error)^power`; equal weights give the ordinary quantiles.
+* **`anchor_correction`** — shift the curves to start from the variable's last observation and
+  decay the correction to zero over `decay_days`: the pragmatic alternative to injecting state
+  into DSSAT (which CSM does not support). The best curve and the range each close their own gap.
+* **`observation_coverage`** — compare every observation with the span of *all* tested curves.
+  An observation outside it cannot be matched by any parameter set, which `nowcast` reports.
+* **End of the weather** — DSSAT stops without an error and repeats the last simulated day
+  once; `parse_weather_end` reads the date from `WARNING.OUT` and that extra row is dropped.
+  APSIM stops with an error, so `limit_to_weather` moves the clock's end date beforehand.
 
 ### 18.2 Weather driver (`weather.py`)
 
@@ -940,9 +955,8 @@ path lives in `acquisition.py` behind `soil.provider: cropmodel_data`.
 A pluggable provider layer (default `file` = use DSSAT's own `.WTH`, a no-op). `NasaPowerProvider`
 acquires daily weather from the keyless NASA POWER API and `write_wth` renders a `.WTH`;
 `fill_gap` extends the record to (and a `horizon` past) today by `persistence`/`climatology`.
-NASA POWER's ~1–2 week latency means even reaching "today" needs gap-fill — documented as a
-stand-in for a true forecast-weather provider (the remaining future work for genuine
-look-ahead forecasting).
+NASA POWER's ~1–2 week latency means even reaching "today" needs gap-fill. `nowcast` does not
+use these synthetic days: its curves end with the observed weather.
 
 ### 18.3 Multi-source refinements
 

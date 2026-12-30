@@ -161,6 +161,29 @@ def parse_plantgro(path: str | Path) -> pd.DataFrame:
 # --------------------------------------------------------------------------- #
 #  Evaluate.OUT  (simulated vs measured scalars)                              #
 # --------------------------------------------------------------------------- #
+def parse_weather_end(path: str | Path) -> dict[int, pd.Timestamp]:
+    """First day without weather per treatment, from DSSAT's ``WARNING.OUT``.
+
+    DSSAT stops a simulation there without reporting an error. Empty when the weather
+    lasted, or when there is no such file.
+    """
+    path = Path(path)
+    missing: dict[int, pd.Timestamp] = {}
+    if not path.is_file():
+        return missing
+    treatment = None
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        found = re.match(r"\s*TREATMENT\s+(\d+)\s*:", line)
+        if found:
+            treatment = int(found.group(1))
+            continue
+        found = re.search(r"Weather record not found for YR DOY:\s*(\d{4})\s+(\d{1,3})\b", line)
+        if found and treatment is not None:
+            day = pd.Timestamp(int(found.group(1)), 1, 1) + pd.Timedelta(days=int(found.group(2)) - 1)
+            missing.setdefault(treatment, day)
+    return missing
+
+
 def parse_evaluate(path: str | Path) -> pd.DataFrame:
     """Parse ``Evaluate.OUT`` into a long table: one row per (treatment, variable).
 

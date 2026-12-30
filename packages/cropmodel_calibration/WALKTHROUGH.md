@@ -302,6 +302,8 @@ choose **how** the variables are combined:
 
 Extra options:
 
+- `targets: { LAI: 0.5, biomass: 0.5 }` — fit only these variables, with these shares (next
+  section).
 - `weights: { LAI: 1.0, grain_yield: 2.0 }` — make some variables count more.
 - `obs_autocorr: true` — down-weights dense daily time-series so they don't unfairly
   dominate one-off measurements like final yield. Each series is shrunk by the
@@ -321,6 +323,29 @@ Extra options:
 
 The reported metrics per variable are the standard set: **RMSE, nRMSE%, bias (MBE),
 Willmott's d, modelling efficiency (EF), R²**.
+
+### Several objectives with chosen shares
+
+```yaml
+objective:
+  targets:
+    LAI: 0.5
+    biomass: 0.5
+```
+
+- Only the listed variables are fitted. Other observations are ignored.
+- Each variable counts by its share, not by its number of observations: 3 LAI images and 30
+  biomass samples still weigh 50/50. The GLUE and Bayesian likelihood follows the same shares.
+- The score is the sum of share × normalised RMSE (the error in units of the observation
+  error, from `error_model` or the `sigma` column). A realistic `error_model` matters: it
+  decides how a deviation in LAI compares with one in biomass.
+- Shares need not sum to 1; `{LAI: 30, biomass: 70}` works. `targets: [LAI, biomass]` means
+  equal shares.
+- A target without any observation is left out, and the others keep their proportions.
+- Names are your own names or the model's names from `engine.timeseries_outputs` and
+  `scalar_outputs`; for APSIM also the variables listed in `apsim.reports`.
+- Targets replace `weights`: remove that block. They work with `weighting: unified` or
+  `user`, but not with `method.staged`, where each stage names its own variables.
 
 ---
 
@@ -487,48 +512,93 @@ the previous one instead of starting cold.
 
 ---
 
-## 15. In-season nowcasting: weather, forecast & continuity
+## 15. In-season prediction: best-fitting curves on observed weather
 
-Calibrating "to date" is half the job; the other half is **projecting the crop forward**
-(e.g. estimating LAI across a stretch of cloudy days when no satellite image is available).
-All of the following are **optional and off by default**.
+Often the last LAI observation is weeks old (clouds, no field visit), but the weather is
+known up to yesterday. The nowcast then simulates many possible seasons, keeps the curves
+that fit the observations best, and follows them to the last day with weather. It works the
+same way with **DSSAT and APSIM**, in Python and R. No run is paused or restarted, and no
+future weather is made up.
 
-### 15a. The operational nowcast
-
-One command does the whole loop — (re)calibrate on everything observed up to a date, save
-the calibration, and forecast forward:
+### 15a. Running it
 
 ```bash
-python run_calibration.py config_hemp.yaml --nowcast 2024-07-15 --forecast
+python run_calibration.py config_hemp.yaml --nowcast 2024-07-15 --forecast --n 300
 ```
 
-It writes `nowcast_state.json` (the latest best parameters) and `forecast_LAID.csv` (the
-forward LAI). The saved state **warm-starts the next call**, so between satellite passes you
-reuse the calibration, and when a fresh cloud-free image lands you just re-run with a later
-date.
+```r
+out <- nowcast(load_config("config_hemp.yaml"), "2024-07-15")   # set forecast.active: true
+out$forecast$LAID$UFCI2101
+```
 
-### 15b. The forecast (with uncertainty and continuity)
+1. **Range of possibilities.** `method.sample.n` parameter sets are drawn from the ranges you
+   set for the active parameters. `assimilation.recalibration.recal_sample_size` (default 100)
+   takes precedence, and `--n` sets both.
+2. **Selection.** Every curve is scored against the dated observations up to the date, with
+   the shares of `objective.targets` if set (section 8). Later observations and undated
+   end-of-season values are not used.
+3. **Prediction.** The best curve and the range of the next best ones continue to the last
+   day with weather.
+
+Files in `results/<name>/`:
+
+| File | Content |
+|---|---|
+| `forecast_<variable>.csv` | per day: best curve, range, `phase` |
+| `nowcast_curves.csv` | the chosen parameter sets with error and weight |
+| `nowcast_targets.csv` | share, number of observations, last observation and error of each objective |
+| `nowcast_coverage.csv` | each observation and the span of all tested curves on that day |
+| `nowcast_state.json` | the best parameters, from which the next call starts |
+
+Re-run with a later date when a new observation or more weather arrives.
+
+### 15b. Best curve, range and weighting
 
 ```yaml
 forecast:
   active: true
-  variables: ["LAID"]
-  n_ensemble: 30          # propagate the best 30 parameter sets -> P10/P50/P90 band
-  anchor_continuity: true # start the forecast FROM the last observation...
-  decay_days: 21          # ...and relax back to the pure model over 3 weeks
+  variables: ["LAID", "CWAD"]  # own names (LAI, biomass) work too
+  n_ensemble: 30               # best-fitting curves in the range; 0 = best curve only
+  curve_weighting: none        # none | inverse_error
+  curve_weight_power: 2        # weight = (smallest error / error) ^ power
+  end: weather                 # weather | as_of | YYYY-MM-DD
+  anchor_continuity: true      # also give curves that start from the last observation...
+  decay_days: 21               # ...and return to the simulated curve over 3 weeks
 ```
 
-- **Ensemble band** — running the behavioural parameter sets forward gives a P10/P50/P90
-  fan, so you see *how uncertain* the projection is (it widens with lead time).
-- **Anchor continuity** — the model's LAI on the last-observation day rarely equals the
-  observed value; `anchor_continuity` shifts the forward curve to start exactly at the
-  observation and fades that correction out over `decay_days`. This gives a seam-free
-  nowcast without needing to inject state into DSSAT.
+- **`best`** is the best-fitting curve; `p10`, `p50`, `p90` and `mean` summarise the
+  `n_ensemble` best curves; `n` counts those that still run on that day (a curve ends at its
+  own harvest).
+- **`phase`** is `fitted` up to the variable's last observation and `predicted` after it.
+- **`curve_weighting: inverse_error`** lets curves closer to the observations count more in
+  the range and the mean. A curve with twice the smallest error gets a quarter of the weight
+  (power 2). The best curve does not change.
+- **Anchor continuity** — the simulated value on the last observation day rarely equals the
+  observed one. The `_adj` columns start from the observation and fade the difference out over
+  `decay_days`. Every variable uses its own last observation. The unshifted columns stay.
+- The range shows the uncertainty of the *parameters* only. Errors in weather, soil or the
+  model itself are not in it.
+
+**Is the ensemble wide enough?** A warning names the observations that lie outside the range
+of *all* tested curves. No parameter set can match these. Check the observation, the weather
+and the soil first, then widen the ranges within physiologically realistic limits. Look at
+`error` in `nowcast_targets.csv` too: well above 1 means that even the best curve misses the
+observations by more than their error.
+
+**Other warnings:** the weather ends before the as-of date; observations after the last day
+with weather are left out; a target has no observations yet.
+
+**APSIM.** The simulation's end date is moved to the last day of its `.met` or `.csv` weather
+file, because APSIM stops with an error otherwise. The end-of-season reports (`scalar`,
+`phenology`) become optional for that run: an unharvested crop does not fill them. You can
+mark a report as such yourself with `optional: true`. Daily values must come from a
+`timeseries` report.
 
 ### 15c. Acquiring weather (and filling the gap to "today")
 
 By default the tool uses the `.WTH` files DSSAT already has (`provider: file`). To pull
-weather for a bare site, or to extend the record toward today for a forecast:
+weather for a bare site, or to extend the record toward today with synthetic days
+(`acquire_wth`):
 
 ```yaml
 weather:
@@ -538,8 +608,10 @@ weather:
 ```
 
 > **Reality check:** NASA POWER is reanalysis with a ~1–2 week lag, so even reaching *today*
-> needs `gap_fill`. `climatology`/`persistence` are honest stand-ins, **not** a true weather
-> forecast — the forecast is only as good as the weather driving it.
+> needs `gap_fill`. `climatology`/`persistence` are stand-ins, **not** a weather forecast.
+> `nowcast` uses observed weather only: it ignores `gap_fill` and `horizon`, with a warning.
+> A `.WTH` file that you filled yourself still counts as weather. With `gap_fill: none`, the
+> acquired file ends on the last complete day.
 
 ---
 
@@ -614,7 +686,7 @@ python run_calibration.py config_hemp.yaml --validate
 # in-season: recalibrate as observations arrive (writes assimilation_trace.csv)
 python run_calibration.py config_hemp.yaml --assimilate
 
-# in-season nowcast: calibrate to a date, then forecast LAI forward
+# in-season nowcast: fit the observations up to a date, then follow the best curves
 python run_calibration.py config_hemp.yaml --nowcast 2024-07-15 --forecast
 
 # honest transfer test with site folds + identifiability/structural diagnostics

@@ -22,6 +22,97 @@ variable_maps <- function(cfg) {
   list(ts = ts, sc = sc, ts_inv = inv(ts), sc_inv = inv(sc))
 }
 
+.TARGETS_WITH_STAGES <- paste("objective.targets cannot be combined with method.staged: each stage names",
+                              "the variables it is fitted to.")
+
+# Every name an output can be configured by, as a vector name -> own name. NULL for
+# platforms whose outputs are not listed in the configuration. Mirrors
+# objective.py:_output_names.
+.output_names <- function(cfg) {
+  vm <- variable_maps(cfg); platform <- model_platform(cfg)
+  known <- list()
+  if (identical(platform, "apsim_ng")) {
+    for (block in .apsim_report_blocks(cfg)) {
+      variables <- block[["variables"]] %||% block[["columns"]]
+      variables <- if (is.null(names(variables))) unlist(variables) else names(variables)
+      for (variable in as.character(variables)) known[[variable]] <- variable
+    }
+  } else if (!identical(platform, "dssat")) return(NULL)
+  for (inverse in list(vm$sc_inv, vm$ts_inv)) {
+    for (model in names(inverse)) known[[model]] <- as.character(inverse[[model]])
+  }
+  for (own in c(names(vm$sc), names(vm$ts))) known[[own]] <- own
+  unlist(known) %||% character(0)
+}
+
+#' Calibration objectives and their shares, as a named vector summing to 1.
+#'
+#' `objective.targets` is a mapping such as `{LAI: 0.5, biomass: 0.5}` or a list
+#' (equal shares). A variable goes by its own or its model name in
+#' `engine.timeseries_outputs` / `scalar_outputs`; APSIM report variables work too.
+#' Empty when no targets are set: `objective.weighting` then decides. Mirrors
+#' objective.py:objective_targets.
+#' @export
+objective_targets <- function(cfg) {
+  objective <- .cfg_get(cfg, "objective", list())
+  raw <- as.list(.cfg_get(objective, "targets", list()))
+  if (!length(raw)) return(numeric(0))
+  if (is.null(names(raw))) raw <- setNames(rep(list(1), length(raw)), vapply(raw, as.character, character(1)))
+  if (length(.cfg_get(objective, "weights", list())))
+    stop("objective.targets and objective.weights both set the balance between variables; keep one of them.")
+  weighting <- tolower(as.character(.cfg_get(objective, "weighting", "unified")))
+  if (!weighting %in% c("unified", "user"))
+    stop("objective.targets sets the balance between variables, so it cannot be combined with ",
+         "objective.weighting: ", weighting, ".")
+  known <- .output_names(cfg)
+  shares <- numeric(0)
+  for (i in seq_along(raw)) {
+    name <- names(raw)[i]; share <- raw[[i]]
+    own <- if (is.null(known)) name else unname(known[name])
+    if (is.na(own)) stop("objective.targets: '", name, "' is not a configured output. Available: ",
+                         paste(sort(names(known)), collapse = ", "), ".")
+    if (own %in% names(shares)) stop("objective.targets names '", own, "' more than once.")
+    if (!is.numeric(share) || length(share) != 1L || !is.finite(share) || share <= 0)
+      stop("objective.targets.", name, " must be a number above 0 (got ", format(share), ").")
+    shares[own] <- as.numeric(share)
+  }
+  shares / sum(shares)
+}
+
+# Shares of the targets that have observations, rescaled to sum to 1.
+.present_shares <- function(resid, shares) {
+  observed <- as.character(resid$user_var)[!is.na(resid$weight) & resid$weight > 0]
+  present <- shares[names(shares) %in% observed]
+  present / sum(present)
+}
+
+# Keep the target variables and give each its share of the total row weight. Without
+# this, a variable observed on many days would outweigh one observed rarely. Mirrors
+# objective.py:_apply_targets.
+.apply_targets <- function(resid, cfg) {
+  shares <- objective_targets(cfg)
+  if (!length(shares) || nrow(resid) == 0) return(resid)
+  resid <- resid[as.character(resid$user_var) %in% names(shares), , drop = FALSE]
+  rownames(resid) <- NULL
+  if (nrow(resid) == 0) return(resid)
+  variable <- as.character(resid$user_var)
+  weight <- ifelse(!is.na(resid$weight) & resid$weight > 0, resid$weight, 0)
+  own_total <- stats::ave(weight, variable, FUN = sum)
+  share <- unname(.present_shares(resid, shares)[variable]); share[is.na(share)] <- 0
+  resid$weight <- weight * share * sum(weight) / ifelse(own_total > 0, own_total, 1)
+  resid
+}
+
+# Whether `score` is linear in the error (RMSE) and not a mean or sum of squares.
+.score_is_rmse <- function(cfg) {
+  objective <- .cfg_get(cfg, "objective", list())
+  weighting <- tolower(as.character(.cfg_get(objective, "weighting", "unified")))
+  if (weighting == "sigma") return(FALSE)
+  default <- if (length(.cfg_get(objective, "targets", list())) || weighting == "user") "rmse" else "mse"
+  tolower(as.character(.cfg_get(objective, "score_metric", default))) %in%
+    c("rmse", "root_mean_square", "root_mean_squared_error")
+}
+
 .PHENOLOGY_DATE_TO_DAP <- c(
   EDAT = "EDAP", EDATE = "EDAP", ADAT = "ADAP", MDAT = "MDAP",
   HDAT = "HDAP", R8 = "R8AP"
@@ -32,12 +123,20 @@ variable_maps <- function(cfg) {
 #' Mirrors objective.py:unmatched_variables.
 #' @export
 unmatched_variables <- function(obs_table, cfg) {
-  vm <- variable_maps(cfg)
-  known <- unique(c(unlist(vm$ts, use.names = FALSE), unlist(vm$sc, use.names = FALSE)))
   if (is.null(obs_table) || nrow(obs_table) == 0 || !"variable" %in% names(obs_table)) {
     return(character(0))
   }
-  present <- unique(obs_table$variable[!is.na(obs_table$variable)])
+  present <- unique(as.character(obs_table$variable[!is.na(obs_table$variable)]))
+  if (!identical(model_platform(cfg), "dssat")) {
+    available <- .output_names(cfg)
+    return(if (is.null(available)) character(0) else sort(setdiff(present, names(available))))
+  }
+  vm <- variable_maps(cfg)
+  known <- unique(c(unlist(vm$ts, use.names = FALSE), unlist(vm$sc, use.names = FALSE)))
+  if ("kind" %in% names(obs_table)) {   # end-of-season rows may carry the variable's own name
+    seasonal <- obs_table$variable[obs_table$kind %in% c("scalar", "phenology")]
+    known <- c(known, intersect(names(vm$sc), as.character(seasonal)))
+  }
   mapped <- present[present %in% names(.PHENOLOGY_DATE_TO_DAP) &
                       unname(.PHENOLOGY_DATE_TO_DAP[present]) %in% known]
   sort(setdiff(present, c(known, mapped)))
@@ -320,8 +419,11 @@ metrics <- function(obs, sim) {
 #' data.frames.
 #' @export
 build_residuals <- function(results, obs_table, cfg) {
-  if (any(vapply(results, function(x) !is.null(x$simulated), logical(1))))
-    return(.adapter_residuals(results, obs_table, cfg))
+  .apply_targets(.matched_residuals(results, obs_table, cfg), cfg)
+}
+
+.matched_residuals <- function(results, obs_table, cfg) {
+  if (.has_simulated(results)) return(.adapter_residuals(results, obs_table, cfg))
   adapter <- .model_adapter(cfg)
   if (!is.null(adapter)) return(adapter$residuals(results, obs_table, cfg))
   vm <- variable_maps(cfg)
@@ -561,7 +663,14 @@ score <- function(results, obs_table, cfg) {
   loglik <- -0.5 * sum(resid$`_loss` * resid$weight)
 
   by_var <- split(resid, resid$user_var)
-  if (weighting == "sigma") {
+  targets <- objective_targets(cfg)
+  if (length(targets)) {
+    # Share x normalised RMSE, summed; score_metric: mse uses squared errors.
+    if (is.null(cfg$objective$score_metric)) cfg$objective$score_metric <- "rmse"
+    shares <- .present_shares(resid, targets)
+    sc <- if (length(shares)) sum(vapply(names(shares), function(uv)
+      shares[[uv]] * .group_loss(by_var[[uv]], cfg), numeric(1))) else Inf
+  } else if (weighting == "sigma") {
     sc <- sum(resid$`_loss` * resid$weight)
   } else if (weighting == "user") {
     # Normalised RMSE x weights; an explicit score_metric still wins. Mirrors objective.py.

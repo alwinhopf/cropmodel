@@ -62,7 +62,12 @@ Known differences between the twins:
 - `step` (rounding a parameter to the writer's grid) is applied in Python only.
 - `fixed_parameters()` lists non-calibrated cultivars in Python only.
 - `obs_autocorr` uses residuals in Python and observations in R.
-- Weather gap filling (`weather.fill_gap`, `NasaPowerProvider`) is Python only.
+- Weather gap filling (`weather.fill_gap`, `NasaPowerProvider`) is Python only. With
+  `gap_fill: none`, Python's `acquire_wth` ends the file on the last complete day; R's
+  stops with an error when a requested day is missing.
+- Python warns about observed variables that no configured output provides. In R, call
+  `unmatched_variables()`.
+- The command line is Python only. In R, call `nowcast()`, which returns the same tables.
 
 ## Calibration behavior (December 2026)
 
@@ -73,6 +78,19 @@ These rules hold in both languages unless listed above.
   reach scoped parameters through `start_by_cultivar` and `start_by_experiment`.
 - **In-season runs.** Recalibration, nowcasts and assimilation use only the observations
   they are given. Undated end-of-season values and `Evaluate.OUT` measurements are left out.
+- **Several objectives.** `objective.targets: {LAI: 0.5, biomass: 0.5}` fits these variables
+  only, with the given shares, however many observations each has. The score is the sum of
+  share x normalised RMSE. Shares are rescaled to sum to 1, and again when a target has no
+  observations. A list means equal shares. Targets replace `objective.weights` and work with
+  `weighting: unified` or `user`, but not with `method.staged`.
+- **Best curve and range.** `nowcast` simulates many parameter sets, scores them against the
+  dated observations up to the date, and reports the best curve (`best`) with the P10-P90
+  range of the `forecast.n_ensemble` best ones. It works with DSSAT and APSIM. See
+  [`WALKTHROUGH.md`](WALKTHROUGH.md) section 15.
+- **Observed weather only.** Curves go as far as the weather file does, also when the last LAI
+  observation is much older. `nowcast` ignores `weather.gap_fill` and `weather.horizon`, with
+  a warning. DSSAT stops by itself; for APSIM the clock's end date is set to the last day with
+  weather. Adapters for other platforms have no such limit.
 - **Phenology.** Dated events are scored once. A sigma supplied by the source is used; a
   relative error on a date variable is replaced by 3 days, with a warning.
 - **Minimum error.** `objective.error_model.<variable>.min`, in the variable's own unit, is
@@ -94,8 +112,10 @@ These rules hold in both languages unless listed above.
 - **Cross-validation.** Year folds use four-digit years and the first four characters name
   the site. A perfect calibration fit gives an overfit ratio of `"Inf"` in JSON; an
   undefined ratio is reported as `insufficient_data`.
-- **Forecasts.** Percentiles are computed per treatment. `last_obs` is
-  `{experiment: {treatment: (date, value)}}`; a single pair is accepted for one treatment.
+- **Forecasts.** Percentiles are computed per treatment. `nowcast` returns `last_obs` as
+  `{variable: {experiment: {treatment: (date, value)}}}`, so each variable starts from its own
+  last observation. `forecast_lai` also accepts it without the variable level, and a single
+  pair for one treatment.
 - **Observation design.** `recommend_observations` needs
   `diagnostics.keep_all_objectives: true`; otherwise utilities are missing, with a warning.
 - **Configuration spelling.** A key that closely resembles a known one is an error; other

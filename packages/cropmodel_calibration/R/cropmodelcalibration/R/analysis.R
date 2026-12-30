@@ -2,47 +2,77 @@
 # scaffolding. R twins of python/cropmodelcalibration/{forecast,diagnostics,scaffold}.py.
 # The pure numeric helpers (percentiles, anchor, diagnostics) port exactly.
 
-# ---- forecast (LAI nowcast) -----------------------------------------------
+# ---- prediction from the best-fitting curves ------------------------------
+# Follow the curves that fit the observations best past the last observation, as far as
+# the observed weather goes. See forecast.py for the settings of the `forecast` block.
 
-#' Daily percentiles of `variable` across an ensemble of PlantGro curves.
-#' Curves that carry a `treatment` column are summarised per treatment (first
-#' column `treatment`); pooling would report treatment differences as uncertainty.
-#' Mirrors forecast.py:ensemble_percentiles.
+.CURVE_WEIGHTINGS <- c("none", "inverse_error")
+
+# Quantiles of weighted values; equal weights give the usual (type 7) quantiles.
+.weighted_quantiles <- function(values, weights, probs) {
+  sorted <- order(values); values <- values[sorted]; weights <- weights[sorted]
+  n <- length(values)
+  if (n == 1L) return(rep(values, length(probs)))
+  position <- (seq_len(n) - 1) * weights + (n - 1) * (cumsum(weights) - weights)
+  stats::approx(position / position[n], values, xout = probs, rule = 2)$y
+}
+
+#' Daily percentiles of `variable` across an ensemble of simulated curves.
+#'
+#' `weights` holds one weight per curve (default: all equal). `best` is the position of
+#' the best-fitting curve, whose values are then added as column `best`. `n` counts the
+#' curves that still run on that day. Curves that carry a `treatment` column are
+#' summarised per treatment (first column `treatment`); pooling would report treatment
+#' differences as uncertainty. Mirrors forecast.py:ensemble_percentiles.
 #' @export
-ensemble_percentiles <- function(curves, variable = "LAID", quantiles = c(0.1, 0.5, 0.9)) {
-  curves <- Filter(function(c) !is.null(c) && nrow(c) > 0, curves)
-  if (length(curves) && all(vapply(curves, function(c) "treatment" %in% names(c), logical(1)))) {
-    treatments <- sort(unique(unlist(lapply(curves, function(c) as.integer(c$treatment)))))
+ensemble_percentiles <- function(curves, variable = "LAID", quantiles = c(0.1, 0.5, 0.9),
+                                 weights = NULL, best = NULL) {
+  weights <- if (is.null(weights)) rep(1, length(curves)) else as.numeric(weights)
+  empty <- vapply(curves, function(c) is.null(c) || nrow(c) == 0, logical(1))
+  usable <- curves[!empty]
+  if (length(usable) && all(vapply(usable, function(c) "treatment" %in% names(c), logical(1)))) {
+    treatments <- sort(unique(unlist(lapply(usable, function(c) as.integer(c$treatment)))))
     parts <- lapply(treatments, function(trt) {
-      part <- ensemble_percentiles(lapply(curves, function(c)
-        c[as.integer(c$treatment) == trt, setdiff(names(c), "treatment"), drop = FALSE]), variable, quantiles)
+      part <- ensemble_percentiles(lapply(curves, function(c) if (is.null(c) || nrow(c) == 0) NULL else
+        c[as.integer(c$treatment) %in% trt, setdiff(names(c), "treatment"), drop = FALSE]),
+        variable, quantiles, weights, best)
       if (nrow(part)) cbind(data.frame(treatment = trt), part) else NULL
     })
     parts <- Filter(Negate(is.null), parts)
     if (length(parts)) return(do.call(rbind, parts))
   }
   frames <- list()
-  for (c in curves) {
-    if (is.null(c) || nrow(c) == 0 || !(variable %in% names(c)) || !("date" %in% names(c))) next
-    sub <- c[, c("date", variable)]; sub <- sub[stats::complete.cases(sub), ]
-    frames[[length(frames) + 1L]] <- sub
+  for (i in which(!empty & weights > 0)) {
+    curve <- curves[[i]]
+    if (!all(c(variable, "date") %in% names(curve))) next
+    day <- data.frame(date = as.Date(curve$date), value = as.numeric(curve[[variable]]),
+                      weight = rep(weights[i], nrow(curve)), curve = rep(i, nrow(curve)))
+    frames[[length(frames) + 1L]] <- day[stats::complete.cases(day), ]
   }
-  if (length(frames) == 0) return(data.frame(date = as.Date(character(0)), p10 = numeric(0),
-                                             p50 = numeric(0), p90 = numeric(0), mean = numeric(0), n = integer(0)))
-  allc <- do.call(rbind, frames)
-  dates <- sort(unique(allc$date))
-  do.call(rbind, lapply(dates, function(d) {
-    v <- allc[[variable]][allc$date == d]
-    data.frame(date = d,
-               p10 = as.numeric(quantile(v, quantiles[1], names = FALSE, type = 7)),
-               p50 = as.numeric(quantile(v, quantiles[2], names = FALSE, type = 7)),
-               p90 = as.numeric(quantile(v, quantiles[3], names = FALSE, type = 7)),
-               mean = mean(v), n = length(v), stringsAsFactors = FALSE)
-  }))
+  all_days <- do.call(rbind, frames)
+  columns <- c("date", if (!is.null(best)) "best", "p10", "p50", "p90", "mean", "n")
+  if (is.null(all_days) || nrow(all_days) == 0) {
+    return(data.frame(date = as.Date(character(0)), best = numeric(0), p10 = numeric(0), p50 = numeric(0),
+                      p90 = numeric(0), mean = numeric(0), n = integer(0))[columns])
+  }
+  dates <- sort(unique(all_days$date))
+  days <- lapply(split(seq_len(nrow(all_days)), match(all_days$date, dates)), function(rows) {
+    value <- all_days$value[rows]; weight <- all_days$weight[rows]
+    own <- if (is.null(best)) NA_real_ else value[all_days$curve[rows] == best]
+    c(if (length(own)) mean(own) else NA_real_, .weighted_quantiles(value, weight, quantiles),
+      sum(value * weight) / sum(weight), length(rows))
+  })
+  out <- as.data.frame(unname(do.call(rbind, days)))
+  names(out) <- c("best", "p10", "p50", "p90", "mean", "n")
+  out$n <- as.integer(out$n)
+  cbind(data.frame(date = dates), out)[columns]
 }
 
 #' Shift a forecast to start from the last observation, decaying over `decay_days`.
-#' Mirrors forecast.py:anchor_correction.
+#'
+#' The range moves with `p50`; a `best` column has its own gap. A shift never makes a
+#' quantity negative that the model simulates as zero or more. Mirrors
+#' forecast.py:anchor_correction.
 #' @export
 anchor_correction <- function(forecast, last_obs_value, last_obs_date, decay_days = 21,
                               mode = "additive", cols = c("p10", "p50", "p90", "mean")) {
@@ -55,18 +85,22 @@ anchor_correction <- function(forecast, last_obs_value, last_obs_date, decay_day
     if (nrow(prior) == 0) return(out)
     anchor_row <- prior[nrow(prior), , drop = FALSE]
   }
-  sim_at_anchor <- as.numeric(anchor_row$p50[1])
-  if (mode == "multiplicative") { if (sim_at_anchor == 0) return(out); full <- last_obs_value / sim_at_anchor }
-  else full <- last_obs_value - sim_at_anchor
   days_past <- pmax(as.numeric(out$date - last_obs_date), 0)
   weight <- ifelse(days_past <= decay_days, 1.0 - days_past / max(decay_days, 1), 0.0)
   weight <- ifelse(out$date < last_obs_date, 0.0, weight)
-  for (c in cols) {
-    if (!(c %in% names(out))) next
-    if (mode == "multiplicative") out[[paste0(c, "_adj")]] <- out[[c]] * (1.0 + (full - 1.0) * weight)
-    else out[[paste0(c, "_adj")]] <- out[[c]] + full * weight
+  members <- list(best = "best", p50 = cols)
+  for (reference in intersect(names(members), names(out))) {
+    simulated <- as.numeric(anchor_row[[reference]][1])
+    if (is.na(simulated) || (mode == "multiplicative" && simulated == 0)) next
+    for (c in intersect(members[[reference]], names(out))) {
+      adjusted <- if (mode == "multiplicative") {
+        out[[c]] * (1.0 + (last_obs_value / simulated - 1.0) * weight)
+      } else out[[c]] + (last_obs_value - simulated) * weight
+      if (all(out[[c]] >= 0, na.rm = TRUE)) adjusted <- pmax(adjusted, 0)
+      out[[paste0(c, "_adj")]] <- adjusted
+    }
   }
-  out$anchor_weight <- weight
+  if (any(endsWith(names(out), "_adj"))) out$anchor_weight <- weight
   out
 }
 
@@ -83,15 +117,107 @@ lead_time_table <- function(forecast, last_obs_date) {
   out[, c(intersect("treatment", names(out)), "lead_days", "date", "p50", "spread", "rel_spread")]
 }
 
-.behavioural_thetas <- function(result, n) {
-  space <- result$space; design <- result$design
-  if (n <= 0 || is.null(design) || nrow(design) == 0) return(list(result$best_theta))
-  cols <- intersect(space$names, names(design))
-  if (length(cols) == 0) return(list(result$best_theta))
-  ranked <- if ("score" %in% names(design)) design[order(design$score), ] else design
-  k <- min(n, nrow(ranked))
-  thetas <- lapply(seq_len(k), function(i) setNames(as.list(as.numeric(ranked[i, cols])), cols))
-  c(list(result$best_theta), thetas)[seq_len(max(n, 1))]
+# The best parameter set and the next best ones, up to `n`: list(list(theta, score)).
+# Sets that failed (no finite score) or repeat an earlier one are left out. Mirrors
+# forecast.py:_ranked_sets.
+.ranked_sets <- function(result, n) {
+  best <- as.list(result$best_theta); design <- result$design
+  cols <- if (is.null(design)) character(0) else intersect(result$space$names, names(design))
+  key <- function(theta) paste(sprintf("%.10f", as.numeric(unlist(theta[cols]))), collapse = "\r")
+  scored <- list()
+  if (length(cols) && nrow(design)) {
+    scores <- if ("score" %in% names(design)) as.numeric(design$score) else rep(NA_real_, nrow(design))
+    rows <- if ("score" %in% names(design)) order(scores)[is.finite(sort(scores, na.last = TRUE))] else seq_len(nrow(design))
+    scored <- lapply(rows, function(i) list(theta = as.list(design[i, cols, drop = FALSE]), score = scores[i]))
+  }
+  best_score <- result$best$score
+  if (is.null(best_score)) {
+    same <- Filter(function(set) key(set$theta) == key(best), scored)
+    best_score <- if (length(same)) same[[1]]$score else NA_real_
+  }
+  chosen <- list(list(theta = best, score = as.numeric(best_score))); seen <- key(best)
+  for (set in scored) {
+    if (length(chosen) >= n) break
+    if (key(set$theta) %in% seen) next
+    seen <- c(seen, key(set$theta)); chosen[[length(chosen) + 1L]] <- set
+  }
+  chosen
+}
+
+# The best parameter set and the next best ones, up to `n` (0: only the best).
+.behavioural_thetas <- function(result, n) lapply(.ranked_sets(result, n), `[[`, "theta")
+
+# Scores as errors: squared scores are brought back to the scale of the error.
+.curve_errors <- function(scores, cfg) if (.score_is_rmse(cfg)) scores else sqrt(pmax(scores, 0))
+
+# Weight of each curve in the range (forecast.curve_weighting), 1 for the best.
+# inverse_error: (smallest error / error) ^ curve_weight_power. The default power 2 is
+# inverse-variance weighting. Mirrors forecast.py:_curve_weights.
+.curve_weights <- function(scores, cfg) {
+  fcfg <- .cfg_get(cfg, "forecast", list())
+  mode <- tolower(as.character(.cfg_get(fcfg, "curve_weighting", "none")))
+  if (!mode %in% .CURVE_WEIGHTINGS)
+    stop("forecast.curve_weighting '", mode, "' is not one of ", paste(.CURVE_WEIGHTINGS, collapse = ", "), ".")
+  errors <- .curve_errors(scores, cfg)
+  if (mode == "none" || !any(is.finite(errors))) return(rep(1, length(errors)))
+  smallest <- min(errors, na.rm = TRUE)
+  ratio <- ifelse(!is.na(errors) & errors > smallest, smallest / errors, 1)
+  ratio^as.numeric(.cfg_get(fcfg, "curve_weight_power", 2))
+}
+
+#' The curves behind a forecast: `rank | best | score | error | weight | <parameters>`.
+#'
+#' `error` is the misfit in units of the observation error. For `weighting: sigma` it
+#' grows with the number of observations, so only its ratios are meaningful. Mirrors
+#' forecast.py:selected_curves.
+#' @export
+selected_curves <- function(cfg, result) {
+  sets <- .ranked_sets(result, as.integer(.cfg_get(.cfg_get(cfg, "forecast", list()), "n_ensemble", 30)))
+  scores <- vapply(sets, function(set) as.numeric(set$score), numeric(1))
+  out <- data.frame(rank = seq_along(sets), best = seq_along(sets) == 1L, score = scores,
+                    error = .curve_errors(scores, cfg), weight = .curve_weights(scores, cfg))
+  for (name in names(result$best_theta))
+    out[[name]] <- vapply(sets, function(set) as.numeric(set$theta[[name]] %||% NA_real_), numeric(1))
+  out
+}
+
+#' Last day to report (`forecast.end`); `NULL`: as far as the weather goes.
+#' Mirrors forecast.py:forecast_end.
+#' @export
+forecast_end <- function(cfg, as_of = NULL) {
+  raw <- trimws(as.character(.cfg_get(.cfg_get(cfg, "forecast", list()), "end", "weather")))
+  if (!nzchar(raw) || tolower(raw) == "weather") return(NULL)
+  if (tolower(raw) == "as_of") {
+    if (is.null(as_of)) stop("forecast.end: as_of needs an as-of date; use it with nowcast().")
+    return(as.Date(as_of))
+  }
+  end <- if (grepl("^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}$", raw)) as.Date(raw, format = "%Y-%m-%d") else NA
+  if (is.na(end)) stop("forecast.end must be weather, as_of or a YYYY-MM-DD date (got '", raw, "').")
+  end
+}
+
+# Last observations of one variable, found by its own or its model name.
+.last_obs_for <- function(last_obs, variable, cfg) {
+  mapping <- .cfg_get(.cfg_get(cfg, "engine", list()), "timeseries_outputs", list())
+  model_name <- function(name) as.character(mapping[[name]] %||% name)
+  for (name in names(last_obs)) if (model_name(name) == model_name(variable)) return(last_obs[[name]])
+  NULL
+}
+
+.last_by_treatment <- function(last) !is.null(names(last)) && is.list(last[[1]])
+
+# Label each day "fitted" (observations up to it) or "predicted". Mirrors forecast.py:_mark_phase.
+.mark_phase <- function(table, last) {
+  if (nrow(table) == 0) return(table)
+  limit <- rep(as.Date(NA), nrow(table))
+  if (!is.null(last) && .last_by_treatment(last)) {
+    dates <- as.Date(vapply(last, function(seen) as.numeric(as.Date(seen[[1]])), numeric(1)), origin = "1970-01-01")
+    limit <- if ("treatment" %in% names(table)) unname(dates[match(as.character(table$treatment), names(last))])
+             else rep(max(dates), nrow(table))
+  } else if (!is.null(last)) limit <- rep(as.Date(last[[1]]), nrow(table))
+  at <- match("date", names(table))
+  cbind(table[seq_len(at)], phase = ifelse((table$date <= limit) %in% TRUE, "fitted", "predicted"),
+        table[-seq_len(at)], stringsAsFactors = FALSE)
 }
 
 # Anchor each treatment to its own last observation. `last` is a named list by
@@ -99,7 +225,7 @@ lead_time_table <- function(forecast, last_obs_date) {
 # Mirrors forecast.py:_anchor_by_treatment.
 .anchor_by_treatment <- function(forecast, last, exp, decay) {
   if (nrow(forecast) == 0) return(forecast)
-  by_treatment <- !is.null(names(last)) && is.list(last[[1]])
+  by_treatment <- .last_by_treatment(last)
   if (!("treatment" %in% names(forecast))) {
     lo <- if (by_treatment) last[[1]] else last
     return(anchor_correction(forecast, lo[[2]], lo[[1]], decay_days = decay))
@@ -123,43 +249,79 @@ lead_time_table <- function(forecast, last_obs_date) {
   do.call(rbind, parts)
 }
 
-#' Propagate the calibrated ensemble forward into per-experiment LAI forecasts.
-#' Mirrors forecast.py:forecast_lai. (Used by the LAI assimilation/nowcast mode.)
+#' Run the best-fitting curves once and summarise them for each variable.
+#'
+#' `variables` are own or model names (default `forecast.variables`). `last_obs` is an
+#' optional list `variable -> experiment -> treatment -> list(date, value)`: rows then
+#' get a `phase` (`fitted` up to the variable's last observation, `predicted` after it or
+#' without one) and, with `anchor_continuity`, columns shifted to start from that
+#' observation. `as_of` is the date used by `forecast.end: as_of`. Returns
+#' `variable -> experiment -> table`. Mirrors forecast.py:forecast_variables.
 #' @export
-forecast_lai <- function(cfg, result, last_obs = NULL, variable = "LAID") {
+forecast_variables <- function(cfg, result, variables = NULL, last_obs = NULL, as_of = NULL) {
   fcfg <- .cfg_get(cfg, "forecast", list())
-  n_ens <- as.integer(.cfg_get(fcfg, "n_ensemble", 0))
-  anchor <- isTRUE(.cfg_get(fcfg, "anchor_continuity", TRUE))
-  decay <- as.integer(.cfg_get(fcfg, "decay_days", 21))
-  last_obs <- last_obs %||% list()
-  thetas <- .behavioural_thetas(result, n_ens)
-  out <- list()
+  variables <- as.character(unlist(variables %||% .cfg_get(fcfg, "variables", list("LAID"))))
+  end <- forecast_end(cfg, as_of)
+  curves <- selected_curves(cfg, result)
+  if (as.integer(.cfg_get(fcfg, "n_ensemble", 30)) > 1L && nrow(curves) == 1L) {
+    warning("The calibration returned a single parameter set, so the range equals the best curve. ",
+            "Use an estimator that keeps its samples, such as glue.", call. = FALSE)
+  }
+  thetas <- lapply(seq_len(nrow(curves)), function(i) as.list(curves[i, names(result$best_theta), drop = FALSE]))
+  runs <- .spawn_ensemble(cfg, thetas, result$experiments)
+  failed <- function(run) identical(tolower(as.character(run$status)), "error")
+
+  out <- setNames(lapply(variables, function(variable) list()), variables)
   for (exp in result$experiments) {
-    curves <- list()
-    for (th in thetas) {
-      spawns <- spawn_results_for(cfg, th, exp)
-      pg <- forecast_curve(spawns[[exp]], cfg, variable)
-      if (nrow(pg) > 0) curves[[length(curves) + 1L]] <- pg
+    members <- lapply(runs, `[[`, exp)
+    bad <- Filter(failed, members)
+    if (length(bad)) warning(sprintf("%s: %d of %d curves failed and are left out: %s", exp, length(bad),
+                                     length(members), substr(bad[[1]]$message, 1, 200)), call. = FALSE)
+    for (variable in variables) {
+      table <- ensemble_percentiles(
+        lapply(members, function(m) if (failed(m)) NULL else forecast_curve(m, cfg, variable)),
+        variable = variable, weights = curves$weight, best = 1L)
+      if (nrow(table) == 0) {
+        warning(sprintf("%s: no simulated values of %s; check that engine.timeseries_outputs (and for APSIM the daily report) provides it.",
+                        exp, variable), call. = FALSE)
+      } else if (!is.null(end)) table <- table[table$date <= end, , drop = FALSE]
+      if (!is.null(last_obs)) {
+        seen <- .last_obs_for(last_obs, variable, cfg)[[exp]]
+        table <- .mark_phase(table, seen)
+        if (!is.null(seen) && isTRUE(.cfg_get(fcfg, "anchor_continuity", TRUE)))
+          table <- .anchor_by_treatment(table, seen, exp, as.integer(.cfg_get(fcfg, "decay_days", 21)))
+      }
+      rownames(table) <- NULL
+      out[[variable]][[exp]] <- table
     }
-    fc <- ensemble_percentiles(curves, variable = variable)
-    if (anchor && !is.null(last_obs[[exp]])) {
-      fc <- .anchor_by_treatment(fc, last_obs[[exp]], exp, decay)
-    }
-    out[[exp]] <- fc
   }
   out
 }
 
+#' Forecast one variable (default LAI): `experiment -> table`.
+#'
+#' `last_obs` is `experiment -> treatment -> list(date, value)`, or
+#' `experiment -> list(date, value)` for an experiment with a single treatment. The
+#' `last_obs` that `nowcast` returns, keyed by variable, works too. Mirrors
+#' forecast.py:forecast_lai.
+#' @export
+forecast_lai <- function(cfg, result, last_obs = NULL, variable = "LAID") {
+  if (!length(last_obs)) last_obs <- NULL
+  if (!is.null(last_obs) && is.null(.last_obs_for(last_obs, variable, cfg)))
+    last_obs <- setNames(list(last_obs), variable)
+  forecast_variables(cfg, result, variable, last_obs = last_obs)[[variable]]
+}
+
 #' Read native or adapter time series for the shared forecast.
-#' `forecast.treatment` selects one treatment; otherwise all are returned with
-#' their `treatment` column.
+#' `variable` is an own or a model name. `forecast.treatment` selects one treatment;
+#' otherwise all are returned with their `treatment` column.
 #' @export
 forecast_curve <- function(result, cfg, variable) {
   simulated <- result$simulated
   treatment <- .cfg_get(.cfg_get(cfg, "forecast", list()), "treatment", NULL)
+  mapping <- .cfg_get(.cfg_get(cfg, "engine", list()), "timeseries_outputs", list())
+  target <- as.character(mapping[[variable]] %||% variable)
   if (is.data.frame(simulated) && nrow(simulated)) {
-    mapping <- .cfg_get(.cfg_get(cfg, "engine", list()), "timeseries_outputs", list())
-    target <- mapping[[variable]] %||% variable
     rows <- simulated[simulated$kind == "timeseries" & simulated$variable == target, , drop=FALSE]
     if (!is.null(treatment)) rows <- rows[rows$treatment == as.integer(treatment), , drop=FALSE]
     out <- data.frame(treatment=as.integer(rows$treatment), date=as.Date(rows$date),
@@ -168,9 +330,64 @@ forecast_curve <- function(result, cfg, variable) {
     return(out)
   }
   curve <- result$plantgro
+  if (!is.null(curve) && !(variable %in% names(curve)) && target %in% names(curve)) curve[[variable]] <- curve[[target]]
   if (!is.null(treatment) && !is.null(curve) && "treatment" %in% names(curve))
     curve <- curve[as.integer(curve$treatment) == as.integer(treatment), , drop = FALSE]
   curve
+}
+
+#' Compare each observation with the span of all tested curves.
+#'
+#' `results` are the objective results of the tested parameter sets. Returns
+#' `exp_id | treatment | user_var | date | obs | sigma | sim_min | sim_max | inside`;
+#' `inside` allows for the observation error. Mirrors forecast.py:observation_coverage.
+#' @export
+observation_coverage <- function(results) {
+  key <- c("exp_id", "treatment", "user_var", "date")
+  tables <- lapply(unname(results), function(result) {
+    table <- result$residuals
+    if (is.null(table) || nrow(table) == 0) return(NULL)
+    table$sim[table$missing_simulation %in% TRUE] <- NA_real_
+    id <- paste(table$exp_id, table$treatment, table$user_var, as.character(table$date), sep = "\r")
+    cbind(table[c(key, "obs", "sigma", "sim")], id = paste(id, stats::ave(seq_along(id), id, FUN = seq_along), sep = "\r"))
+  })
+  all_rows <- do.call(rbind, tables)
+  if (is.null(all_rows)) {
+    return(data.frame(exp_id = character(0), treatment = integer(0), user_var = character(0),
+                      date = as.Date(character(0)), obs = numeric(0), sigma = numeric(0), sim_min = numeric(0),
+                      sim_max = numeric(0), inside = logical(0)))
+  }
+  out <- all_rows[!duplicated(all_rows$id), , drop = FALSE]
+  spans <- split(all_rows$sim, factor(all_rows$id, levels = out$id))
+  span <- function(edge) vapply(spans, function(sim) if (all(is.na(sim))) NA_real_ else edge(sim, na.rm = TRUE), numeric(1))
+  out$sim_min <- unname(span(min)); out$sim_max <- unname(span(max))
+  out$inside <- (out$obs >= out$sim_min - out$sigma & out$obs <= out$sim_max + out$sigma) %in% TRUE
+  rownames(out) <- NULL
+  out[c(key, "obs", "sigma", "sim_min", "sim_max", "inside")]
+}
+
+#' How the best curve fits each objective.
+#'
+#' `variable | share | n_obs | last_obs | error | rmse`: `share` as configured in
+#' `objective.targets` (missing without targets), `error` in units of the observation
+#' error and `rmse` in the variable's own unit. Mirrors forecast.py:target_table.
+#' @export
+target_table <- function(cfg, result) {
+  shares <- objective_targets(cfg); resid <- result$best$residuals
+  observed <- if (is.null(resid) || nrow(resid) == 0) character(0) else sort(unique(as.character(resid$user_var)))
+  rows <- lapply(union(names(shares), observed), function(name) {
+    part <- if (length(observed)) resid[as.character(resid$user_var) == name, , drop = FALSE] else NULL
+    real <- if (is.null(part)) NULL else part[!part$missing_simulation %in% TRUE, , drop = FALSE]
+    dates <- if (is.null(part)) NULL else part$date[!is.na(part$date)]
+    rms <- function(values) if (length(values)) sqrt(mean(values^2)) else NA_real_
+    data.frame(variable = name, share = if (name %in% names(shares)) shares[[name]] else NA_real_,
+               n_obs = if (is.null(part)) 0L else nrow(part),
+               last_obs = if (length(dates)) as.Date(max(dates)) else as.Date(NA),
+               error = rms(real$resid / real$sigma), rmse = rms(real$resid), stringsAsFactors = FALSE)
+  })
+  if (!length(rows)) return(data.frame(variable = character(0), share = numeric(0), n_obs = integer(0),
+                                       last_obs = as.Date(character(0)), error = numeric(0), rmse = numeric(0)))
+  do.call(rbind, rows)
 }
 
 # ---- diagnostics ----------------------------------------------------------

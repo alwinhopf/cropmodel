@@ -43,7 +43,7 @@ def _write_assimilation(res: dict, outdir: Path) -> None:
 
 
 def _write_forecast(forecasts: dict, outdir: Path) -> None:
-    """Write per-variable, per-experiment forecast tables (LAI percentiles)."""
+    """Write per-variable, per-experiment forecast tables (best curve and range)."""
     if not forecasts:
         return
     outdir.mkdir(parents=True, exist_ok=True)
@@ -60,6 +60,16 @@ def _write_forecast(forecasts: dict, outdir: Path) -> None:
             path = outdir / f"forecast_{var}.csv"
             out.round(4).to_csv(path, index=False)
             print(f"  forecast ({var}) -> {path}")
+
+
+def _write_nowcast(res: dict, outdir: Path) -> None:
+    """Write the prediction and what it rests on, and print the fit of each objective."""
+    outdir.mkdir(parents=True, exist_ok=True)
+    _write_forecast(res.get("forecast", {}), outdir)
+    for part in ("curves", "targets", "coverage"):
+        res[part].to_csv(outdir / f"nowcast_{part}.csv", index=False)
+    print("=== Fit of the best curve ===")
+    print(res["targets"].to_string(index=False, float_format="%.3f"))
 
 
 def main():
@@ -91,7 +101,7 @@ def main():
     ap.add_argument("--nowcast", default=None, metavar="YYYY-MM-DD",
                     help="operational nowcast: (re)calibrate on data up to this date, persist, forecast")
     ap.add_argument("--forecast", action="store_true",
-                    help="activate the in-season LAI forecast (forecast.active=true)")
+                    help="follow the best-fitting curves past the last observation (forecast.active=true)")
     ap.add_argument("--cv-scheme", default=None,
                     help="cross-validation scheme for --validate: loeo|year|site|random")
     ap.add_argument("--diagnostics", action="store_true",
@@ -114,6 +124,9 @@ def main():
     cfg = load_config(args.config)
     if args.n is not None:
         cfg["method"].setdefault("sample", {})["n"] = args.n
+        recalibration = (cfg.get("assimilation") or {}).get("recalibration")
+        if recalibration and recalibration.get("recal_sample_size"):    # it would win over --n
+            recalibration["recal_sample_size"] = args.n
     if args.seed is not None:
         cfg["calibrator"]["seed"] = args.seed
     if args.engine:
@@ -170,7 +183,7 @@ def main():
 
     if args.nowcast:
         res = orchestrator.nowcast(cfg, args.nowcast, progress=not args.no_progress)
-        _write_forecast(res.get("forecast", {}), outdir)
+        _write_nowcast(res, outdir)
         print(f"\nNowcast as of {res['as_of']} -> {outdir.resolve()}")
         print("=== Best-fit parameters ===")
         for k, v in res["best_theta"].items():
@@ -266,9 +279,7 @@ def main():
 
     if cfg.get("forecast", {}).get("active", False):
         from cropmodel_calibration import forecast as fc
-        fcs = {v: fc.forecast_lai(cfg, result, variable=v)
-               for v in cfg["forecast"].get("variables", ["LAID"])}
-        _write_forecast(fcs, outdir)
+        _write_forecast(fc.forecast_variables(cfg, result), outdir)
 
     print(f"\nData tables -> {outdir.resolve()}")
     print(f"Figures     -> {figdir.resolve()}")

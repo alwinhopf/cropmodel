@@ -13,6 +13,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 from contextlib import closing
 import sqlite3
@@ -246,7 +247,7 @@ def _read_report(run_dir: Path, candidate_stem: str, table: str) -> pd.DataFrame
             continue
         try:
             return _read_sqlite_table(database, table)
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, pd.errors.DatabaseError) as exc:
             logging.getLogger(__name__).debug("SQLite report %s in %s unavailable (%s); trying next source", table, database, exc)
             continue
     csv_candidates = [run_dir / f"{candidate_stem}.{table}.csv", run_dir / f"{table}.csv"]
@@ -278,7 +279,12 @@ def parse_reports(
     for block in _report_blocks(cfg):
         table = str(block.get("table", block.get("name", "Report")))
         kind = str(block.get("kind", "timeseries")).lower()
-        frame = _read_report(run_dir, candidate_stem, table)
+        try:
+            frame = _read_report(run_dir, candidate_stem, table)
+        except FileNotFoundError:
+            if block.get("optional"):
+                continue
+            raise
         raw_outputs[table] = frame
         date_col = block.get("date_column", "Date")
         treatment_col = block.get("treatment_column")
@@ -369,6 +375,8 @@ def _complete(simulated, cfg, units):
     required = []
     engine = cfg.get("engine", {})
     for block in _report_blocks(cfg):
+        if block.get("optional"):
+            continue
         kind = block.get("kind", "timeseries")
         variables = block.get("variables", block.get("columns"))
         if variables is None:
@@ -379,6 +387,122 @@ def _complete(simulated, cfg, units):
                              & (simulated["kind"] == kind)
                              & (simulated["variable"] == variable)].empty
                for unit in (units or [1]) for kind, variable in required)
+
+
+def _model_nodes(model: dict, model_type: str) -> list[tuple[str, dict]]:
+    """``(command-language path, node)`` of every enabled model of one type."""
+    found = []
+
+    def visit(node, parent):
+        if not isinstance(node, dict) or node.get("Enabled") is False:
+            return
+        path = f"{parent}.{node.get('Name', '')}"
+        if str(node.get("$type", "")).split(",")[0].strip() in (
+                f"Models.{model_type}", f"Models.Climate.{model_type}"):
+            found.append((path, node))
+        for child in node.get("Children") or []:
+            visit(child, path)
+
+    visit(model, "")
+    return found
+
+
+def _overridden(overrides: dict, node: dict, fields: tuple[str, ...]):
+    """Value of ``fields`` in one model, after the configured overrides."""
+    value = next((node[name] for name in fields if node.get(name)), None)
+    name = re.escape(str(node.get("Name", "")))
+    for target, raw in overrides.items():
+        if re.search(rf"(^|[.\[]){name}\]?\.({'|'.join(fields)})$", str(target).strip()):
+            value = raw.get("value") if isinstance(raw, dict) else raw
+    return value
+
+
+def last_weather_day(path: str | Path) -> pd.Timestamp | None:
+    """Date of the last record in an APSIM ``.met`` or ``.csv`` weather file.
+
+    ``None`` when the file has no ``year`` and ``day`` columns and no ``date`` column.
+    """
+    header, last, first = None, None, 0
+    for line in Path(path).read_text(encoding="latin-1").splitlines():
+        line = line.split("!")[0].strip()
+        values = [value for value in re.split(r"[,\s]+", line.lower()) if value]
+        if not values or "=" in line:
+            continue
+        if header is None:
+            if {"year", "day"} <= set(values) or "date" in values:
+                header = values
+                first = header.index("date" if "date" in header else "year")
+        elif len(values) > first and values[first][0].isdigit():
+            last = values
+    if last is None:
+        return None
+    if "date" in header:
+        text = last[header.index("date")]
+        year_first = re.match(r"\d{4}\D", text) is not None
+        day = pd.to_datetime(text, dayfirst=not year_first, errors="coerce")
+        return None if pd.isna(day) else day.normalize()
+    year, day = (int(float(last[header.index(name)])) for name in ("year", "day"))
+    return pd.Timestamp(year, 1, 1) + pd.Timedelta(days=day - 1)
+
+
+def _weather_ends(cfg: dict, exp_id: str, model: dict, executable: Path) -> pd.Timestamp | None:
+    """Last day with weather for every simulation of one ``.apsimx`` file."""
+    source = _resolve_model_path(cfg, _experiment_record(cfg, exp_id)["file"])
+    days = []
+    for _, node in _model_nodes(model, "Weather"):
+        name = _overridden(_overrides(cfg, exp_id), node, ("FileName", "FullFileName"))
+        if not name:
+            continue
+        # %root% is the APSIM installation folder, which holds bin/Models.
+        path = Path(str(name).replace("%root%", str(Path(executable).parent.parent)).replace("\\", "/"))
+        path = path if path.is_absolute() else source.parent / path
+        day = last_weather_day(path) if path.is_file() else None
+        if day is None:
+            _LOG.warning("%s: the last day of weather file %s is unknown; the simulation end "
+                         "date stays as it is.", exp_id, name)
+            continue
+        days.append(day)
+    return min(days) if days else None
+
+
+def limit_to_weather(cfg: dict, executable: Path) -> dict[str, pd.Timestamp]:
+    """End every simulation that outlasts its weather file on the last day with weather.
+
+    APSIM stops with an error when the clock passes the weather record. The end date is
+    set in ``cfg`` (changed in place) as a fixed override of the experiment. End-of-season
+    reports become optional, because an unharvested crop does not fill them. Returns the
+    last day with weather of the experiments that were shortened.
+    """
+    block = _apsim_config(cfg)
+    ends = {}
+    for exp_id in [str(value) for value in cfg.get("experiments", []) or block.get("experiments", {})]:
+        record = _experiment_record(cfg, exp_id)
+        model = json.loads(_resolve_model_path(cfg, record["file"]).read_text(encoding="utf-8-sig"))
+        overrides = _overrides(cfg, exp_id)
+        clocks = []
+        for path, node in _model_nodes(model, "Clock"):
+            end = _overridden(overrides, node, ("End", "EndDate"))
+            if not end:                     # APSIM then ends with the weather file
+                continue
+            end = str(end)
+            if re.match(r"\d{4}-\d{2}-\d{2}", end):
+                clocks.append((path, pd.Timestamp(end[:10])))
+            else:
+                _LOG.warning("%s: the end date '%s' of %s is not a YYYY-MM-DD date; it stays as it is.",
+                             exp_id, end, path)
+        last = _weather_ends(cfg, exp_id, model, executable) if clocks else None
+        late = [path for path, end in clocks if last is not None and end > last]
+        if not late:
+            continue
+        record["overrides"] = {**(record.get("overrides") or {}),
+                               **{f"{path}.End": last.strftime("%Y-%m-%d") for path in late}}
+        block["experiments"][exp_id] = record
+        ends[exp_id] = last
+    if ends:
+        block["reports"] = [
+            report if report.get("kind", "timeseries") == "timeseries" else {**report, "optional": True}
+            for report in _report_blocks(cfg)]
+    return ends
 
 
 def _provenance(
@@ -574,6 +698,9 @@ class APSIMAdapter:
             experiments=experiments,
             units=units,
         )
+
+    def limit_to_weather(self, cfg: dict) -> dict[str, pd.Timestamp]:
+        return limit_to_weather(cfg, resolve_apsim_executable(cfg))
 
     def run(self, theta: dict, **job):
         return spawn_and_run_apsim(theta, **job)

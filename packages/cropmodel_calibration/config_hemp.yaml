@@ -78,6 +78,8 @@ method:
 objective:
   weighting: unified
   obs_autocorr: false
+  # To fit only some variables with chosen shares, replace the weights block by, for example:
+  # targets: {LAI: 0.5, biomass: 0.5}
   weights:
     biomass: 1.0
     grain_yield: 1.0
@@ -502,11 +504,15 @@ assimilation:
   forcing:
     min_confidence: 0.8
     smoothing: true
+# In-season prediction (nowcast): best-fitting curve and range, see WALKTHROUGH.md section 15.
 forecast:
   active: false
   variables:
   - LAID
-  n_ensemble: 30
+  n_ensemble: 30          # best-fitting curves in the range
+  curve_weighting: none   # inverse_error: curves closer to the observations count more
+  curve_weight_power: 2
+  end: weather            # weather | as_of | YYYY-MM-DD
   anchor_continuity: true
   decay_days: 21
 weather:

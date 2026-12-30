@@ -28,6 +28,97 @@ def variable_maps(cfg: dict):
     return ts, sc, {v: k for k, v in ts.items()}, {v: k for k, v in sc.items()}
 
 
+TARGETS_WITH_STAGES = ("objective.targets cannot be combined with method.staged: each stage names "
+                       "the variables it is fitted to.")
+
+
+def _output_names(cfg: dict) -> dict[str, str] | None:
+    """Every name an output can be configured by -> its own name (``user_var``).
+
+    ``None`` for platforms whose outputs are not listed in the configuration.
+    """
+    from .adapters import model_platform
+    ts, sc, ts_inv, sc_inv = variable_maps(cfg)
+    names = {}
+    platform = model_platform(cfg)
+    if platform == "apsim_ng":
+        from .adapters.apsim import _report_blocks
+        for block in _report_blocks(cfg):
+            for variable in block.get("variables") or block.get("columns") or []:
+                names[str(variable)] = str(variable)
+    elif platform != "dssat":
+        return None
+    for inverse in (sc_inv, ts_inv):
+        names.update({str(model): str(own) for model, own in inverse.items()})
+    names.update({str(own): str(own) for own in (*sc, *ts)})
+    return names
+
+
+def objective_targets(cfg: dict) -> dict[str, float]:
+    """Calibration objectives and their shares: ``{variable: share}``, summing to 1.
+
+    ``objective.targets`` is a mapping such as ``{LAI: 0.5, biomass: 0.5}`` or a list
+    (equal shares). A variable goes by its own or its model name in
+    ``engine.timeseries_outputs`` / ``scalar_outputs``; APSIM report variables work too.
+    Returns ``{}`` when no targets are set: ``objective.weighting`` then decides.
+    """
+    objective = cfg.get("objective", {}) or {}
+    raw = objective.get("targets")
+    if raw is None or (not isinstance(raw, (str, int, float)) and not len(raw)):
+        return {}
+    if isinstance(raw, (str, int, float)):
+        raw = [raw]
+    pairs = list(raw.items()) if isinstance(raw, dict) else [(name, 1.0) for name in raw]
+    if objective.get("weights"):
+        raise ValueError("objective.targets and objective.weights both set the balance between "
+                         "variables; keep one of them.")
+    weighting = str(objective.get("weighting", "unified")).lower()
+    if weighting not in ("unified", "user"):
+        raise ValueError(f"objective.targets sets the balance between variables, so it cannot be "
+                         f"combined with objective.weighting: {weighting}.")
+    known = _output_names(cfg)
+    shares: dict[str, float] = {}
+    for name, share in pairs:
+        own = str(name) if known is None else known.get(str(name))
+        if own is None:
+            raise ValueError(f"objective.targets: '{name}' is not a configured output. "
+                             f"Available: {', '.join(sorted(known))}.")
+        if own in shares:
+            raise ValueError(f"objective.targets names '{own}' more than once.")
+        if isinstance(share, bool) or not isinstance(share, (int, float, np.number)) \
+                or not np.isfinite(share) or share <= 0:
+            raise ValueError(f"objective.targets.{name} must be a number above 0 (got {share!r}).")
+        shares[own] = float(share)
+    total = sum(shares.values())
+    return {name: share / total for name, share in shares.items()}
+
+
+def _present_shares(resid: pd.DataFrame, shares: dict[str, float]) -> dict[str, float]:
+    """Shares of the targets that have observations, rescaled to sum to 1."""
+    observed = set(resid.loc[resid["weight"] > 0, "user_var"].astype(str))
+    present = {name: share for name, share in shares.items() if name in observed}
+    total = sum(present.values())
+    return {name: share / total for name, share in present.items()}
+
+
+def _apply_targets(resid: pd.DataFrame, cfg: dict) -> pd.DataFrame:
+    """Keep the target variables and give each its share of the total row weight.
+
+    Without this, a variable observed on many days would outweigh one observed rarely.
+    """
+    shares = objective_targets(cfg)
+    if not shares or resid.empty:
+        return resid
+    resid = resid[resid["user_var"].astype(str).isin(shares)].reset_index(drop=True)
+    if resid.empty:
+        return resid
+    weight = resid["weight"].where(resid["weight"] > 0, 0.0)
+    own_total = weight.groupby(resid["user_var"]).transform("sum")
+    share = resid["user_var"].astype(str).map(_present_shares(resid, shares)).fillna(0.0)
+    resid["weight"] = (weight * share * weight.sum() / own_total.where(own_total > 0, 1.0)).astype(float)
+    return resid
+
+
 _PHENOLOGY_DATE_TO_DAP = {
     "EDAT": "EDAP",
     "EDATE": "EDAP",
@@ -48,11 +139,20 @@ def unmatched_variables(obs_table: pd.DataFrame, cfg: dict) -> list[str]:
     ``canopy_cover`` …) that no configured output maps to; those rows are silently
     dropped when scoring. This returns them so the orchestrator can warn the user.
     """
-    ts, sc, _, _ = variable_maps(cfg)
-    known = set(ts.values()) | set(sc.values())
+    from .adapters import model_platform
     if obs_table is None or getattr(obs_table, "empty", True) or "variable" not in obs_table:
         return []
     present = {str(v) for v in obs_table["variable"].dropna().unique()}
+    names = _output_names(cfg)
+    if names is None:
+        return []
+    if model_platform(cfg) != "dssat":
+        return sorted(present - set(names))
+    ts, sc, _, _ = variable_maps(cfg)
+    known = set(ts.values()) | set(sc.values())
+    if "kind" in obs_table:         # end-of-season rows may carry the variable's own name
+        seasonal = obs_table["kind"].isin(["scalar", "phenology"])
+        known |= set(sc) & set(obs_table.loc[seasonal, "variable"].astype(str))
     mapped = {
         v for v in present
         if _PHENOLOGY_DATE_TO_DAP.get(v) in known
@@ -300,7 +400,15 @@ def _timeseries_sim_value(
 
 
 def build_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.DataFrame:
-    """Assemble the residual table (one row per matched observation)."""
+    """Assemble the residual table (one row per matched observation).
+
+    With ``objective.targets`` it holds the target variables only, and the row weights
+    of each variable add up to its share.
+    """
+    return _apply_targets(_matched_residuals(results, obs_table, cfg), cfg)
+
+
+def _matched_residuals(results: dict, obs_table: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     from .neutral_objective import _has_simulated, _adapter_residuals
     if _has_simulated(results):
         return _adapter_residuals(results, obs_table, cfg)
@@ -628,6 +736,17 @@ def _metrics_by(resid: pd.DataFrame, by):
     return out
 
 
+def _score_is_rmse(cfg: dict) -> bool:
+    """Whether ``score`` is linear in the error (RMSE) and not a mean or sum of squares."""
+    objective = cfg.get("objective", {}) or {}
+    weighting = str(objective.get("weighting", "unified")).lower()
+    if weighting == "sigma":
+        return False
+    default = "rmse" if objective.get("targets") or weighting == "user" else "mse"
+    return str(objective.get("score_metric", default)).lower() in (
+        "rmse", "root_mean_square", "root_mean_squared_error")
+
+
 @dataclass
 class ObjectiveResult:
     score: float                       # to MINIMISE
@@ -670,7 +789,15 @@ def score(results: dict, obs_table: pd.DataFrame, cfg: dict) -> ObjectiveResult:
         )
     loglik = float(-0.5 * np.sum(resid["_loss"] * resid["weight"]))
 
-    if weighting == "sigma":
+    targets = objective_targets(cfg)
+    if targets:
+        # Share x normalised RMSE, summed: 50 % / 50 % means that a one-sigma error in
+        # either variable costs the same. ``score_metric: mse`` uses squared errors.
+        cfg = {**cfg, "objective": {"score_metric": "rmse", **(cfg.get("objective", {}) or {})}}
+        shares = _present_shares(resid, targets)
+        sc = sum(shares[str(uv)] * _group_loss(g, cfg)
+                 for uv, g in resid.groupby("user_var") if str(uv) in shares) if shares else float("inf")
+    elif weighting == "sigma":
         # Total sigma-weighted chi-square (NO per-variable averaging). The
         # statistically 'correct' misfit; matches the Gaussian log-likelihood, and
         # is what the Bayesian engines expect.

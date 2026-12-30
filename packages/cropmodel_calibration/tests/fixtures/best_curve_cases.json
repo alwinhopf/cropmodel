@@ -1,0 +1,86 @@
+{
+  "description": "Expected values worked out by hand; shared by test_best_curves.py and test_best_curves.R.",
+  "targets": {
+    "engine": {"timeseries_outputs": {"LAI": "LAID", "biomass": "CWAD"}, "scalar_outputs": {"grain": "HWAM"}},
+    "shares": [
+      {"targets": {"LAI": 0.5, "biomass": 0.5}, "expected": {"LAI": 0.5, "biomass": 0.5}},
+      {"targets": {"LAI": 30, "CWAD": 70}, "expected": {"LAI": 0.3, "biomass": 0.7}},
+      {"targets": ["LAID", "biomass"], "expected": {"LAI": 0.5, "biomass": 0.5}},
+      {"targets": {"grain": 1, "LAI": 1, "biomass": 2}, "expected": {"grain": 0.25, "LAI": 0.25, "biomass": 0.5}},
+      {"targets": {}, "expected": {}}
+    ],
+    "errors": [
+      {"objective": {"targets": {"canopy": 1}}, "message": "not a configured output"},
+      {"objective": {"targets": {"LAI": 1, "LAID": 1}}, "message": "more than once"},
+      {"objective": {"targets": {"LAI": 0}}, "message": "above 0"},
+      {"objective": {"targets": {"LAI": "half"}}, "message": "above 0"},
+      {"objective": {"targets": {"LAI": 1}, "weights": {"LAI": 2}}, "message": "keep one of them"},
+      {"objective": {"targets": {"LAI": 1}, "weighting": "sigma"}, "message": "cannot be combined"}
+    ]
+  },
+  "scoring": {
+    "comment": "One LAI value two errors off, four biomass values one error off, sigma 0.5 and 100.",
+    "sigma": {"LAI": 0.5, "biomass": 100},
+    "plantgro": {
+      "date": ["2021-06-01", "2021-06-11", "2021-06-21", "2021-07-01"],
+      "LAID": [2.0, 3.0, 4.0, 5.0],
+      "CWAD": [1000, 2000, 3000, 4000]
+    },
+    "observations": [
+      {"variable": "LAID", "date": "2021-06-01", "value": 3.0},
+      {"variable": "CWAD", "date": "2021-06-01", "value": 1100},
+      {"variable": "CWAD", "date": "2021-06-11", "value": 1900},
+      {"variable": "CWAD", "date": "2021-06-21", "value": 3100},
+      {"variable": "CWAD", "date": "2021-07-01", "value": 3900}
+    ],
+    "cases": [
+      {"targets": {"LAI": 0.5, "biomass": 0.5}, "row_weights": {"LAI": 2.5, "biomass": 0.625}, "score": 1.5, "loglik": -6.25},
+      {"targets": {"LAI": 0.9, "biomass": 0.1}, "row_weights": {"LAI": 4.5, "biomass": 0.125}, "score": 1.9, "loglik": -9.25},
+      {"targets": {"biomass": 1}, "row_weights": {"biomass": 1}, "score": 1.0, "loglik": -2.0},
+      {"targets": {"biomass": 0.4, "grain": 0.6}, "row_weights": {"biomass": 1}, "score": 1.0, "loglik": -2.0},
+      {"targets": {}, "row_weights": {"LAI": 1, "biomass": 1}, "score": 5.0, "loglik": -4.0}
+    ]
+  },
+  "quantiles": [
+    {"values": [5, 1, 4, 2, 3], "weights": [1, 1, 1, 1, 1], "expected": [1.4, 3.0, 4.6]},
+    {"values": [3, 1, 2], "weights": [1, 1, 2], "expected": [1.2, 2.0, 2.8]},
+    {"values": [1, 2, 3], "weights": [4, 1, 1], "expected": [1.1333333333333333, 1.6666666666666667, 2.6]},
+    {"values": [7], "weights": [0.2], "expected": [7, 7, 7]}
+  ],
+  "curve_weights": [
+    {"objective": {"targets": ["LAI"]}, "power": 2, "scores": [1, 2, 4], "expected": [1, 0.25, 0.0625]},
+    {"objective": {"targets": ["LAI"]}, "power": 1, "scores": [1, 2, 4], "expected": [1, 0.5, 0.25]},
+    {"objective": {"weighting": "unified"}, "power": 2, "scores": [1, 4, 16], "expected": [1, 0.25, 0.0625]},
+    {"objective": {"weighting": "sigma"}, "power": 2, "scores": [4, 16], "expected": [1, 0.25]},
+    {"objective": {"weighting": "unified"}, "power": 2, "scores": [0, 4], "expected": [1, 0]}
+  ],
+  "anchor": {
+    "comment": "Last observation on day 2, decay over 2 days; best and range have their own gap.",
+    "date": ["2021-06-01", "2021-06-02", "2021-06-03", "2021-06-04"],
+    "best": [1.0, 2.0, 0.5, 0.0],
+    "p50": [1.0, 3.0, 4.0, 5.0],
+    "observed": 1.0,
+    "best_adj": [1.0, 1.0, 0.0, 0.0],
+    "p50_adj": [1.0, 1.0, 3.0, 5.0]
+  },
+  "warning_out": {
+    "lines": [
+      "*WARNING DETAIL FILE",
+      " TREATMENT  1   : EARLY PLANTING            HMGRO048",
+      "  Weather record not found for YR DOY: 2021 186",
+      "  Simulation will end.",
+      " TREATMENT  2   : LATE PLANTING             HMGRO048",
+      "  Nothing to report",
+      " TREATMENT 12   : IRRIGATED                 HMGRO048",
+      "  Weather record not found for YR DOY: 2020 366"
+    ],
+    "expected": {"1": "2021-07-05", "12": "2020-12-31"}
+  },
+  "weather_files": [
+    {"name": "plain.met", "last": "2000-03-01", "lines": ["[weather.met.weather]", "! a comment = ignored", "latitude = -27.1", "year day radn maxt mint rain", " ()  () (MJ/m^2) (oC) (oC) (mm)", "2000 60 20 30 15 0", "2000 61 20 30 15 0 ! last record", ""]},
+    {"name": "site.met", "last": "1999-12-31", "lines": ["[weather.met.weather]", "site year day radn", "() () () (MJ/m^2)", "Dalby 1999 364 20", "Dalby 1999 365 21"]},
+    {"name": "iso.csv", "last": "2021-07-14", "lines": ["Date,Radn,MaxT", "2021-07-13,20,30", "2021-07-14,20,30"]},
+    {"name": "dayfirst.met", "last": "2021-07-04", "lines": ["date radn maxt", "3/07/2021 20 30", "4/07/2021 20 30"]},
+    {"name": "co2.csv", "last": null, "lines": ["year,co2", "2000,370", "2001,372"]}
+  ]
+}

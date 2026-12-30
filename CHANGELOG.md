@@ -73,6 +73,23 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
 - `objective.missing_simulation_penalty` applies to scalar outputs too (it was fixed at
   1000 there).
 - `obs_autocorr: true` warns that its 14-day decorrelation time is a placeholder.
+- `objective.targets: {LAI: 0.5, biomass: 0.5}` fits several variables with chosen shares,
+  independent of how many observations each has (Python and R, DSSAT and APSIM).
+- **(results)** `nowcast` gives the best-fitting curve and the range of the next best ones as
+  far as the observed weather goes, also when the observations stopped earlier, for DSSAT and
+  APSIM. `forecast.n_ensemble` defaults to 30 (was 0); curves can be weighted by their error
+  (`forecast.curve_weighting: inverse_error`). It reports each curve's error, the fit of each
+  objective, and observations that no tested curve can reach. `weather.gap_fill` and
+  `weather.horizon` are ignored there. `last_obs` is now keyed by variable.
+- **(results)** Every forecast variable is anchored to its own last observation. Biomass and
+  other variables were shifted towards the last *LAI* value, so their `_adj` columns were
+  wrong. Failed runs no longer enter the range, and R no longer counts the best parameter set
+  twice.
+- **(results)** DSSAT repeats the last simulated day once when its weather file ends. That
+  extra day is no longer read as a simulated value. Cached runs are repeated once (schema 6).
+- APSIM reports accept `optional: true` for tables that a run may leave empty.
+- `acquire_wth` (Python) ends the `.WTH` on the last complete day when `gap_fill` is `none`; the
+  days that the provider had not published yet were written as -99.
 
 ### Gridded workflow
 - **(results)** The cropland mask keeps cropland, other land and "no data" apart

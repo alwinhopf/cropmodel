@@ -237,6 +237,20 @@ normalize_treatments <- function(treatments, backend = "native") {
   .stamp_single_treatment(outputs, treatments)
 }
 
+# Drop the rows DSSAT writes for days without weather and return the last days with it.
+# When its weather ends, DSSAT adds one more day that repeats the last simulated one.
+# Mirrors spawn.py:_stop_with_weather.
+.stop_with_weather <- function(outputs, run_dir) {
+  missing <- parse_weather_end(file.path(run_dir, "WARNING.OUT"))
+  growth <- outputs$plantgro
+  if (length(missing) && is.data.frame(growth) && all(c("treatment", "date") %in% names(growth))) {
+    first_missing <- as.Date(vapply(as.character(growth$treatment), function(trt)
+      as.numeric(missing[[trt]] %||% NA_real_), numeric(1)), origin = "1970-01-01")
+    outputs$plantgro <- growth[!(growth$date >= first_missing) %in% TRUE, , drop = FALSE]
+  }
+  list(outputs = outputs, weather_end = lapply(missing, function(day) day - 1L))
+}
+
 .filex_overrides_for <- function(cfg, exp_id) {
   block <- .cfg_get(cfg, "filex_overrides", list())
   updates <- list()
@@ -280,10 +294,13 @@ normalize_treatments <- function(treatments, backend = "native") {
 #' @export
 spawn_result <- function(status, run_dir, theta, plantgro = data.frame(),
                          evaluate = data.frame(), outputs = list(), message = "",
-                         simulated = data.frame(), effective_theta = list()) {
+                         simulated = data.frame(), effective_theta = list(),
+                         weather_end = list()) {
+  # weather_end: last day with weather, named by treatment, where the weather ended the run
   structure(list(status = status, run_dir = run_dir, theta = theta,
                  plantgro = plantgro, evaluate = evaluate, outputs = outputs,
-                 message = message, simulated = simulated, effective_theta = effective_theta),
+                 message = message, simulated = simulated, effective_theta = effective_theta,
+                 weather_end = weather_end),
             class = "spawn_result")
 }
 
@@ -358,7 +375,7 @@ spawn_result <- function(status, run_dir, theta, plantgro = data.frame(),
     if (file.exists(src) && !dir.exists(src)) obs_digests[[ext]] <- fingerprint(src)
   }
   list(
-    schema = 5L, resolved_inputs = .simulation_inputs(cfg, dssat_paths), theta = effective_theta, crop = crop, specs = param_specs,
+    schema = 6L, resolved_inputs = .simulation_inputs(cfg, dssat_paths), theta = effective_theta, crop = crop, specs = param_specs,
     treatments = treatments, filex_sha256 = fingerprint(source_filex),
     genotype_sha256 = setNames(lapply(c("CUL", "ECO", "SPE"), function(ext) {
       fingerprint(file.path(geno_dir, paste0(crop$genotype_stem, ".", ext)))
@@ -431,19 +448,20 @@ spawn_and_run <- function(theta, exp_id, cfg, crop, param_specs, run_root,
 
   if (isTRUE(.cfg_get(cfg$calibrator, "cache_spawns", TRUE)) &&
       identical(recorded, prov_list) && file.exists(pg_path) && file.info(pg_path)$size > 0) {
-    outputs <- .collect_core_outputs(run_dir, treatments)
+    stopped <- .stop_with_weather(.collect_core_outputs(run_dir, treatments), run_dir)
+    outputs <- stopped$outputs
     pg <- outputs$plantgro
     if (.spawn_outputs_complete(pg, expected_treatments)) {
       return(spawn_result("cached", run_dir, theta,
                           plantgro = outputs$plantgro,
                           evaluate = outputs$evaluate,
-                          outputs = outputs))
+                          outputs = outputs, weather_end = stopped$weather_end))
     }
   }
 
   dir.create(run_dir, recursive = TRUE, showWarnings = FALSE)
   # A failed forced rerun must not leave a reusable success marker or old outputs.
-  for (name in c("spawn_manifest.rds", "PlantGro.OUT", "Evaluate.OUT", "Summary.OUT")) {
+  for (name in c("spawn_manifest.rds", "PlantGro.OUT", "Evaluate.OUT", "Summary.OUT", "WARNING.OUT")) {
     path <- file.path(run_dir, name)
     if (file.exists(path) && !file.remove(path)) stop("Could not remove stale output: ", path)
   }
@@ -640,7 +658,8 @@ spawn_and_run <- function(theta, exp_id, cfg, crop, param_specs, run_root,
   if (!file.exists(pg_path) || file.info(pg_path)$size == 0) {
     return(spawn_result("error", run_dir, theta, message = "no PlantGro.OUT produced"))
   }
-  outputs <- .collect_core_outputs(run_dir, treatments)
+  stopped <- .stop_with_weather(.collect_core_outputs(run_dir, treatments), run_dir)
+  outputs <- stopped$outputs
   if (!.spawn_outputs_complete(outputs$plantgro, treatments)) {
     return(spawn_result("error", run_dir, theta,
                         message = "PlantGro.OUT does not contain all requested treatments"))
@@ -650,5 +669,5 @@ spawn_and_run <- function(theta, exp_id, cfg, crop, param_specs, run_root,
   saveRDS(prov_list, staged)
   if (!file.rename(staged, manifest_path)) stop("Could not publish spawn manifest")
   spawn_result("success", run_dir, theta, plantgro = outputs$plantgro,
-               evaluate = outputs$evaluate, outputs = outputs)
+               evaluate = outputs$evaluate, outputs = outputs, weather_end = stopped$weather_end)
 }

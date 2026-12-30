@@ -336,5 +336,12 @@ def acquire_wth(cfg: dict, *, station: str, lat: float, lon: float, start, end,
     if df.empty:
         logger.warning("Weather provider returned no data for %s", station)
         return None
-    df = fill_gap(df, end, method=wcfg.get("gap_fill", "none"))
+    method = wcfg.get("gap_fill", "none")
+    if method in (None, "none"):
+        # Providers publish recent days as missing values. DSSAT must stop before them
+        # and not read -99 as weather.
+        complete = df.reindex(columns=WTH_COLS).notna().all(axis=1)
+        if complete.any():
+            df = df[df["date"] <= df.loc[complete, "date"].max()]
+    df = fill_gap(df, end, method=method)
     return write_wth(out_path, station, lat, lon, df)

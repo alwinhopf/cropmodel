@@ -50,7 +50,8 @@
     weather = list(provider = "file", gap_fill = "none", horizon = 0L,
                    cache_dir = "weather_cache"),
     soil = list(provider = "file", source = "ssurgo", cache_dir = "soil_cache"),
-    forecast = list(active = FALSE, variables = list("LAID"), n_ensemble = 0L,
+    forecast = list(active = FALSE, variables = list("LAID"), n_ensemble = 30L,
+                    curve_weighting = "none", curve_weight_power = 2, end = "weather",
                     anchor_continuity = TRUE, decay_days = 21L),
     diagnostics = list(active = FALSE),
     observation_sources = list(),
@@ -174,13 +175,14 @@ load_config <- function(path, validate = TRUE) {
   `objective` = "drop_zero_observations error_model ignore_zero_observations likelihood
     max_bias_penalty missing_simulation_penalty missing_simulation_policy
     missing_simulation_standardized_penalty model_discrepancy obs_autocorr
-    score_metric timeseries_after_simulation_policy weighting weights",
+    score_metric targets timeseries_after_simulation_policy weighting weights",
   `objective.likelihood` = "delta df nu type",
   `objective.max_bias_penalty` = "lambda power sigma target tolerance variable weight",
   `objective.model_discrepancy` = "default relative value variables",
   `execution` = "backend",
   `gating` = "cultivar ecotype species",
-  `forecast` = "active anchor_continuity decay_days n_ensemble treatment variables",
+  `forecast` = "active anchor_continuity curve_weight_power curve_weighting decay_days end
+    n_ensemble treatment variables",
   `diagnostics` = "active keep_all_objectives",
   `fusion` = "conflict_resolution source_priority",
   `assimilation` = "active allow_uncoupled enkf forcing mode recalibration",
@@ -304,6 +306,20 @@ validate_config <- function(cfg) {
   if (!late_policy %in% c("carry_forward", "missing"))
     errors <- c(errors, sprintf("objective.timeseries_after_simulation_policy '%s' is not one of carry_forward, missing.",
                                 late_policy))
+
+  staged <- isTRUE(.cfg_get(.cfg_get(cfg$method, "staged", list()), "active", FALSE))
+  errors <- c(errors, tryCatch(if (length(objective_targets(cfg)) && staged) .TARGETS_WITH_STAGES,
+                               error = conditionMessage))
+
+  fcfg <- .cfg_get(cfg, "forecast", list())
+  curve_weighting <- tolower(as.character(.cfg_get(fcfg, "curve_weighting", "none")))
+  if (!curve_weighting %in% .CURVE_WEIGHTINGS)
+    errors <- c(errors, sprintf("forecast.curve_weighting '%s' is not one of %s.",
+                                curve_weighting, paste(.CURVE_WEIGHTINGS, collapse = ", ")))
+  power <- .cfg_get(fcfg, "curve_weight_power", 2)
+  if (!is_num(power) || !(power > 0))
+    errors <- c(errors, sprintf("forecast.curve_weight_power must be a number above 0 (got %s).", format(power)))
+  errors <- c(errors, tryCatch({ forecast_end(cfg, "2000-01-01"); NULL }, error = conditionMessage))
 
   backend <- tolower(as.character(.cfg_get(cfg$execution, "backend", "native")))
   if (!backend %in% EXECUTION_BACKENDS)

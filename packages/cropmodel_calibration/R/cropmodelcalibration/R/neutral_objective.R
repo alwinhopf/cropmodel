@@ -1,3 +1,10 @@
+# TRUE when a result carries a table of another model's simulations. spawn_result()
+# gives DSSAT results an empty one, so its presence says nothing. Mirrors
+# neutral_objective.py:_has_simulated.
+.has_simulated <- function(results) {
+  any(vapply(results, function(x) is.data.frame(x$simulated) && nrow(x$simulated) > 0, logical(1)))
+}
+
 .adapter_mapping <- function(variable, kind, cfg) {
   eng <- .cfg_get(cfg, "engine", list())
   mapping <- if (identical(kind, "timeseries")) {
