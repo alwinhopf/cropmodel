@@ -1,0 +1,52 @@
+{
+  "description": "Two observations per case, one without a simulated value. Read by the Python and R objective tests; sigma is 500 for yield and biomass.",
+  "engine": {
+    "timeseries_outputs": {"biomass": "CWAD"},
+    "scalar_outputs": {"grain_yield": "HWAM"}
+  },
+  "error_model": {
+    "biomass": {"type": "absolute", "value": 500},
+    "grain_yield": {"type": "absolute", "value": 500}
+  },
+  "cases": [
+    {
+      "name": "Evaluate.OUT has a measured but no simulated value",
+      "evaluate": [
+        {"treatment": 1, "variable": "HWAM", "sim": 5100, "meas": 5000},
+        {"treatment": 2, "variable": "HWAM", "sim": null, "meas": 5000}
+      ],
+      "plantgro": [],
+      "observations": []
+    },
+    {
+      "name": "Evaluate.OUT lacks the treatment of a table observation",
+      "evaluate": [
+        {"treatment": 1, "variable": "HWAM", "sim": 5100, "meas": null}
+      ],
+      "plantgro": [],
+      "observations": [
+        {"treatment": 1, "variable": "HWAM", "kind": "scalar", "date": null, "value": 5000},
+        {"treatment": 2, "variable": "HWAM", "kind": "scalar", "date": null, "value": 5000}
+      ]
+    },
+    {
+      "name": "PlantGro.OUT lacks the treatment of a time-series observation",
+      "evaluate": [],
+      "plantgro": [
+        {"treatment": 1, "date": "2020-06-01", "DAP": 30, "CWAD": 5100}
+      ],
+      "observations": [
+        {"treatment": 1, "variable": "CWAD", "kind": "timeseries", "date": "2020-06-01", "value": 5000},
+        {"treatment": 2, "variable": "CWAD", "kind": "timeseries", "date": "2020-06-01", "value": 5000}
+      ]
+    }
+  ],
+  "expected": {
+    "missing_simulation": [false, true],
+    "sim": [5100, 6000],
+    "penalize_score": 500000.02,
+    "RMSE": 100,
+    "n": 1,
+    "n_missing": 1
+  }
+}

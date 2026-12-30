@@ -105,6 +105,19 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
 - Both drivers identify a cropland raster given relative to `input_root_dir` by its contents.
   They looked for it in the code folder, so a changed raster could go unnoticed.
 
+### Gridded input caches
+- **(results)** Soil and weather caches belong to one set of points. Before, a
+  second area under the same project name and spacing reused the first area's
+  files; now it gets caches named with a hash of its point IDs and coordinates.
+  The same applies when a changed raster moves relocated cropland anchors. The
+  points of a cache are recorded in `<cache>.points`, so a moved point also counts
+  when it has no file, for example because it was excluded. Existing caches stay in
+  use while their files state the requested coordinates to about 0.0005 degrees
+  (55 m); their points without a file cannot be checked and are reported. With the
+  download step off, a cache for another location is an error. An explicit
+  `cache_identity` keeps its name and only warns. Check earlier studies that reused
+  a project name for another area.
+
 ### Weather inputs
 - **(results)** TAV/AMP in every DSSAT `.WTH` writer (Python and R) use one
   definition that ignores partial first/last years. Previously a series from
