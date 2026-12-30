@@ -273,6 +273,7 @@ def _fake_dssat_exe(tmp_path: Path, exit_code: int = 0) -> Path:
         exe.write_text(
             "@echo off\n"
             "echo %* > native_args.txt\n"
+            "echo %DSSAT_ROOT%> root.txt\n"
             "echo native dssat stdout\n"
             f"exit /B {exit_code}\n",
             encoding="utf-8",
@@ -282,6 +283,7 @@ def _fake_dssat_exe(tmp_path: Path, exit_code: int = 0) -> Path:
         exe.write_text(
             "#!/bin/sh\n"
             "echo \"$@\" > native_args.txt\n"
+            "echo \"$DSSAT_ROOT\" > root.txt\n"
             "echo native dssat stdout\n"
             f"exit {exit_code}\n",
             encoding="utf-8",
@@ -304,6 +306,17 @@ def test_native_execution_backend_captures_logs_and_uses_uppercase_batch(tmp_pat
     assert "native dssat stdout" in (
         tmp_path / "dssat_B_stdout_stderr.log"
     ).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("backend", ["native", "cropmodel_runtime"])
+def test_execution_backends_give_the_rust_version_its_installation_folder(tmp_path, monkeypatch, backend):
+    from cropmodel_calibration import spawn as sp
+
+    exe = _fake_dssat_exe(tmp_path)
+    (tmp_path / "install" / "Genotype").mkdir(parents=True)
+    monkeypatch.setenv("DSSAT_ROOT", "other")
+    assert sp._run_backend_dssat(tmp_path, exe, {"model": "CRGRO048"}, backend, 10, tmp_path / "install") == ""
+    assert (tmp_path / "root.txt").read_text(encoding="utf-8").strip() == str(tmp_path / "install")
 
 
 def test_native_execution_backend_reports_nonzero_status(tmp_path):

@@ -722,7 +722,13 @@ def normalize_treatment_list(treatment_start: int,
 
 def run_dssat(run_dir: str, exe: str, run_mode_flag: str = "A",
               filex: str = "", model: Optional[str] = None,
-              timeout: Optional[float] = None) -> None:
+              timeout: Optional[float] = None, dssat_root: Optional[str] = None) -> None:
+    """Run DSSAT in `run_dir`; its messages go to a log there, a failure raises.
+
+    `dssat_root` is the installation folder. The Rust version (`dssat-csm`) uses it
+    for Genotype, StandardData, Soil and Weather; the Fortran version takes these
+    folders from its DSSATPRO file.
+    """
     if run_mode_flag in ("B", "Q", "N", "S"):
         arg = "DSSBatch.V48"
     else:
@@ -754,9 +760,14 @@ def run_dssat(run_dir: str, exe: str, run_mode_flag: str = "A",
     cmd = [exe_path, run_mode_flag, arg]
     if model:
         cmd = [exe_path, str(model), run_mode_flag, arg]
+    environment = None
+    if dssat_root:
+        from cropmodel_data.discovery import dssat_environment
+        environment = {**os.environ, **dssat_environment(dssat_root)}
     result = subprocess.run(
         cmd,
         cwd=run_dir,
+        env=environment,
         timeout=timeout,
         check=False,
         capture_output=True,
@@ -963,7 +974,8 @@ def _run_simulation(ID: str,
                     dssat_exe_path: str,
                     treatment_list: Optional[list] = None,
                     treatments: Optional[list] = None,
-                    timeout: Optional[float] = None) -> pd.DataFrame:
+                    timeout: Optional[float] = None,
+                    dssat_root: Optional[str] = None) -> pd.DataFrame:
     point_dir = os.path.join(dssat_run_dir, ID)
     os.makedirs(point_dir, exist_ok=True)
 
@@ -1008,6 +1020,8 @@ def _run_simulation(ID: str,
         "cumulative_n2o_emissions_kg_N_ha": [],
     }
     results = pd.DataFrame(results_template)
+    run_kwargs = {key: value for key, value in
+                  (("timeout", timeout), ("dssat_root", dssat_root)) if value is not None}
 
     try:
         trt_vec = normalize_treatment_list(
@@ -1031,7 +1045,6 @@ def _run_simulation(ID: str,
             # silently executes every treatment, defeating treatment_start /
             # treatment_end / treatment_list selection.
             _clean_prior_outputs(point_dir)
-            run_kwargs = {"timeout": timeout} if timeout is not None else {}
             run_dssat(point_dir, dssat_exe_path, "B", **run_kwargs)
 
             summary = _read_csv_safe(os.path.join(point_dir, "summary.csv"))
@@ -1039,8 +1052,8 @@ def _run_simulation(ID: str,
                 raise RuntimeError(
                     "DSSAT produced no 'summary.csv'. The experiment file's "
                     "OUTPUTS line must end in FMOPT = 'C' (CSV output); 'A' "
-                    "writes Summary.OUT instead. Also check ERROR.OUT / "
-                    "WARNING.OUT in this folder."
+                    "writes Summary.OUT instead. Also check ERROR.OUT, WARNING.OUT "
+                    "and dssat_B_stdout_stderr.log in this folder."
                 )
 
             summary["PYEAR"] = summary["PDAT"].astype(str).str[:4]
@@ -1062,14 +1075,14 @@ def _run_simulation(ID: str,
                                         sequence_start, sequence_end,
                                         batch_path)
                 _clean_prior_outputs(point_dir)
-                run_kwargs = {"timeout": timeout} if timeout is not None else {}
                 run_dssat(point_dir, dssat_exe_path, "Q", **run_kwargs)
 
                 summary = _read_csv_safe(os.path.join(point_dir, "summary.csv"))
                 if summary is None or summary.empty:
                     raise RuntimeError(
                         f"trt {trt}: DSSAT produced no 'summary.csv' "
-                        "(FMOPT must be 'C'; see ERROR.OUT / WARNING.OUT)."
+                        "(FMOPT must be 'C'; see ERROR.OUT, WARNING.OUT and "
+                        "dssat_Q_stdout_stderr.log)."
                     )
 
                 summary["PYEAR"] = summary["PDAT"].astype(str).str[:4]
@@ -1121,7 +1134,7 @@ def _run_one_point(args: dict) -> Optional[pd.DataFrame]:
         args["sequence_start"], args["sequence_end"],
         args["weather_start_year"], args["weather_end_year"],
         args["dssat_exe_path"], args.get("treatment_list"), args.get("treatments"),
-        args.get("timeout")
+        args.get("timeout"), args.get("dssat_root")
     )
 
 

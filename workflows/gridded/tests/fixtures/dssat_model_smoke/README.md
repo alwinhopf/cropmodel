@@ -19,6 +19,9 @@ DSSAT_EXE=/verified/path/to/dscsm048 \
 Rscript --vanilla tests/test_dssat_model_e2e.R
 ```
 
+`DSSAT_EXE` can also name the Rust version (`dssat-csm`), which gives the same yields. It
+needs no `DSSATPRO` file when it is in the DSSAT folder.
+
 The tests skip when no executable or adjacent `DSSATPRO.V48` /
 `DSSATPRO.L48` is available. The weekly `real-dssat` job in `integration.yml` builds
 DSSAT 4.8.6.4 from its public source and runs the Python test.

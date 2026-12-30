@@ -33,6 +33,8 @@ def hemp_setup(hemp_dir):
         dssat_root / "dscsm048",
         dssat_root / "DSCSM048.EXE",
         dssat_root / "dscsm048.exe",
+        dssat_root / "dssat-csm",
+        dssat_root / "dssat-csm.exe",
     ]
     local_exe = next((path for path in local_executables if path.is_file()), None)
     if local_exe is None:

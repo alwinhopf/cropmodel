@@ -4,6 +4,23 @@
 
 Changes that can alter results are marked **(results)**. Re-run affected studies.
 
+### Rust version of DSSAT
+- The Rust version (`dssat-csm`, from dssat_rewrite_accelerated) is found where DSSAT is
+  looked for: `find_dssat`, the calibration's executable search and the gridded drivers. When a
+  folder has both versions, the Fortran version (`dscsm048`) is still used.
+- `run_dssat(..., dssat_root = )` and `run_simulation` (Python and R), both calibration
+  backends, the gridded drivers and the MPI runner (`--dssat_root`) give the Rust version its
+  DSSAT folder. It stopped with "DSSAT directory not found" when neither the run folder nor
+  the folder of the program had a `DSSATPRO` file.
+- `dssat_path_issue` no longer warns about long folders for the Rust version, which has no
+  such limit.
+- The variables that change results of the Rust version (`DSSAT_RELEASE`, `DSSAT_METHANE`,
+  `DSSAT_FMOPT`) are part of cache keys and provenance when they are set. Task and evaluation
+  caches are rebuilt once, because their keys also cover the package code.
+- Cloud payloads can carry the Rust source (`--rust-source-dir`); workers and Colab then build
+  and run that version. New Python and R helpers: `is_dssat_rust`, `dssat_environment` and
+  `dssat_settings` in `cropmodel_data`.
+
 ### Templates
 - **(results)** The bundled `CARINATA1984.SQX` (Python and R) is the corrected version of
   7 November 2026 from DSSAT-Gridded-Run-Tutorial: winter fallow no longer gets a tillage
@@ -19,6 +36,10 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
   type(s) for @`); the package allows it, but only affine 3 was tested.
 
 ### Calibration
+- **(results)** R calibrations of DSSAT score the simulated values again. The R objective took
+  every DSSAT result for a result of another model without output, so all observations counted
+  as missing and every parameter set got the same penalty score. Python was not affected.
+  Re-run all DSSAT calibrations made with the R package. The evaluation caches are rebuilt.
 - **(results)** `objective.obs_autocorr` weights no longer depend on the candidate
   being scored. Python estimated the AR(1) correlation from each candidate's
   residuals, which rewarded smooth systematic errors such as a lagged phenology

@@ -119,6 +119,7 @@ def _fake_dssat_exe(tmp_path: Path, exit_code: int = 0) -> Path:
         exe.write_text(
             "@echo off\n"
             "echo %* > args.txt\n"
+            "echo %DSSAT_ROOT%> root.txt\n"
             "echo fake dssat stdout\n"
             f"exit /B {exit_code}\n",
             encoding="utf-8",
@@ -128,6 +129,7 @@ def _fake_dssat_exe(tmp_path: Path, exit_code: int = 0) -> Path:
         exe.write_text(
             "#!/bin/sh\n"
             "echo \"$@\" > args.txt\n"
+            "echo \"$DSSAT_ROOT\" > root.txt\n"
             "echo fake dssat stdout\n"
             f"exit {exit_code}\n",
             encoding="utf-8",
@@ -142,6 +144,23 @@ def test_run_dssat_captures_logs_and_model_argument(tmp_path):
 
     assert (tmp_path / "args.txt").read_text(encoding="utf-8").strip() == "CRGRO048 B DSSBatch.V48"
     assert "fake dssat stdout" in (tmp_path / "dssat_B_stdout_stderr.log").read_text(encoding="utf-8")
+
+
+def test_run_dssat_gives_the_rust_version_its_installation_folder(tmp_path, monkeypatch):
+    """The same is checked in tests/testthat/test_treatment_selection.R."""
+    exe = _fake_dssat_exe(tmp_path)
+    install = tmp_path / "my dssat"
+    (install / "Genotype").mkdir(parents=True)
+    monkeypatch.setenv("DSSAT_ROOT", "other")
+
+    def seen(**kwargs):
+        run_dssat(str(tmp_path), str(exe), "B", **kwargs)
+        return (tmp_path / "root.txt").read_text(encoding="utf-8").strip()
+
+    assert seen(dssat_root=str(install)) == str(install)
+    assert os.environ["DSSAT_ROOT"] == "other"
+    # Without a folder, or with one that is no DSSAT installation, the environment stays.
+    assert seen() == seen(dssat_root=str(tmp_path)) == "other"
 
 
 def test_run_dssat_raises_on_nonzero_exit(tmp_path):
@@ -198,6 +217,15 @@ def test_experiment_run_uses_batch_mode_to_honour_treatment_selection(tmp_path, 
     assert len(invocations) == 1
     assert invocations[0][2] == "B"
     assert invocations[0][3] == {}
+
+    engine_module._run_one_point({
+        "ID": point_id, "row_dict": {"LAT": 1.0, "LONG": 2.0}, "dssat_run_dir": str(tmp_path),
+        "crop_extension": "MZ", "template_file_name": template.name, "template_file_path": str(template),
+        "run_mode": "experiment", "treatment_start": 3, "treatment_end": 3, "sequence_start": 1,
+        "sequence_end": 1, "weather_start_year": 1984, "weather_end_year": 1984,
+        "dssat_exe_path": "/fake/dssat", "dssat_root": "/fake",
+    })
+    assert invocations[1][3] == {"dssat_root": "/fake"}
 
 
 def test_r_parity_file_helpers(tmp_path):

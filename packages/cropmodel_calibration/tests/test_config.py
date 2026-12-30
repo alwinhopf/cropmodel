@@ -299,7 +299,17 @@ def test_resolve_exe():
     # The portable example has no machine-specific executable. Resolve a
     # discovered sibling install when available, otherwise return the canonical
     # DSSAT executable path that validation can report to the user.
-    assert exe.name.lower() in {"dscsm048", "dscsm048.exe"}
+    assert exe.name.lower() in {"dscsm048", "dscsm048.exe", "dssat-csm", "dssat-csm.exe"}
+
+
+def test_resolve_exe_finds_the_rust_version_after_the_fortran_version(tmp_path):
+    """The same is checked in tests/testthat/test_validate_config.R."""
+    cfg = {"calibrator": {"dssat_dir": str(tmp_path)}}
+    assert cfgmod.resolve_exe(cfg) == tmp_path / "dscsm048"
+    (tmp_path / "dssat-csm.exe").write_text("rust", encoding="utf-8")
+    assert cfgmod.resolve_exe(cfg) == tmp_path / "dssat-csm.exe"
+    (tmp_path / "dscsm048").write_text("fortran", encoding="utf-8")
+    assert cfgmod.resolve_exe(cfg) == tmp_path / "dscsm048"
 
 
 def test_resolve_exe_retains_custom_name_when_native_discovery_fails(monkeypatch):

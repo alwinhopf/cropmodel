@@ -158,6 +158,11 @@ DSSAT_BASE <- Sys.getenv(
   "DSSAT_BASE",
   unset = resolve_config_path(cfg_get("dssat_base", DSSAT_BASE), CODE_ROOT_DIR)
 )
+# A DSSAT folder that has only the Rust version (dssat-csm) works as well.
+.rust_exe_name <- if (os_system == "Windows") "dssat-csm.exe" else "dssat-csm"
+if (!file.exists(file.path(DSSAT_BASE, DSSAT_EXE_NAME)) && file.exists(file.path(DSSAT_BASE, .rust_exe_name))) {
+  DSSAT_EXE_NAME <- .rust_exe_name
+}
 DSSAT_EXE_NAME <- as.character(cfg_get("dssat_executable_name", DSSAT_EXE_NAME))
 
 # --- Project-root aware paths (portable across machines/HPC) ---
@@ -935,8 +940,10 @@ message(sprintf("Using landcover helper scripts from: %s", SCRIPT_DIR))
 
 library(cropmodeldata)  # [cropmodeldata] shared weather/soil sources
 library(cropmodelruntime) # [cropmodelruntime] shared gridded run engine
-if (!all(c("soil_file_issue", "soil_file_warning", "dssat_path_issue") %in% getNamespaceExports("cropmodeldata"))) {
-  stop("This driver requires the input checks in the updated cropmodeldata package. ",
+if (!all(c("soil_file_issue", "soil_file_warning", "dssat_path_issue", "dssat_settings") %in%
+         getNamespaceExports("cropmodeldata")) ||
+    !"dssat_root" %in% names(formals(cropmodelruntime::run_simulation))) {
+  stop("This driver requires the updated cropmodeldata and cropmodelruntime packages. ",
        "Install the corrected local checkout and restart R before running; preserve existing caches.",
        call. = FALSE)
 }
@@ -2666,6 +2673,11 @@ RUN_PROVENANCE <- list(
   )
 )
 
+# Variables that change results of the Rust version -- matches Python
+if (length(dssat_settings(DSSAT_BASE))) {
+  RUN_PROVENANCE$resolved_inputs$dssat_settings <- as.list(dssat_settings(DSSAT_BASE))
+}
+
 # Implementation identity -- matches Python twin's RUN_PROVENANCE["implementation"]
 .engine_ver <- tryCatch(
   as.character(utils::packageVersion("cropmodelruntime")),
@@ -2980,6 +2992,7 @@ if (RUN_DSSAT_EXECUTION) {
         weather_start_year = WEATHER_START_YEAR,
         weather_end_year = WEATHER_END_YEAR,
         dssat_exe_path = DSSAT_EXE_PATH,
+        dssat_root = DSSAT_BASE,
         cleanup_run_folders = CLEANUP_RUN_FOLDERS,
         points_df = points
       )
@@ -2997,7 +3010,7 @@ if (RUN_DSSAT_EXECUTION) {
                         "TEMPLATE_FILE_PATH", "RUN_MODE", "TREATMENT_START",
                         "TREATMENT_END", "TREATMENT_LIST", "SUPPORTS_TREATMENT_LIST",
                         "SEQUENCE_START", "SEQUENCE_END",
-                        "WEATHER_START_YEAR", "WEATHER_END_YEAR", "DSSAT_EXE_PATH",
+                        "WEATHER_START_YEAR", "WEATHER_END_YEAR", "DSSAT_EXE_PATH", "DSSAT_BASE",
                         "CLEANUP_RUN_FOLDERS", "points"),
                   envir = globalenv())
     parLapply(cl, ids_to_run, run_simulation_wrapper)

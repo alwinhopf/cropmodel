@@ -77,8 +77,9 @@ documentation; never hardcode the paths they represent.
 
 | Variable | Purpose |
 |---|---|
-| `DSSAT_EXE` | Path to the compiled `dscsm048` / `dscsm048.exe` binary. |
+| `DSSAT_EXE` | Path to the DSSAT program: `dscsm048` (Fortran) or `dssat-csm` (Rust), `.exe` on Windows. |
 | `DSSAT_DIR` | Root of the DSSAT48 install (databases, crop coefficients). |
+| `DSSAT_RELEASE` | DSSAT release that the Rust version follows (its default is 4.8.6.7). The Fortran version ignores it. |
 | `ENGINE_DIR` | Path to the `cropmodel_runtime` package checkout (sibling-path consumers). |
 | `MILP_MODEL_DIR` | Path to the SubField MILP model directory. |
 | `DSSATUTILS_PATH` | Path to the `cropmodel_data` checkout (R `remotes::install_git` fallback). |
@@ -110,7 +111,7 @@ documentation; never hardcode the paths they represent.
 4. **Temporary Directories:** Write transient files only inside official system temporary directories (`tempdir()` in R, `tempfile.TemporaryDirectory` in Python) or designated local git-ignored caches. Clean them up on exit.
 
 ### B. External Binary Spawning (Running DSSAT)
-1. **Dynamic Executable Resolving:** The DSSAT compiled executable is named `dscsm048.exe` on Windows and `dscsm048` on Linux/macOS. Code must dynamically resolve the name or expect it via config/environment variables.
+1. **Dynamic Executable Resolving:** The DSSAT compiled executable is named `dscsm048.exe` on Windows and `dscsm048` on Linux/macOS; the Rust version is `dssat-csm(.exe)`. Code must dynamically resolve the name or expect it via config/environment variables.
 2. **No Shell Invocations:** Never invoke command strings through a shell environment (e.g. `shell=True` in Python or `system()` in R) as this introduces platform syntax inconsistencies and security vulnerabilities.
    - **Python:** Pass commands as a list of strings:
      ```python

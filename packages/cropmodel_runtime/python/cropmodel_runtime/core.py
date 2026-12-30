@@ -136,6 +136,13 @@ def _fingerprint(spec):
         content['list_executable_hash'] = digest(spec.options['list_executable'])
     # Hash absolute command-file arguments (e.g. Models.dll and script launchers).
     content['command_file_hashes'] = {p: digest(p) for p in spec.command[1:] if Path(p).is_file()}
+    if spec.model == 'dssat':
+        # Variables that change results of the Rust version. Named here because cloud
+        # workers have no cropmodel_data, whose dssat_settings() is the full helper.
+        settings = {name: os.environ[name] for name in (
+            'DSSAT_RELEASE', 'DSSAT_METHANE', 'DSSAT_FMOPT', 'DSSAT_ROOT', 'DSSAT_HOME') if os.environ.get(name)}
+        if settings:
+            content['dssat_settings'] = settings
     content['implementation'] = {
         p.name: digest(p) for p in Path(__file__).parent.glob('*.py')}
     import importlib.util

@@ -119,7 +119,14 @@ python workflows/cloud/cloud_runner.py teardown INSTANCE_NAME \
 ```
 
 Payloads must contain explicit `dssat_source/` sources with `CMakeLists.txt`.
-There is no public-upstream clone fallback. Payloads built with `payload_builder.py`
+There is no public-upstream clone fallback. `--rust-source-dir /absolute/path/dssat_rewrite_accelerated`
+(`smoke-test`, `build-payload` and `submit-sharded`) adds the source of the Rust version of DSSAT.
+Workers and Colab then build it with `build_rust.sh`, which downloads a pinned Rust toolchain and
+checks its installer, and run it with the data of the Fortran build. It follows DSSAT 4.8.6.7 unless
+the run command sets another release, for example `--run-cmd "DSSAT_RELEASE=4.8.6.4 /usr/bin/python3
+dssat_worker.py"`; provenance records the value, and checkpoints made with another one are not reused.
+Compare both versions on a small run before a large one on a new machine type, such as ARM.
+Payloads built with `payload_builder.py`
 (or Bioenergy's `cloud_pipeline.py`) contain a `payload_manifest.json` inventory of
 SHA-256 hashes, source revisions/dirty status, treatments, grid identity, run mode,
 and schema. The guest verifies payload and member hashes, records the compiled

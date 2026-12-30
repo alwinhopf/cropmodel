@@ -174,3 +174,56 @@ test_that("observation sigma and weight override objective defaults", {
   expect_equal(resid$sigma, 50)
   expect_equal(resid$weight, 0.25)
 })
+
+dssat_scoring_case <- function() {
+  dates <- as.Date(c("2021-09-17", "2021-10-05"))
+  list(
+    cfg = list(
+      engine = list(timeseries_outputs = list(biomass = "CWAD"),
+                    scalar_outputs = list(grain_yield = "HWAM")),
+      objective = list(weighting = "unified", weights = list(), error_model = list())
+    ),
+    obs = data.frame(
+      exp_id = "E1", treatment = 1L, variable = "CWAD", kind = "timeseries",
+      date = dates, value = c(5000, 8000), sigma = NA_real_, weight = 1,
+      stringsAsFactors = FALSE
+    ),
+    # The real constructor, as spawn_and_run uses it: its `simulated` table is empty.
+    run = function(hwam, cwad) spawn_result(
+      "success", ".", list(),
+      plantgro = data.frame(treatment = 1L, date = dates, DAP = c(75, 93), CWAD = cwad),
+      evaluate = data.frame(treatment = 1L, variable = "HWAM", sim = hwam, meas = 1000)
+    )
+  )
+}
+
+# The same is checked in tests/test_objective.py.
+test_that("DSSAT results of spawn_result are scored on their simulated values", {
+  case <- dssat_scoring_case()
+  near <- list(E1 = case$run(1010, c(5100, 8100)))
+  far <- list(E1 = case$run(1500, c(7000, 9900)))
+
+  resid <- build_residuals(near, case$obs, case$cfg)
+
+  expect_false(any(resid$missing_simulation))
+  expect_equal(resid$sim[resid$user_var == "grain_yield"], 1010)
+  expect_equal(resid$sim[resid$user_var == "biomass"], c(5100, 8100))
+  expect_lt(score(near, case$obs, case$cfg)$score, score(far, case$obs, case$cfg)$score)
+})
+
+test_that("failed runs without simulated values count as missing for every model", {
+  case <- dssat_scoring_case()
+  failed <- list(E1 = spawn_result("error", ".", list(), message = "stopped"))
+
+  dssat <- build_residuals(failed, case$obs, case$cfg)
+  expect_equal(dssat$user_var, c("biomass", "biomass"))
+  expect_true(all(dssat$missing_simulation))
+  expect_equal(score(failed, case$obs, case$cfg)$score, Inf)
+
+  apsim <- case$cfg
+  apsim$model <- list(platform = "apsim_ng")
+  resid <- build_residuals(failed, case$obs, apsim)
+  expect_equal(nrow(resid), 2L)
+  expect_true(all(resid$missing_simulation))
+  expect_equal(score(failed, case$obs, apsim)$score, Inf)
+})

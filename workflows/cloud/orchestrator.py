@@ -1273,7 +1273,7 @@ def submit_orchestrated_queue(
                 j_out.mkdir(parents=True, exist_ok=True)
                 build_kwargs = dict(spec.get("build_kwargs") or {})
                 for k in (
-                    "weather_dir", "soil_path", "template_path", "source_dir", "spatial_meta",
+                    "weather_dir", "soil_path", "template_path", "source_dir", "rust_source_dir", "spatial_meta",
                     "treatments", "run_mode", "sequence_start", "sequence_end",
                     "expected_rows_per_treatment", "genotype_dir", "save_raw_summaries",
                     "require_cropland", "weather_source", "soil_source", "resolution_km",

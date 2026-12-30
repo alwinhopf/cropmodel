@@ -56,6 +56,28 @@ def test_spawn_provenance_tracks_config_and_metadata(tmp_path):
                              tmp_path / "fake.exe", [1], {}) != baseline
 
 
+def test_spawn_provenance_tracks_settings_of_the_rust_version(tmp_path, monkeypatch):
+    """The same is checked in tests/testthat/test_spawn_cache_integrity.R."""
+    for name in ("DSSAT_RELEASE", "DSSAT_METHANE", "DSSAT_FMOPT", "DSSAT_ROOT", "DSSAT_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    paths = {"root": tmp_path, "soil": tmp_path / "Soil", "weather": tmp_path / "Weather",
+             "genotype": tmp_path / "Genotype"}
+    for path in paths.values():
+        path.mkdir(exist_ok=True)
+    source = tmp_path / "E1.MZX"
+    source.write_text("*EXP.DETAILS\n", encoding="utf-8")
+
+    def provenance():
+        return _spawn_provenance({}, {"code": "MZ", "genotype_stem": "MZCER048"}, [], source,
+                                 paths["genotype"], paths, tmp_path / "fake.exe", [1], {})
+    before = provenance()
+    # Every run gets its folder from the config, so this variable has no effect.
+    monkeypatch.setenv("DSSAT_ROOT", "/other")
+    assert provenance() == before
+    monkeypatch.setenv("DSSAT_RELEASE", "4.8.6.4")
+    assert provenance() != before
+
+
 def test_spawn_outputs_complete():
     assert not _spawn_outputs_complete(pd.DataFrame(), [1])
     assert not _spawn_outputs_complete(pd.DataFrame({"LAID": [1.0]}), [1])

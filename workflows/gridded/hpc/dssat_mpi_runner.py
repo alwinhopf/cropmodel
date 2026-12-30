@@ -43,7 +43,12 @@ def get_args():
     parser = argparse.ArgumentParser(description="Run DSSAT Simulation with MPI")
     parser.add_argument('--base_dir', type=str, required=True, help='Base directory for simulation folders')
     parser.add_argument('--summary_dir', type=str, required=True, help='Directory for summary output')
-    parser.add_argument('--exe_path', type=str, default=os.environ.get('DSSAT_EXE', 'dscsm048'), help='Path to DSSAT executable (or set env DSSAT_EXE)')
+    parser.add_argument('--exe_path', type=str, default=os.environ.get('DSSAT_EXE', ''),
+                        help='Path to the DSSAT executable, dscsm048 or its Rust version dssat-csm '
+                             '(or set env DSSAT_EXE; otherwise it is searched for on the PATH)')
+    parser.add_argument('--dssat_root', type=str, default=os.environ.get('DSSAT_ROOT', ''),
+                        help='DSSAT installation folder (or set env DSSAT_ROOT). Only the Rust version uses it; '
+                             'the Fortran version reads its DSSATPRO file')
     parser.add_argument('--timeout', type=float, default=None,
                         help='Optional per-treatment model timeout in seconds')
     parser.add_argument('--model_code', type=str, default='CRGRO048', help='DSSAT model code')
@@ -719,6 +724,7 @@ def run_dssat_simulation_orchestrator(sim_folder_path, point_id, treatment, conf
             cmd,
             check=True,
             cwd=sim_folder_path,
+            env=config.get('environment'),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -847,10 +853,13 @@ if __name__ == "__main__":
     dssat_simulation_folder = os.path.basename(dssat_simulation_output_base)
     dssat_simulation_summary_folder = os.path.abspath(os.path.normpath(args.summary_dir))
 
-    from cropmodel_data.discovery import find_dssat
+    from cropmodel_data.discovery import dssat_environment, find_dssat
     executable_path = find_dssat(args.exe_path)
     if not executable_path:
         raise SystemExit("DSSAT executable unavailable; set --exe_path or DSSAT_EXE")
+    dssat_root = dssat_environment(args.dssat_root)
+    if args.dssat_root and not dssat_root:
+        raise SystemExit(f"--dssat_root is no DSSAT folder (it has no Genotype): {args.dssat_root}")
     dssat_model_code = args.model_code
     run_mode = args.run_mode
     treatment_start = args.trt_start
@@ -874,6 +883,7 @@ if __name__ == "__main__":
         'dssat_simulation_folder': dssat_simulation_folder,
         'dssat_simulation_summary_folder': dssat_simulation_summary_folder,
         'executable_path': executable_path,
+        'environment': {**os.environ, **dssat_root},
         'dssat_model_code': dssat_model_code,
         'control_file_name': control_file_name,
         'run_mode': run_mode,

@@ -31,4 +31,8 @@ def simulation_inputs(cfg, paths):
     if (cfg.get("execution") or {}).get("backend") == "cropmodel_runtime":
         import cropmodel_runtime
         result["engine"] = tree_digest(Path(cropmodel_runtime.__file__).parent, {".py"})
+    from cropmodel_data.discovery import dssat_settings
+    settings = dssat_settings(paths.get("root"))
+    if settings:
+        result["dssat_settings"] = settings
     return result

@@ -124,9 +124,33 @@ def test_guest_scripts_have_valid_bash_syntax():
     for name in [
         'worker_startup.sh', 'worker_shutdown.sh', 'orchestrator_startup.sh', 'orchestrator_shutdown.sh',
         'oci_worker_startup.sh', 'oci_worker_shutdown.sh', 'oci_orchestrator_startup.sh', 'oci_orchestrator_shutdown.sh',
+        'build_rust.sh',
     ]:
         assert b'\r\n' not in (CLOUD / name).read_bytes(), f'{name} must use LF line endings'
         subprocess.run([binary, '-n', bash_path(CLOUD / name)], check=True, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize('name', ['worker_startup.sh', 'oci_worker_startup.sh'])
+@pytest.mark.parametrize('rust', [False, True])
+def test_worker_runs_the_rust_version_of_a_payload_with_its_source(tmp_path, name, rust):
+    """Runs the lines of the start script that choose the program, with short stand-in folders."""
+    text = (CLOUD / name).read_text(encoding='utf-8')
+    block = text[text.index('[ -n "$DSSAT_CSM" ]'):text.index('for file in /opt/dssat/DSSATPRO')]
+    here = bash_path(tmp_path)
+    block = block.replace('/opt/dssat', f'{here}/dssat').replace('/tmp/rust_source', f'{here}/moved')
+    work = tmp_path / 'work'
+    work.mkdir()
+    if rust:
+        (work / 'rust_source').mkdir()
+        (work / 'rust_source' / 'Cargo.toml').write_text('')
+        (work / 'build_rust.sh').write_bytes(b'[ -f "$1/Cargo.toml" ] || exit 9\necho building >&2\necho "$2/dssat-csm"\n')
+    script = tmp_path / 'block.sh'
+    script.write_bytes(('set -euo pipefail\nexport PATH="/usr/bin:/bin:$PATH"\nunset DSSAT_ROOT\nDSSAT_CSM=fortran\n' + f'WORK_DIR="{here}/work"\n' + block
+                        + '\nbash -c \'echo "$DSSAT_CSM|${DSSAT_ROOT:-none}"\'\n').encode())
+    completed = subprocess.run([bash_binary(), bash_path(script)], capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stderr
+    expected = f'{here}/dssat-rust/dssat-csm|{here}/dssat' if rust else 'fortran|none'
+    assert completed.stdout.strip() == expected
 
 
 def test_oci_startup_scripts_initialize_home_before_path():

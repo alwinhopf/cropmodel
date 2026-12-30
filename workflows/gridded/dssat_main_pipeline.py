@@ -137,6 +137,11 @@ if __name__ == '__main__' and str(cfg_get('model', 'dssat')).lower() == 'daycent
 DSSAT_BASE = os.environ.get(
     "DSSAT_BASE", resolve_config_path(cfg_get("dssat_base", DSSAT_BASE))
 )
+# A DSSAT folder that has only the Rust version (dssat-csm) works as well.
+_RUST_EXE_NAME = "dssat-csm.exe" if _os == "Windows" else "dssat-csm"
+if (not os.path.isfile(os.path.join(DSSAT_BASE, DSSAT_EXE_NAME))
+        and os.path.isfile(os.path.join(DSSAT_BASE, _RUST_EXE_NAME))):
+    DSSAT_EXE_NAME = _RUST_EXE_NAME
 DSSAT_EXE_NAME = str(cfg_get("dssat_executable_name", DSSAT_EXE_NAME))
 
 
@@ -962,7 +967,7 @@ from initial_soil_water import set_initial_soil_water
 
 # Use the installed monorepo packages.
 try:
-    from cropmodel_data import dssat_path_issue, repair_input_quality, soil_file_issue, soil_file_warning
+    from cropmodel_data import dssat_path_issue, dssat_settings, repair_input_quality, soil_file_issue, soil_file_warning
 except ImportError as exc:
     raise ImportError(
         "This driver requires the fixed-column soil preflight in the updated cropmodel_data package. "
@@ -2230,6 +2235,8 @@ if __name__ == '__main__':
         "support_files_sha256": _sha256_file_collection(_support_inputs),
         "install_support_sha256": _sha256_file_collection(_install_support),
     }
+    if dssat_settings(_dssat_base):  # variables that change results of the Rust version
+        RUN_PROVENANCE["resolved_inputs"]["dssat_settings"] = dssat_settings(_dssat_base)
     RUN_CACHE_KEY = hashlib.sha256(
         json.dumps(RUN_PROVENANCE, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()[:12]
@@ -2621,6 +2628,7 @@ if __name__ == '__main__':
                 "weather_start_year": WEATHER_START_YEAR,
                 "weather_end_year": WEATHER_END_YEAR,
                 "dssat_exe_path": DSSAT_EXE_PATH,
+                "dssat_root": dssat_dir,
             })
 
         # Include already-completed point CSVs when resuming. Previously a

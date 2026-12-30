@@ -146,7 +146,7 @@ def run_smoke_test(project_id=None, region=None, zone=None,
                    compartment_id=None, tenancy_id=None, subnet_id=None,
                    image_id=None, ocpus=None, memory_gb=None,
                    ssh_key_file=None, oci_config=None, oci_profile=None,
-                   boot_disk_gb=None, preemptible=True) -> int:
+                   boot_disk_gb=None, preemptible=True, rust_source_dir=None) -> int:
     """Use the same lifecycle and failure checks as production jobs."""
     import tempfile
     root = Path(__file__).resolve().parents[2]
@@ -162,6 +162,14 @@ def run_smoke_test(project_id=None, region=None, zone=None,
         for name in ("00000001.MZX", "00000001.WTH", "DSSBatch.V48", "SOIL.SOL"):
             shutil.copy2(fixture / name, payload / name)
         shutil.copytree(source, payload / "dssat_source", ignore=shutil.ignore_patterns(".git", "build*"))
+        if rust_source_dir:
+            try:
+                from .payload_builder import rust_source_files
+            except ImportError:
+                from payload_builder import rust_source_files
+            for name, file in rust_source_files(rust_source_dir).items():
+                (payload / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(file, payload / name)
         return submit_job(
             payload, "smoke-test",
             project_id=project_id,
@@ -232,6 +240,7 @@ def main() -> None:
     # Smoke Test Subcommand
     smoke_parser = subparsers.add_parser("smoke-test", help="Run a quick low-cost (< €0.01) cloud verification job")
     smoke_parser.add_argument("--source-dir", required=True, type=Path, help="Explicit DSSAT source checkout")
+    smoke_parser.add_argument("--rust-source-dir", type=Path, default=None, help="Source checkout of the Rust version of DSSAT; the worker builds and runs it instead of the Fortran version")
     smoke_parser.add_argument("--store-results-in-cloud", action="store_true")
     smoke_parser.add_argument("--project", default=None, help="GCP Project ID or OCI compartment override")
     smoke_parser.add_argument("--region", default=None, help="Cloud region (GCP default: europe-west1; OCI default: ~/.oci/config)")
@@ -277,6 +286,7 @@ def main() -> None:
     build_parser.add_argument("--soil-path", required=True, type=Path, help="Path to combined .SOL file or directory of .SOL files")
     build_parser.add_argument("--template", required=True, type=Path, help="Path to FileX template (.SQX, .MZX, .WHX, etc.)")
     build_parser.add_argument("--source-dir", required=True, type=Path, help="Explicit DSSAT source checkout with CMakeLists.txt")
+    build_parser.add_argument("--rust-source-dir", type=Path, default=None, help="Source checkout of the Rust version of DSSAT; the worker builds and runs it instead of the Fortran version")
     build_parser.add_argument("--spatial-meta", required=True, type=Path, help="Path to spatial metadata (.json, .csv, or shapefile)")
     build_parser.add_argument("--output", required=True, type=Path, help="Output .tar.gz payload path")
     build_parser.add_argument("--treatments", default="1", help="Comma-separated treatment IDs (default: 1)")
@@ -298,6 +308,7 @@ def main() -> None:
     shard_parser.add_argument("--soil-path", required=True, type=Path)
     shard_parser.add_argument("--template", required=True, type=Path)
     shard_parser.add_argument("--source-dir", required=True, type=Path)
+    shard_parser.add_argument("--rust-source-dir", type=Path, default=None, help="Source checkout of the Rust version of DSSAT; the worker builds and runs it instead of the Fortran version")
     shard_parser.add_argument("--spatial-meta", required=True, type=Path)
     shard_parser.add_argument("--output-dir", required=True, type=Path)
     shard_parser.add_argument("--shards", type=int, required=True, help="Number of point shards to create")
@@ -408,6 +419,7 @@ def main() -> None:
     if args.subcommand == "smoke-test":
         sys.exit(run_smoke_test(
             source_dir=args.source_dir,
+            rust_source_dir=args.rust_source_dir,
             store_results_in_cloud=args.store_results_in_cloud,
             project_id=args.project,
             region=args.region,
@@ -461,6 +473,7 @@ def main() -> None:
             soil_path=args.soil_path,
             template_path=args.template,
             source_dir=args.source_dir,
+            rust_source_dir=args.rust_source_dir,
             spatial_meta=args.spatial_meta,
             treatments=args.treatments,
             run_mode=args.run_mode,
@@ -504,6 +517,7 @@ def main() -> None:
             soil_path=args.soil_path,
             template_path=args.template,
             source_dir=args.source_dir,
+            rust_source_dir=args.rust_source_dir,
             spatial_meta=args.spatial_meta,
             treatments=args.treatments,
             run_mode=args.run_mode,

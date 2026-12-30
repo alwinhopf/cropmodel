@@ -516,7 +516,8 @@ resolve_exe <- function(cfg) {
     (.Platform$OS.type != "windows" && grepl("^[A-Za-z]:[/\\\\]", exe))
   if (nzchar(exe) && !cross_platform) return(exe)
   root <- resolve_dssat_root(cfg)
-  candidates <- file.path(root, c("dscsm048", "DSCSM048.EXE", "dscsm048.exe"))
+  # The Rust version (dssat-csm) counts when the folder has no Fortran version.
+  candidates <- file.path(root, c("dscsm048", "DSCSM048.EXE", "dscsm048.exe", "dssat-csm", "dssat-csm.exe"))
   hit <- candidates[file.exists(candidates)]
   if (length(hit)) return(hit[1])
   if (nzchar(exe)) exe else candidates[1]

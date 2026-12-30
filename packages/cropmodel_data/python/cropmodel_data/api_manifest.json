@@ -61,6 +61,9 @@
     "find_rscript",
     "find_dssat",
     "dssat_path_issue",
+    "is_dssat_rust",
+    "dssat_environment",
+    "dssat_settings",
     "find_mpi_runner"
   ],
   "cropmodel_data.credentials": [

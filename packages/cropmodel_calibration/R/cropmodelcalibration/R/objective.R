@@ -320,8 +320,7 @@ metrics <- function(obs, sim) {
 #' data.frames.
 #' @export
 build_residuals <- function(results, obs_table, cfg) {
-  if (any(vapply(results, function(x) !is.null(x$simulated), logical(1))))
-    return(.adapter_residuals(results, obs_table, cfg))
+  if (.has_simulated(results)) return(.adapter_residuals(results, obs_table, cfg))
   adapter <- .model_adapter(cfg)
   if (!is.null(adapter)) return(adapter$residuals(results, obs_table, cfg))
   vm <- variable_maps(cfg)

@@ -6,7 +6,10 @@ import sys
 import pytest
 
 import cropmodel_data
-from cropmodel_data.discovery import dssat_path_issue, find_rscript, find_dssat, find_mpi_runner
+from cropmodel_data.discovery import (
+    dssat_environment, dssat_path_issue, dssat_settings, find_dssat, find_mpi_runner,
+    find_rscript, is_dssat_rust,
+)
 
 
 def test_discovery_exports_on_package():
@@ -45,6 +48,50 @@ def test_find_dssat_env_var(monkeypatch, tmp_path):
     monkeypatch.setenv("DSSAT_EXE", str(fake_exe))
     res = find_dssat()
     assert res == str(fake_exe.resolve())
+
+
+def _fake_exe(folder, name, content="#!/bin/sh\nexit 0\n"):
+    exe = folder / (name + (".exe" if sys.platform == "win32" else ""))
+    exe.write_text(content)
+    exe.chmod(0o755)
+    return exe
+
+
+def test_find_dssat_finds_the_rust_version_after_the_fortran_version(monkeypatch, tmp_path):
+    """The same is checked in tests/testthat/test_discovery.R."""
+    for name in ("DSSAT_EXE", "DSSAT_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DSSAT_DIR", str(tmp_path))
+    rust = _fake_exe(tmp_path, "dssat-csm")
+    assert find_dssat() == str(rust)
+    fortran = _fake_exe(tmp_path, "dscsm048")
+    assert find_dssat() == str(fortran)
+    assert find_dssat(rust) == str(rust)
+
+
+def test_rust_version_is_known_by_its_content_and_has_no_path_limits(tmp_path):
+    fortran = _fake_exe(tmp_path, "dscsm048")
+    renamed = _fake_exe(tmp_path, "dscsm049", "\0usage: dssat-csm [MODEL] RUNMODE\0")
+    (tmp_path / PROFILE).write_text("STD // /data/my models/StandardData\n", encoding="utf-8")
+    assert not is_dssat_rust(fortran) and "first space" in dssat_path_issue(fortran, tmp_path)
+    assert is_dssat_rust(renamed) and dssat_path_issue(renamed, tmp_path) is None
+    assert not is_dssat_rust(tmp_path / "missing") and not is_dssat_rust(tmp_path)
+
+
+def test_dssat_environment_and_settings(monkeypatch, tmp_path):
+    names = ("DSSAT_RELEASE", "DSSAT_METHANE", "DSSAT_FMOPT", "DSSAT_ROOT", "DSSAT_HOME")
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    assert dssat_environment(None) == dssat_environment("") == dssat_environment(tmp_path) == {}
+    assert dssat_settings() == {}
+    (tmp_path / "Genotype").mkdir()
+    assert dssat_environment(tmp_path) == {"DSSAT_ROOT": str(tmp_path)}
+    monkeypatch.setenv("DSSAT_RELEASE", "4.8.6.4")
+    monkeypatch.setenv("DSSAT_FMOPT", "")
+    monkeypatch.setenv("DSSAT_ROOT", "/other")
+    assert dssat_settings() == {"DSSAT_RELEASE": "4.8.6.4", "DSSAT_ROOT": "/other"}
+    # The folder that is given to the run wins, so the other one has no effect.
+    assert dssat_settings(tmp_path) == {"DSSAT_RELEASE": "4.8.6.4"}
 
 
 def test_find_mpi_runner_env_var(monkeypatch, tmp_path):
