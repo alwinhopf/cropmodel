@@ -21,6 +21,17 @@ import numpy as np
 import pandas as pd
 import requests
 
+from .soil_sda_batch import (
+    BEDROCK_SQL,
+    HORIZON_SQL,
+    MAPUNIT_NAME_SQL,
+    POINTS_PER_BLOCK,
+    blocks,
+    mapunit_tables,
+    point_mukeys,
+    rows_for,
+)
+
 try:
     from tqdm import tqdm
     _HAS_TQDM = True
@@ -89,11 +100,23 @@ def _sda_spatial_mukeys(lat: float, lon: float,
     return df["mukey"].dropna().tolist()
 
 
-def _mapunit_names(mukeys) -> dict:
+def _mapunit_rows(mukeys, table: str, prefetched: Optional[dict] = None) -> dict:
+    """{ok, data, error} for the "bedrock" or "horizons" rows of *mukeys*.
+
+    Uses the block prefetch when it answered every key, otherwise queries SDA.
+    """
+    rows = rows_for(prefetched, table, mukeys)
+    if rows is not None:
+        return {"ok": True, "data": rows, "error": None}
+    sql = {"bedrock": BEDROCK_SQL, "horizons": HORIZON_SQL}[table]
+    return _sda_query_result(sql.format(keys=_format_in(mukeys)))
+
+
+def _mapunit_names(mukeys, prefetched: Optional[dict] = None) -> dict:
     """Return mukey -> muname for diagnostics when a map unit has no horizons."""
-    df = _sda_query(
-        f"SELECT mukey, muname FROM mapunit WHERE mukey IN {_format_in(mukeys)}"
-    )
+    df = rows_for(prefetched, "names", mukeys)
+    if df is None:
+        df = _sda_query(MAPUNIT_NAME_SQL.format(keys=_format_in(mukeys)))
     if df is None or df.empty or "muname" not in df.columns:
         return {}
     return {
@@ -143,6 +166,46 @@ def _saxton_rawls_ssks(theta_s: float, theta_33: float, theta_1500: float,
 # Weighted soil property aggregation per layer
 # ---------------------------------------------------------------------------
 
+_LAYER_MEANS = {"clay_pct": "claytotal_r", "sand_pct": "sandtotal_r",
+                "om_pct": "om_r", "bulk_density": "dbthirdbar_r"}
+_LAYER_RETENTION = ("wfifteenbar_r", "wthirdbar_r", "wtenthbar_r", "wsatiated_r")
+
+
+def _horizon_arrays(props_df: pd.DataFrame) -> dict:
+    """Numeric horizon columns as float arrays, converted once per profile."""
+    def numeric(column):
+        return pd.to_numeric(props_df[column], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+    arrays = {c: numeric(c) for c in ("hzdept_r", "hzdepb_r", "comppct_r", *_LAYER_MEANS.values())}
+    arrays.update({c: numeric(c) for c in _LAYER_RETENTION if c in props_df})
+    return arrays
+
+
+def _aggregate_layer(arrays: dict, top_cm: float, bot_cm: float) -> Optional[dict]:
+    """Thickness x component-percentage means for one depth interval, or None."""
+    thickness = np.minimum(arrays["hzdepb_r"], bot_cm) - np.maximum(arrays["hzdept_r"], top_cm)
+    inside = thickness > 0
+    w = (thickness * arrays["comppct_r"])[inside]
+    if np.nansum(w) == 0:  # no overlapping horizon, or no usable weight
+        return None
+    relevant = np.isfinite(w) & (w > 0)
+
+    def weighted(column):
+        values = arrays[column][inside]
+        good = np.isfinite(values) & relevant
+        return float((values[good] * w[good]).sum() / w[good].sum()) if good.any() else np.nan
+
+    def retention(column):
+        if column not in arrays:
+            return np.nan
+        values = arrays[column][inside]
+        # Partial component/horizon coverage is not a whole-layer observation.
+        good = np.isfinite(values) & (values > 0) & (values <= 100)
+        return weighted(column) if good[relevant].all() else np.nan
+
+    return {**{name: weighted(column) for name, column in _LAYER_MEANS.items()},
+            **{column: retention(column) for column in _LAYER_RETENTION}}
+
+
 def _calc_layer_props(props_df: pd.DataFrame,
                       top_cm: float, bot_cm: float) -> Optional[pd.Series]:
     """
@@ -150,46 +213,8 @@ def _calc_layer_props(props_df: pd.DataFrame,
     density for the depth interval [top_cm, bot_cm].  Returns None if no
     horizons overlap.
     """
-    df = props_df.copy()
-    for col in ("hzdept_r", "hzdepb_r", "comppct_r"):
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-    df["adj_top"] = df["hzdept_r"].clip(lower=top_cm)
-    df["adj_bot"] = df["hzdepb_r"].clip(upper=bot_cm)
-    df["thickness"] = (df["adj_bot"] - df["adj_top"]).clip(lower=0)
-    df = df[df["thickness"] > 0].copy()
-    if df.empty:
-        return None
-
-    w = df["thickness"] * df["comppct_r"]
-    total_w = w.sum()
-    if total_w == 0:
-        return None
-
-    def weighted(column):
-        values = pd.to_numeric(df[column], errors="coerce")
-        good = np.isfinite(values) & np.isfinite(w) & (w > 0)
-        return float((values[good] * w[good]).sum() / w[good].sum()) if good.any() else np.nan
-
-    def retention(column):
-        if column not in df:
-            return np.nan
-        values = pd.to_numeric(df[column], errors="coerce")
-        # Partial component/horizon coverage is not a whole-layer observation.
-        relevant = np.isfinite(w) & (w > 0)
-        good = np.isfinite(values) & (values > 0) & (values <= 100)
-        return weighted(column) if good[relevant].all() else np.nan
-
-    bd_val = weighted("dbthirdbar_r")
-    return pd.Series({
-        "clay_pct": weighted("claytotal_r"),
-        "sand_pct": weighted("sandtotal_r"),
-        "om_pct": weighted("om_r"),
-        "bulk_density": bd_val,
-        "wfifteenbar_r": retention("wfifteenbar_r"),
-        "wthirdbar_r": retention("wthirdbar_r"),
-        "wtenthbar_r": retention("wtenthbar_r"),
-        "wsatiated_r": retention("wsatiated_r"),
-    })
+    layer = _aggregate_layer(_horizon_arrays(props_df), top_cm, bot_cm)
+    return None if layer is None else pd.Series(layer)
 
 
 # ---------------------------------------------------------------------------
@@ -267,25 +292,26 @@ def _process_point(args: dict):
         return None
 
     # 1. Spatial query → mukeys
-    wkt = f"POINT({lon} {lat})"
-    spatial_res = _sda_query_result(
-        f"SELECT mukey FROM SDA_Get_Mukey_from_intersection_with_WktWgs84('{wkt}')"
-    )
-    if not spatial_res["ok"]:
-        return _failure(ID, lat, lon, f"network: SDA spatial query failed ({spatial_res['error']})")
-    spatial_df = spatial_res["data"]
-    if spatial_df is None or spatial_df.empty:
-        return _failure(ID, lat, lon, "no-coverage: no SSURGO map unit at this location (outside surveyed area / offshore)")
-    mukeys = spatial_df["mukey"].dropna().tolist()
+    prefetched = args.get("prefetched")
+    mukeys = args.get("mukeys")  # None: not prefetched; []: SDA found no map unit
+    if mukeys is None:
+        wkt = f"POINT({lon} {lat})"
+        spatial_res = _sda_query_result(
+            f"SELECT mukey FROM SDA_Get_Mukey_from_intersection_with_WktWgs84('{wkt}')"
+        )
+        if not spatial_res["ok"]:
+            return _failure(ID, lat, lon, f"network: SDA spatial query failed ({spatial_res['error']})")
+        spatial_df = spatial_res["data"]
+        mukeys = [] if spatial_df is None or spatial_df.empty else spatial_df["mukey"].dropna().tolist()
     if not mukeys:
-        return _failure(ID, lat, lon, "no-coverage: no SSURGO mukey returned at this location")
+        return _failure(ID, lat, lon, "no-coverage: no SSURGO map unit at this location (outside surveyed area / offshore)")
 
     # 2. Bedrock depth
-    q_bed = (
-        f"SELECT mukey, brockdepmin FROM muaggatt "
-        f"WHERE mukey IN {_format_in(mukeys)}"
-    )
-    bed_df = _sda_query(q_bed)
+    bed_res = _mapunit_rows(mukeys, "bedrock", prefetched)
+    if not bed_res["ok"]:
+        # An unknown depth must not become a valid-looking 200 cm profile.
+        return _failure(ID, lat, lon, f"network: SDA bedrock query failed ({bed_res['error']})")
+    bed_df = bed_res["data"]
     bedrock_depth = 200.0
     if bed_df is not None and not bed_df.empty:
         brd = pd.to_numeric(bed_df["brockdepmin"], errors="coerce").dropna()
@@ -301,20 +327,12 @@ def _process_point(args: dict):
         valid_layers = [(0.0, bedrock_depth)]
 
     # 4. Query horizon properties
-    q_prop = (
-        "SELECT component.mukey, component.cokey, component.comppct_r, "
-        "chorizon.hzdept_r, chorizon.hzdepb_r, chorizon.claytotal_r, "
-        "chorizon.sandtotal_r, chorizon.om_r, chorizon.dbthirdbar_r, "
-        "chorizon.wfifteenbar_r, chorizon.wthirdbar_r, chorizon.wtenthbar_r, chorizon.wsatiated_r "
-        "FROM component INNER JOIN chorizon ON component.cokey = chorizon.cokey "
-        f"WHERE component.mukey IN {_format_in(mukeys)}"
-    )
-    prop_res = _sda_query_result(q_prop)
+    prop_res = _mapunit_rows(mukeys, "horizons", prefetched)
     if not prop_res["ok"]:
         return _failure(ID, lat, lon, f"network: SDA horizon query failed ({prop_res['error']})")
     props_df = prop_res["data"]
     if props_df is None or props_df.empty:
-        names = _mapunit_names(mukeys)
+        names = _mapunit_names(mukeys, prefetched)
         muname = "; ".join(
             sorted({v for v in names.values() if v and v.lower() != "nan"})
         )
@@ -325,16 +343,12 @@ def _process_point(args: dict):
             f"no-soil: map unit has no soil horizons{suffix} — typically Water / Urban / Pits / Rock outcrop (mukey {mukey_label})",
         )
 
-    # Coerce numeric columns
-    for col in ["hzdept_r", "hzdepb_r", "claytotal_r", "sandtotal_r",
-                "om_r", "dbthirdbar_r", "comppct_r"]:
-        props_df[col] = pd.to_numeric(props_df[col], errors="coerce")
-
     from .soil_hydraulics import predictor, usda_layer, usda_conductivity
     # Hydraulic aggregation
+    horizons = _horizon_arrays(props_df)
     layer_rows = []
     for (top, bot) in valid_layers:
-        agg = _calc_layer_props(props_df, top, bot)
+        agg = _aggregate_layer(horizons, top, bot)
         if agg is None:
             continue
         clay = predictor(agg["clay_pct"], 20, "clay_pct")
@@ -356,7 +370,7 @@ def _process_point(args: dict):
         })
 
     if not layer_rows:
-        names = _mapunit_names(mukeys)
+        names = _mapunit_names(mukeys, prefetched)
         muname = "; ".join(
             sorted({v for v in names.values() if v and v.lower() != "nan"})
         )
@@ -368,6 +382,22 @@ def _process_point(args: dict):
     profile_df = pd.DataFrame(layer_rows)
     _write_sol(profile_df, output_dir)
     return profile_df
+
+
+def _prefetch_block(tasks: list) -> bool:
+    """Attach batched SDA answers to *tasks*: three queries instead of three per point.
+
+    A single point keeps the plain per-point queries. Returns True when no point
+    needs the network any more.
+    """
+    if len(tasks) < 2:
+        return False
+    found = point_mukeys([(t["lat"], t["lon"]) for t in tasks], _sda_query_result)
+    mukeys = {k for keys in found.values() for k in keys}
+    tables = mapunit_tables(mukeys, _sda_query_result)
+    for i, task in enumerate(tasks):
+        task.update(mukeys=found.get(i), prefetched=tables)
+    return len(found) == len(tasks) and mukeys <= tables["bedrock"].keys() & tables["horizons"].keys()
 
 
 # ---------------------------------------------------------------------------
@@ -448,22 +478,27 @@ def process_soils_ssurgo(
         ]
 
         results = []
-        iter_obj = (
-            tqdm(tasks, desc=f"Chunk {chunk_i+1}", unit="pt") if _HAS_TQDM else tasks
-        )
+        progress = tqdm(total=len(tasks), desc=f"Chunk {chunk_i+1}", unit="pt") if _HAS_TQDM else None
 
-        with ThreadPoolExecutor(max_workers=min(n_cores, 16)) as pool:
-            future_map = {pool.submit(_process_point, t): t["ID"] for t in tasks}
-            for fut in as_completed(future_map):
-                pid = future_map[fut]
-                try:
-                    res = fut.result()
-                    if isinstance(res, dict) and res.get("_fail"):
-                        failures.append(res)
-                    elif res is not None:
-                        results.append(res)
-                except Exception as exc:
-                    failures.append(_failure(str(pid), math.nan, math.nan, f"{'invalid_data' if isinstance(exc, ValueError) else 'worker_error'}: worker failed ({exc})"))
+        for block in blocks(tasks, POINTS_PER_BLOCK):
+            # Threads only help points that still wait for SDA; they slow the CPU work.
+            workers = 1 if _prefetch_block(block) else min(n_cores, 16)
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                future_map = {pool.submit(_process_point, t): t["ID"] for t in block}
+                for fut in as_completed(future_map):
+                    pid = future_map[fut]
+                    try:
+                        res = fut.result()
+                        if isinstance(res, dict) and res.get("_fail"):
+                            failures.append(res)
+                        elif res is not None:
+                            results.append(res)
+                    except Exception as exc:
+                        failures.append(_failure(str(pid), math.nan, math.nan, f"{'invalid_data' if isinstance(exc, ValueError) else 'worker_error'}: worker failed ({exc})"))
+                    if progress is not None:
+                        progress.update()
+        if progress is not None:
+            progress.close()
 
         if results:
             chunk_df = pd.concat(results, ignore_index=True)

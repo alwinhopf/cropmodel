@@ -18,6 +18,15 @@ import numpy as np
 import pandas as pd
 import requests
 
+from .soil_sda_batch import (
+    BEDROCK_SQL,
+    HORIZON_SQL,
+    POINTS_PER_BLOCK,
+    point_mukeys,
+    rows_by_key,
+    rows_for,
+)
+
 try:
     from tqdm import tqdm
     _HAS_TQDM = True
@@ -605,10 +614,14 @@ def _calculate_soil_properties_fallback(props_df: pd.DataFrame, top_depth: float
     return out
 
 
-def _build_simple_fallback_profile(lat: float, lon: float, point_id: str, mukeys: list, comp_df: Optional[pd.DataFrame], log_file=None, STATSGO: bool = False) -> Optional[dict]:
+def _build_simple_fallback_profile(lat: float, lon: float, point_id: str, mukeys: list, comp_df: Optional[pd.DataFrame], log_file=None, STATSGO: bool = False, prefetched: Optional[dict] = None) -> Optional[dict]:
     _soil_helper_log(log_file, "INFO", "SSURGO_FALLBACK", "Starting weighted-layer fallback profile build", point_id)
 
-    if mukeys:
+    bedrock_data = rows_for(prefetched, "bedrock", mukeys)
+    props = rows_for(prefetched, "horizons", mukeys)
+    batched = bedrock_data is not None and props is not None  # point lookups return SSURGO units only
+
+    if mukeys and not batched:
         source_condition = "lgd.areaname = 'United States'" if STATSGO else "lgd.areaname != 'United States'"
         q_filter = f"""
         SELECT mu.mukey FROM mapunit mu
@@ -623,8 +636,8 @@ def _build_simple_fallback_profile(lat: float, lon: float, point_id: str, mukeys
             mukeys = []
 
     # query bedrock
-    q_bedrock = f"SELECT mukey, brockdepmin FROM muaggatt WHERE mukey IN {_format_in(mukeys)}"
-    bedrock_data = _sda_query(q_bedrock)
+    if not batched:
+        bedrock_data = _sda_query(BEDROCK_SQL.format(keys=_format_in(mukeys)))
     bedrock_depth = 200.0
     if bedrock_data is not None and not bedrock_data.empty:
         bd_vals = pd.to_numeric(bedrock_data["brockdepmin"], errors="coerce").dropna().tolist()
@@ -660,7 +673,8 @@ def _build_simple_fallback_profile(lat: float, lon: float, point_id: str, mukeys
         "FROM component INNER JOIN chorizon ON component.cokey = chorizon.cokey "
         f"WHERE component.mukey IN {_format_in(mukeys)}"
     )
-    props = _sda_query(q_soil)
+    if not batched:
+        props = _sda_query(q_soil)
     if props is None or props.empty:
         _soil_helper_log(log_file, "ERROR", "SSURGO_FALLBACK", "Fallback property query returned empty/NULL", point_id)
         return None
@@ -888,18 +902,25 @@ def _process_point(args: dict) -> Optional[pd.DataFrame]:
         )
     else:
         # 1. Spatial query -> mukeys
-        mukeys = _sda_spatial_mukeys(lat, lon, STATSGO=STATSGO)
+        prefetched = args.get("prefetched")
+        mukeys = args.get("mukeys")  # None: not prefetched; []: SDA found no map unit
+        if mukeys is None:
+            mukeys = _sda_spatial_mukeys(lat, lon, STATSGO=STATSGO)
         comp_df = None
         if mukeys:
             # 2. Get component table
-            comp_df = _get_component_table(mukeys, STATSGO=STATSGO)
+            comp_df = rows_for(prefetched, "components", mukeys)
+            if comp_df is None:
+                comp_df = _get_component_table(mukeys, STATSGO=STATSGO)
             if comp_df is not None and not comp_df.empty:
                 # Choose dominant component
                 comp_row = _choose_dominant_component(comp_df)
                 cokey = comp_row.get("cokey")
 
                 # Query horizons for cokey
-                horizons = _get_component_horizons(cokey)
+                horizons = rows_for(prefetched, "component_horizons", [cokey])
+                if horizons is None:
+                    horizons = _get_component_horizons(cokey)
                 if horizons is not None and not horizons.empty:
                     profile = _build_dssat_profile_from_component(
                         comp_row, horizons, point_id, lat, lon, log_file,
@@ -909,7 +930,7 @@ def _process_point(args: dict) -> Optional[pd.DataFrame]:
         # 3. Fallback if profile construction failed
         if profile is None and mukeys:
             _soil_helper_log(log_file, "WARN", "SSURGO_POINT", "Falling back to weighted-layer SSURGO profile logic", point_id)
-            profile = _build_simple_fallback_profile(lat, lon, point_id, mukeys, comp_df, log_file, STATSGO=STATSGO)
+            profile = _build_simple_fallback_profile(lat, lon, point_id, mukeys, comp_df, log_file, STATSGO=STATSGO, prefetched=prefetched)
 
     if profile is None:
         from .spatial_fallback import record_provider_outcome
@@ -923,19 +944,30 @@ def _process_point(args: dict) -> Optional[pd.DataFrame]:
     return profile["metadata"]
 
 
-def _get_component_table(mukeys: list, STATSGO: bool = False) -> Optional[pd.DataFrame]:
-    source_condition = "legend.areaname = 'United States'" if STATSGO else "legend.areaname != 'United States'"
-    sql = f"""
+_COMPONENT_SQL = """
     SELECT component.compname, component.cokey, component.mukey, COALESCE(component.comppct_r,'') AS comppct_r,
            COALESCE(component.hydgrp,'') AS hydgrp, COALESCE(component.slope_r,'') AS slope_r,
            COALESCE(component.drainagecl,'') AS drainage, COALESCE(component.albedodry_r,'') AS albedodry_r
     FROM component
     INNER JOIN mapunit ON component.mukey = mapunit.mukey
     INNER JOIN legend ON mapunit.lkey = legend.lkey
-    WHERE component.mukey IN {_format_in(mukeys)}
-    AND {source_condition}
+    WHERE component.mukey IN {keys}
+    AND legend.areaname """
+_COMPONENT_HORIZON_SQL = """
+    SELECT chorizon.hzdept_r, chorizon.hzdepb_r, chorizon.dbovendry_r,
+           chorizon.dbtenthbar_r, chorizon.dbthirdbar_r, chorizon.dbfifteenbar_r,
+           chorizon.wsatiated_r, chorizon.wtenthbar_r, chorizon.wthirdbar_r,
+           chorizon.partdensity, chorizon.ksat_r, chorizon.wfifteenbar_r,
+           chorizon.sandtotal_r, chorizon.claytotal_r, chorizon.silttotal_r,
+           chorizon.om_r, chorizon.hzname, chfrags.fragvol_r AS fragvol_r,
+           chorizon.cokey FROM chorizon LEFT JOIN chfrags ON chfrags.chkey = chorizon.chkey
+    WHERE chorizon.cokey IN {keys} ORDER BY chorizon.cokey, chorizon.hzdepb_r
     """
-    return _sda_query(sql)
+
+
+def _get_component_table(mukeys: list, STATSGO: bool = False) -> Optional[pd.DataFrame]:
+    sql = _COMPONENT_SQL + ("= 'United States'" if STATSGO else "!= 'United States'")
+    return _sda_query(sql.format(keys=_format_in(mukeys)))
 
 
 def _choose_dominant_component(comp_df: pd.DataFrame) -> pd.Series:
@@ -946,17 +978,82 @@ def _choose_dominant_component(comp_df: pd.DataFrame) -> pd.Series:
 
 
 def _get_component_horizons(cokey: str) -> Optional[pd.DataFrame]:
-    sql = f"""
-    SELECT chorizon.hzdept_r, chorizon.hzdepb_r, chorizon.dbovendry_r,
-           chorizon.dbtenthbar_r, chorizon.dbthirdbar_r, chorizon.dbfifteenbar_r,
-           chorizon.wsatiated_r, chorizon.wtenthbar_r, chorizon.wthirdbar_r,
-           chorizon.partdensity, chorizon.ksat_r, chorizon.wfifteenbar_r,
-           chorizon.sandtotal_r, chorizon.claytotal_r, chorizon.silttotal_r,
-           chorizon.om_r, chorizon.hzname, chfrags.fragvol_r AS fragvol_r,
-           chorizon.cokey FROM chorizon LEFT JOIN chfrags ON chfrags.chkey = chorizon.chkey
-    WHERE chorizon.cokey IN ('{cokey}') ORDER BY chorizon.hzdepb_r
+    return _sda_query(_COMPONENT_HORIZON_SQL.format(keys=_format_in([cokey])))
+
+
+def _batch_query(sql: str) -> dict:
+    """_sda_query in the {ok, data, error} form that the batch helpers expect."""
+    try:
+        return {"ok": True, "data": _sda_query(sql), "error": None}
+    except RuntimeError as exc:
+        return {"ok": False, "data": None, "error": str(exc)}
+
+
+def _prefetch_points(tasks: list) -> bool:
+    """Attach batched SDA answers to the coordinate lookups among *tasks*.
+
+    Name lookups, STATSGO runs and single points keep the plain per-point queries.
+    Returns True when no point needs the network any more.
     """
-    return _sda_query(sql)
+    n_tasks = len(tasks)
+    tasks = [t for t in tasks if not t.get("soil_name") and not t.get("STATSGO")]
+    if len(tasks) < 2:
+        return False
+    found = point_mukeys([(t["lat"], t["lon"]) for t in tasks], _batch_query)
+    mukeys = {k for keys in found.values() for k in keys}
+    components = rows_by_key(mukeys, _COMPONENT_SQL + "!= 'United States'", "mukey", _batch_query)
+    dominant = {}
+    for i, keys in found.items():
+        rows = rows_for({"components": components}, "components", keys)
+        if rows is not None and not rows.empty:
+            dominant[i] = str(_choose_dominant_component(rows)["cokey"])
+    horizons = rows_by_key(dominant.values(), _COMPONENT_HORIZON_SQL, "cokey", _batch_query)
+    # Map units without a dominant component that has horizons use the weighted-layer fallback.
+    bare = {k for i, keys in found.items() for k in keys
+            if i not in dominant or dominant[i] in horizons and horizons[dominant[i]].empty}
+    tables = {
+        "components": components,
+        "component_horizons": horizons,
+        "bedrock": rows_by_key(bare, BEDROCK_SQL, "mukey", _batch_query),
+        "horizons": rows_by_key(bare, HORIZON_SQL, "mukey", _batch_query),
+    }
+    for i, task in enumerate(tasks):
+        task.update(mukeys=found.get(i), prefetched=tables)
+    return (len(found) == n_tasks and mukeys <= components.keys()
+            and set(dominant.values()) <= horizons.keys()
+            and bare <= tables["bedrock"].keys() & tables["horizons"].keys())
+
+
+def _write_mapping(path, points: pd.DataFrame, metadata: list, completed: set) -> None:
+    """Atomically publish one row per grid point (ID, SOIL_ID, component, coordinates).
+
+    *metadata* holds this run's profiles. Component details of points *completed*
+    in an earlier run come from the mapping that is being replaced.
+    """
+    from uuid import uuid4
+    details = ["mukey", "cokey", "compname", "comppct_r"]
+    known = [frame[["ID", *details]] for frame in metadata]
+    if os.path.exists(path):
+        old = pd.read_csv(path, dtype=str)
+        if {"ID", *details} <= set(old.columns):
+            # Earlier versions appended the whole grid once per chunk; keep the filled rows.
+            old = old[old["mukey"].notna() & old["ID"].isin(completed)]
+            known.insert(0, old[["ID", *details]])
+    mapping = points.assign(SOIL_ID=points["ID"])
+    columns = ["ID", "SOIL_ID", "latitude", "longitude"]
+    known = [frame for frame in known if not frame.empty]
+    if known:
+        known = pd.concat(known, ignore_index=True).drop_duplicates("ID", keep="last")
+        mapping = mapping.merge(known, on="ID", how="left")
+        columns = ["ID", "SOIL_ID", *details, "latitude", "longitude"]
+    # Not mkstemp: its owner-only mode would carry over to the published file.
+    stage = os.path.join(os.path.dirname(os.path.abspath(path)), f".soil-map-{uuid4().hex}")
+    try:
+        mapping[columns].to_csv(stage, index=False)
+        os.replace(stage, path)
+    finally:
+        if os.path.exists(stage):
+            os.unlink(stage)
 
 
 # ---- Public entry point --------------------------------------------------
@@ -1138,6 +1235,8 @@ def process_soils_ssurgo_alderman(
     missing_mask = [str(pid) not in existing for pid in all_ids]
     to_process = gdf[missing_mask].reset_index(drop=True)
 
+    points = pd.DataFrame({"ID": all_ids, "latitude": gdf[lat_col].to_numpy(), "longitude": gdf[long_col].to_numpy()})
+
     n_total = len(all_ids)
     n_proc = len(to_process)
     n_skip = n_total - n_proc
@@ -1147,20 +1246,17 @@ def process_soils_ssurgo_alderman(
 
     if n_proc == 0:
         # Refresh mapping CSV if all exist
-        mapping_df = gdf[[id_col, lat_col, long_col]].copy()
-        mapping_df = mapping_df.rename(columns={id_col: "ID", lat_col: "latitude", long_col: "longitude"})
-        mapping_df["SOIL_ID"] = mapping_df["ID"]
-        mapping_df.to_csv(output_dir_csv, index=False)
+        _write_mapping(output_dir_csv, points, [], existing)
         print("All soil profiles already exist. Skipping SSURGO processing.")
         _soil_helper_log(log_file, "INFO", "SSURGO_MAIN", "All soil profiles already exist. Skipping SSURGO processing.")
         return True
 
-    CHUNK_SIZE = 1000
+    CHUNK_SIZE = POINTS_PER_BLOCK
     num_chunks = math.ceil(n_proc / CHUNK_SIZE)
     print(f"Processing {n_proc} points in {num_chunks} chunk(s)...")
     _soil_helper_log(log_file, "INFO", "SSURGO_MAIN", f"Processing {n_proc} points in {num_chunks} chunk(s).")
 
-    csv_header_written = os.path.exists(output_dir_csv)
+    metadata = []
 
     for chunk_i in range(num_chunks):
         s = chunk_i * CHUNK_SIZE
@@ -1182,11 +1278,11 @@ def process_soils_ssurgo_alderman(
         ]
 
         results = []
-        iter_obj = (
-            tqdm(tasks, desc=f"Chunk {chunk_i+1}", unit="pt") if _HAS_TQDM else tasks
-        )
+        progress = tqdm(total=len(tasks), desc=f"Chunk {chunk_i+1}", unit="pt") if _HAS_TQDM else None
+        # Threads only help points that still wait for SDA; they slow the CPU work.
+        workers = 1 if _prefetch_points(tasks) else min(n_cores, 16)
 
-        with ThreadPoolExecutor(max_workers=min(n_cores, 16)) as pool:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
             future_map = {pool.submit(_process_point, t): t["ID"] for t in tasks}
             for fut in as_completed(future_map):
                 pid = future_map[fut]
@@ -1200,36 +1296,16 @@ def process_soils_ssurgo_alderman(
                     warnings.warn(f"Point {pid} failed: {exc}")
                     _soil_helper_log(log_file, "ERROR", "SSURGO_POINT", f"Processing failed: {exc}", pid)
 
-        if results:
-            chunk_df = pd.concat(results, ignore_index=True)
+                if progress is not None:
+                    progress.update()
+        if progress is not None:
+            progress.close()
 
-            # Match R column names for final mapping CSV: ID, SOIL_ID, mukey, cokey, compname, comppct_r, latitude, longitude
-            # Match the order and merge with base mapping to preserve all IDs
-            chunk_df = chunk_df.rename(columns={"ID": id_col})
-
-            # Read or initialize the full mapping CSV
-            base_df = gdf[[id_col, lat_col, long_col]].copy()
-            base_df = base_df.rename(columns={lat_col: "latitude", long_col: "longitude"})
-            base_df["SOIL_ID"] = base_df[id_col].astype(str)
-
-            # Merge new details
-            final_mapping = pd.merge(base_df, chunk_df, on=id_col, how="left", suffixes=("", "_new"))
-            for col in ["mukey", "cokey", "compname", "comppct_r"]:
-                if f"{col}_new" in final_mapping.columns:
-                    final_mapping[col] = final_mapping[f"{col}_new"]
-
-            # Keep only required columns
-            cols_to_keep = [id_col, "SOIL_ID", "mukey", "cokey", "compname", "comppct_r", "latitude", "longitude"]
-            cols_to_keep = [c for c in cols_to_keep if c in final_mapping.columns]
-            final_mapping = final_mapping[cols_to_keep].rename(columns={id_col: "ID"})
-
-            final_mapping.to_csv(
-                output_dir_csv,
-                mode="a" if csv_header_written else "w",
-                index=False,
-                header=not csv_header_written
-            )
-            csv_header_written = True
+        metadata.extend(results)
+        # An interrupted run keeps its component details. Every chunk up to 99,000 points;
+        # the whole file is rewritten, so larger grids write it at most 100 times.
+        if metadata and ((chunk_i + 1) % max(1, num_chunks // 50) == 0 or chunk_i + 1 == num_chunks):
+            _write_mapping(output_dir_csv, points, metadata, existing)
 
     print("SSURGO Processing Complete.")
     _soil_helper_log(log_file, "INFO", "SSURGO_MAIN", "SSURGO Processing Complete.")

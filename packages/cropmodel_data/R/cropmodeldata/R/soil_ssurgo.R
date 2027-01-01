@@ -41,31 +41,33 @@ soil_attribute_mean <- function(values, weights) {
 }
 
 calculate_soil_properties <- function(soil_properties, top_depth, bottom_depth) {
-  for (field in c("wfifteenbar_r", "wthirdbar_r", "wtenthbar_r", "wsatiated_r")) {
-    if (!field %in% names(soil_properties)) soil_properties[[field]] <- NA_real_
-    soil_properties[[field]] <- suppressWarnings(as.numeric(soil_properties[[field]]))
+  number <- function(field) {
+    if (!field %in% names(soil_properties)) return(rep(NA_real_, nrow(soil_properties)))
+    suppressWarnings(as.numeric(soil_properties[[field]]))
   }
-  numeric_cols <- c("hzdept_r", "hzdepb_r", "comppct_r", "claytotal_r", "sandtotal_r", "om_r", "dbthirdbar_r")
-  for (col in numeric_cols) soil_properties[[col]] <- suppressWarnings(as.numeric(soil_properties[[col]]))
-  soil_properties %>%
-    dplyr::mutate(thickness = pmin(hzdepb_r, bottom_depth) - pmax(hzdept_r, top_depth),
-                  weight = thickness * comppct_r,
-                  depth_range = paste(top_depth, "-", bottom_depth, "cm")) %>%
-    dplyr::filter(is.finite(weight), weight > 0) %>%
-    dplyr::group_by(mukey, depth_range) %>%
-    dplyr::summarize(
-      clay_pct = soil_attribute_mean(claytotal_r, weight),
-      sand_pct = soil_attribute_mean(sandtotal_r, weight),
-      silt_pct = 100 - clay_pct - sand_pct,
-      om_pct = soil_attribute_mean(om_r, weight),
-      wfifteenbar_r = soil_retention_mean(wfifteenbar_r, weight),
-      wthirdbar_r = soil_retention_mean(wthirdbar_r, weight),
-      wtenthbar_r = soil_retention_mean(wtenthbar_r, weight),
-      wsatiated_r = soil_retention_mean(wsatiated_r, weight),
-      bulk_density = {
-        bd <- soil_attribute_mean(dbthirdbar_r, weight)
-        bd
-      }, .groups = "drop")
+  weight <- (pmin(number("hzdepb_r"), bottom_depth) - pmax(number("hzdept_r"), top_depth)) * number("comppct_r")
+  keep <- is.finite(weight) & weight > 0
+  weight <- weight[keep]
+  mukey <- soil_properties$mukey[keep]
+  groups <- sort(unique(mukey), method = "radix")
+  average <- function(field, fun) {
+    values <- number(field)[keep]
+    vapply(groups, function(key) fun(values[mukey == key], weight[mukey == key]), numeric(1), USE.NAMES = FALSE)
+  }
+  clay <- average("claytotal_r", soil_attribute_mean)
+  sand <- average("sandtotal_r", soil_attribute_mean)
+  dplyr::tibble(
+    mukey = groups,
+    depth_range = rep(paste(top_depth, "-", bottom_depth, "cm"), length(groups)),
+    clay_pct = clay,
+    sand_pct = sand,
+    silt_pct = 100 - clay - sand,
+    om_pct = average("om_r", soil_attribute_mean),
+    wfifteenbar_r = average("wfifteenbar_r", soil_retention_mean),
+    wthirdbar_r = average("wthirdbar_r", soil_retention_mean),
+    wtenthbar_r = average("wtenthbar_r", soil_retention_mean),
+    wsatiated_r = average("wsatiated_r", soil_retention_mean),
+    bulk_density = average("dbthirdbar_r", soil_attribute_mean))
 }
 
 # # --- Saxton & Rawls (2006) SSKS (cm/h) ---------------------------------------
@@ -133,6 +135,19 @@ format_dssat_soil_single <- function(profile_data, output_dir) {
   if (!file.rename(filename, destination)) stop("Cannot atomically publish soil file")
   profile_data$depth_bottom <- as.numeric(sub(".*-", "", sub("cm", "", profile_data$depth_range)))
   soil_write_hydraulic_provenance(profile_data, destination, "USDA")
+}
+
+# Attach batched SDA answers to the one-row frames in `rows`: three queries
+# instead of three per point. A single point keeps the plain per-point queries.
+.ssurgo_prefetch <- function(rows, lat_col, long_col, cl = NULL) {
+  if (length(rows) < 2L) return(rows)
+  coordinate <- function(column) vapply(rows, function(row) as.numeric(row[[column]]), numeric(1))
+  found <- .sda_point_mukeys(coordinate(lat_col), coordinate(long_col), robust_SDA_query, cl)
+  tables <- .sda_mapunit_tables(unlist(found), robust_SDA_query, cl)
+  Map(function(row, mukeys) {
+    attr(row, "prefetched") <- .sda_point_answers(mukeys, tables)
+    row
+  }, rows, found)
 }
 
 # --- Main Processing Function for SSURGO (Optimized) ---
@@ -209,28 +224,32 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
     fail <- function(reason) list(.fail = TRUE, ID = ID,
                                   latitude = LATv, longitude = LONv, reason = reason)
 
-    # Reconstruct sf object for spatial query (WGS84; earlier steps reprojected)
-    point_sf <- sf::st_as_sf(point_data_row, coords = c(long_col, lat_col), crs = 4326)
-
-    # 1. Spatial query -> map unit key(s)
-    sp <- robust_SDA_spatialQuery(point_sf, what = 'mukey')
-    if (!isTRUE(sp$ok))
-      return(fail(sprintf("network: SDA spatial query failed after retries (%s)",
-                          if (is.na(sp$error)) "no detail" else sp$error)))
-    soil_data_query <- sp$data
-    if (is.null(soil_data_query) || !("mukey" %in% names(soil_data_query)) ||
-        length(soil_data_query$mukey) == 0 || all(is.na(soil_data_query$mukey)))
+    # 1. Spatial query -> map unit key(s), unless the block prefetch answered it
+    pre <- attr(point_data_row, "prefetched")
+    mukeys <- pre$mukeys
+    muname <- NA_character_
+    if (is.null(mukeys)) {
+      # Reconstruct sf object for spatial query (WGS84; earlier steps reprojected)
+      point_sf <- sf::st_as_sf(point_data_row, coords = c(long_col, lat_col), crs = 4326)
+      sp <- robust_SDA_spatialQuery(point_sf, what = 'mukey')
+      if (!isTRUE(sp$ok))
+        return(fail(sprintf("network: SDA spatial query failed after retries (%s)",
+                            if (is.na(sp$error)) "no detail" else sp$error)))
+      mukeys <- if ("mukey" %in% names(sp$data)) sp$data$mukey
+      if ("muname" %in% names(sp$data))
+        muname <- paste(unique(stats::na.omit(sp$data$muname)), collapse = "; ")
+    }
+    if (length(mukeys) == 0 || all(is.na(mukeys)))
       return(fail("no-coverage: no SSURGO map unit at this location (outside surveyed area / offshore)"))
 
-    muname <- if ("muname" %in% names(soil_data_query))
-                paste(unique(stats::na.omit(soil_data_query$muname)), collapse = "; ") else NA_character_
-
-    # 2. Bedrock depth (optional; default 200 cm when unavailable)
-    q_bedrock <- sprintf("SELECT mukey, brockdepmin FROM muaggatt WHERE mukey IN %s",
-                         format_sql_func(soil_data_query$mukey))
-    bq <- robust_SDA_query(q_bedrock)
+    # 2. Bedrock depth (200 cm when SDA has no bedrock recorded)
+    bq <- .sda_mapunit_rows(pre$bedrock, .sda_bedrock_sql, format_sql_func(mukeys))
+    if (!isTRUE(bq$ok))
+      # An unknown depth must not become a valid-looking 200 cm profile.
+      return(fail(sprintf("network: SDA bedrock query failed after retries (%s)",
+                          if (is.na(bq$error)) "no detail" else bq$error)))
     bedrock_depth <- 200
-    if (isTRUE(bq$ok) && !is.null(bq$data)) {
+    if (!is.null(bq$data)) {
       bd <- as.data.frame(bq$data)
       bd_vals <- suppressWarnings(as.numeric(bd$brockdepmin))
       bd_vals <- bd_vals[is.finite(bd_vals)]
@@ -256,22 +275,17 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
     }
 
     # 3. Horizon properties
-    q_soil <- sprintf("SELECT component.mukey, component.cokey, component.comppct_r,
-                       chorizon.hzdept_r, chorizon.hzdepb_r, chorizon.claytotal_r,
-                       chorizon.sandtotal_r, chorizon.om_r, chorizon.dbthirdbar_r,
-                       chorizon.wfifteenbar_r, chorizon.wthirdbar_r, chorizon.wtenthbar_r, chorizon.wsatiated_r
-                       FROM component INNER JOIN chorizon ON component.cokey = chorizon.cokey
-                       WHERE component.mukey IN %s", format_sql_func(soil_data_query$mukey))
-
-    pq <- robust_SDA_query(q_soil)
+    pq <- .sda_mapunit_rows(pre$horizons, .sda_horizon_sql, format_sql_func(mukeys))
     if (!isTRUE(pq$ok))
       return(fail(sprintf("network: soil-properties query failed after retries (%s)",
                           if (is.na(pq$error)) "no detail" else pq$error)))
     props <- as.data.frame(pq$data)
-    if (nrow(props) == 0)
+    if (nrow(props) == 0) {
+      if (is.na(muname)) muname <- .sda_mapunit_label(pre$names, format_sql_func(mukeys))
       return(fail(sprintf("no-soil: map unit has no soil horizons%s -- typically Water / Urban / Pits / Rock outcrop (mukey %s)",
                           if (!is.na(muname) && nzchar(muname)) sprintf(" [%s]", muname) else "",
-                          paste(soil_data_query$mukey, collapse = ","))))
+                          paste(mukeys, collapse = ","))))
+    }
 
     # Calc Props per Layer
     results_list <- lapply(names(valid_layers), function(layer_name) {
@@ -282,9 +296,11 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
     })
     results_list <- results_list[sapply(results_list, function(x) !is.null(x) && nrow(x) > 0)]
 
-    if (length(results_list) == 0)
+    if (length(results_list) == 0) {
+      if (is.na(muname)) muname <- .sda_mapunit_label(pre$names, format_sql_func(mukeys))
       return(fail(sprintf("no-layers: horizon data present but no usable layers after depth filtering (bedrock %s cm; muname %s)",
                           bedrock_depth, if (!is.na(muname)) muname else "NA")))
+    }
 
     results_df <- do.call(rbind, results_list)
     # Add derived DSSAT physics
@@ -346,8 +362,12 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
     chunk_data <- points_to_process[start_idx:end_idx, ]
     chunk_list <- split(chunk_data, seq(nrow(chunk_data)))
 
-    # Run Parallel on Chunk
-    chunk_results <- pbapply::pblapply(chunk_list, process_point_wrapper, cl = cl)
+    # Run Parallel on Chunk, with the SDA answers of each block fetched in batches
+    chunk_results <- list()
+    for (block in .sda_blocks(chunk_list, .sda_points_per_block)) {
+      block <- .ssurgo_prefetch(block, lat_col, long_col, cl)
+      chunk_results <- c(chunk_results, pbapply::pblapply(block, process_point_wrapper, cl = cl))
+    }
 
     # Separate tagged failure records from successful per-layer data frames.
     is_fail <- function(x) is.list(x) && isTRUE(x[[".fail"]])

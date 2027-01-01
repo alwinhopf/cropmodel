@@ -219,11 +219,75 @@ sql_in_from_values <- function(x) {
   paste0("(", paste(sprintf("'%s'", escaped), collapse = ","), ")")
 }
 
-get_point_component_table <- function(point_sf, point_id = NULL, log_file = NULL, STATSGO = FALSE) {
-  spatial_hit <- robust_SDA_spatialQuery_alderman(point_sf, what = 'mukey')
-  mukeys <- character(0)
-  if (!is.null(spatial_hit) && 'mukey' %in% names(spatial_hit)) {
-    mukeys <- unique(na.omit(as.character(spatial_hit$mukey)))
+.alderman_component_sql <- paste0(
+  "SELECT component.compname, component.cokey, component.mukey, COALESCE(component.comppct_r,'') AS comppct_r, ",
+  "COALESCE(component.hydgrp,'') AS hydgrp, COALESCE(component.slope_r,'') AS slope_r, ",
+  "COALESCE(component.drainagecl,'') AS drainage, COALESCE(component.albedodry_r,'') AS albedodry_r ",
+  "FROM component ",
+  "INNER JOIN mapunit ON component.mukey = mapunit.mukey ",
+  "INNER JOIN legend ON mapunit.lkey = legend.lkey ",
+  "WHERE component.mukey IN %s AND legend.areaname "
+)
+.alderman_horizon_sql <- paste0(
+  "SELECT chorizon.hzdept_r, chorizon.hzdepb_r, chorizon.dbovendry_r, ",
+  "chorizon.dbtenthbar_r, chorizon.dbthirdbar_r, chorizon.dbfifteenbar_r, ",
+  "chorizon.wsatiated_r, chorizon.wtenthbar_r, chorizon.wthirdbar_r, ",
+  "chorizon.partdensity, chorizon.ksat_r, chorizon.wfifteenbar_r, ",
+  "chorizon.sandtotal_r, chorizon.claytotal_r, chorizon.silttotal_r, ",
+  "chorizon.om_r, chorizon.hzname, chfrags.fragvol_r AS fragvol_r, ",
+  "chorizon.cokey FROM chorizon LEFT JOIN chfrags ON chfrags.chkey = chorizon.chkey ",
+  "WHERE chorizon.cokey IN %s ORDER BY chorizon.cokey, chorizon.hzdepb_r"
+)
+
+# robust_SDA_query_alderman in the list(ok, data, error) form of the batch helpers.
+.alderman_batch_query <- function(sql) {
+  tryCatch(list(ok = TRUE, data = robust_SDA_query_alderman(sql), error = NA_character_),
+           error = function(e) list(ok = FALSE, data = NULL, error = conditionMessage(e)))
+}
+
+# Attach batched SDA answers to the one-row frames in `rows`. The caller leaves out
+# name lookups and STATSGO runs; a single point keeps the plain per-point queries.
+.alderman_prefetch <- function(rows, lat_col, long_col, cl = NULL) {
+  if (length(rows) < 2L) return(rows)
+  query <- .alderman_batch_query
+  coordinate <- function(column) vapply(rows, function(row) as.numeric(row[[column]]), numeric(1))
+  found <- .sda_point_mukeys(coordinate(lat_col), coordinate(long_col), query, cl)
+  components <- .sda_rows_by_key(unlist(found), paste0(.alderman_component_sql, "!= 'United States'"), "mukey", query, cl)
+  units <- unique(Filter(length, found))
+  names(units) <- vapply(units, paste, character(1), collapse = ";")
+  dominant <- lapply(units, function(mukeys) {
+    comp_tbl <- .sda_rows_for(components, mukeys)
+    if (!is.null(comp_tbl) && nrow(comp_tbl) > 0) as.character(choose_dominant_component(comp_tbl)$cokey[1])
+  })
+  horizons <- .sda_rows_by_key(unlist(dominant), .alderman_horizon_sql, "cokey", query, cl)
+  # Map units without a dominant component that has horizons use the weighted-layer fallback.
+  no_horizons <- vapply(dominant, function(cokey) {
+    hz <- .sda_rows_for(horizons, cokey)
+    is.null(cokey) || (!is.null(hz) && nrow(hz) == 0)
+  }, logical(1))
+  bare <- unlist(units[no_horizons])
+  tables <- list(
+    components = components,
+    bedrock = .sda_rows_by_key(bare, .sda_bedrock_sql, "mukey", query, cl),
+    horizons = .sda_rows_by_key(bare, .sda_horizon_sql, "mukey", query, cl)
+  )
+  Map(function(row, mukeys) {
+    answers <- .sda_point_answers(mukeys, tables)
+    if (length(mukeys)) answers$component_horizons <- .sda_rows_for(horizons, dominant[[paste(mukeys, collapse = ";")]])
+    attr(row, "prefetched") <- answers
+    row
+  }, rows, found)
+}
+
+get_point_component_table <- function(point_sf, point_id = NULL, log_file = NULL, STATSGO = FALSE, prefetched = NULL) {
+  mukeys <- prefetched$mukeys
+  batched <- !is.null(mukeys)
+  if (!batched) {
+    spatial_hit <- robust_SDA_spatialQuery_alderman(point_sf, what = 'mukey')
+    mukeys <- character(0)
+    if (!is.null(spatial_hit) && 'mukey' %in% names(spatial_hit)) {
+      mukeys <- unique(na.omit(as.character(spatial_hit$mukey)))
+    }
   }
 
   if (length(mukeys) > 0) {
@@ -233,7 +297,7 @@ get_point_component_table <- function(point_sf, point_id = NULL, log_file = NULL
                     point_id = point_id)
   }
 
-  if (length(mukeys) == 0) {
+  if (length(mukeys) == 0 && !batched) {
     soil_helper_log(log_file, "WARN", "SSURGO_COMPONENTS",
                     "Spatial query returned no mukey; trying WKT intersection fallback",
                     point_id = point_id)
@@ -262,18 +326,11 @@ get_point_component_table <- function(point_sf, point_id = NULL, log_file = NULL
     return(NULL)
   }
 
-  source_condition <- if (STATSGO) "legend.areaname = 'United States'" else "legend.areaname != 'United States'"
-  comp_query <- paste0(
-    "SELECT component.compname, component.cokey, component.mukey, COALESCE(component.comppct_r,'') AS comppct_r, ",
-    "COALESCE(component.hydgrp,'') AS hydgrp, COALESCE(component.slope_r,'') AS slope_r, ",
-    "COALESCE(component.drainagecl,'') AS drainage, COALESCE(component.albedodry_r,'') AS albedodry_r ",
-    "FROM component ",
-    "INNER JOIN mapunit ON component.mukey = mapunit.mukey ",
-    "INNER JOIN legend ON mapunit.lkey = legend.lkey ",
-    "WHERE component.mukey IN ", sql_in_from_values(mukeys),
-    " AND ", source_condition
-  )
-  comp_tbl <- robust_SDA_query_alderman(comp_query)
+  comp_tbl <- prefetched$components
+  if (is.null(comp_tbl)) {
+    comp_query <- paste0(.alderman_component_sql, if (STATSGO) "= 'United States'" else "!= 'United States'")
+    comp_tbl <- robust_SDA_query_alderman(sprintf(comp_query, sql_in_from_values(mukeys)))
+  }
   if (is.null(comp_tbl)) {
     soil_helper_log(log_file, "ERROR", "SSURGO_COMPONENTS",
                     "Component query returned NULL",
@@ -293,18 +350,9 @@ get_point_component_table <- function(point_sf, point_id = NULL, log_file = NULL
   comp_tbl
 }
 
-get_component_horizons <- function(cokey, point_id = NULL, log_file = NULL) {
-  q <- paste0(
-    "SELECT chorizon.hzdept_r, chorizon.hzdepb_r, chorizon.dbovendry_r, ",
-    "chorizon.dbtenthbar_r, chorizon.dbthirdbar_r, chorizon.dbfifteenbar_r, ",
-    "chorizon.wsatiated_r, chorizon.wtenthbar_r, chorizon.wthirdbar_r, ",
-    "chorizon.partdensity, chorizon.ksat_r, chorizon.wfifteenbar_r, ",
-    "chorizon.sandtotal_r, chorizon.claytotal_r, chorizon.silttotal_r, ",
-    "chorizon.om_r, chorizon.hzname, chfrags.fragvol_r AS fragvol_r, ",
-    "chorizon.cokey FROM chorizon LEFT JOIN chfrags ON chfrags.chkey = chorizon.chkey ",
-    "WHERE chorizon.cokey IN ('", cokey, "') ORDER BY chorizon.hzdepb_r"
-  )
-  hz <- robust_SDA_query_alderman(q)
+get_component_horizons <- function(cokey, point_id = NULL, log_file = NULL, prefetched = NULL) {
+  hz <- prefetched$component_horizons
+  if (is.null(hz)) hz <- robust_SDA_query_alderman(sprintf(.alderman_horizon_sql, sql_in_from_values(cokey)))
   if (is.null(hz)) {
     soil_helper_log(log_file, "ERROR", "SSURGO_HORIZONS",
                     sprintf("Horizon query returned NULL for cokey=%s", as.character(cokey)[1]),
@@ -760,11 +808,15 @@ calculate_soil_properties_fallback <- function(soil_properties, top_depth, botto
   result
 }
 
-build_simple_fallback_profile <- function(point_sf, point_id, lat, lon, comp_tbl = NULL, log_file = NULL, STATSGO = FALSE) {
+build_simple_fallback_profile <- function(point_sf, point_id, lat, lon, comp_tbl = NULL, log_file = NULL, STATSGO = FALSE, prefetched = NULL) {
   soil_helper_log(log_file, "INFO", "SSURGO_FALLBACK", "Starting weighted-layer fallback profile build", point_id = point_id)
-  spatial_hit <- robust_SDA_spatialQuery_alderman(point_sf, what = 'mukey')
-  mukeys <- if (!is.null(spatial_hit) && 'mukey' %in% names(spatial_hit)) unique(na.omit(as.character(spatial_hit$mukey))) else character(0)
-  if (length(mukeys) > 0) {
+  mukeys <- prefetched$mukeys
+  batched <- !is.null(mukeys)  # the batched point lookup returns SSURGO units only
+  if (!batched) {
+    spatial_hit <- robust_SDA_spatialQuery_alderman(point_sf, what = 'mukey')
+    mukeys <- if (!is.null(spatial_hit) && 'mukey' %in% names(spatial_hit)) unique(na.omit(as.character(spatial_hit$mukey))) else character(0)
+  }
+  if (length(mukeys) > 0 && !batched) {
     source_condition <- if (STATSGO) "lgd.areaname = 'United States'" else "lgd.areaname != 'United States'"
     q_filter <- paste0(
       "SELECT mu.mukey FROM mapunit mu ",
@@ -787,8 +839,8 @@ build_simple_fallback_profile <- function(point_sf, point_id, lat, lon, comp_tbl
                   sprintf("Fallback spatial query returned %d mukey(s): %s", length(mukeys), paste(head(mukeys, 5), collapse = ", ")),
                   point_id = point_id)
 
-  q_bedrock <- paste0("SELECT mukey, brockdepmin FROM muaggatt WHERE mukey IN ", sql_in_from_values(mukeys))
-  bedrock_data <- robust_SDA_query_alderman(q_bedrock)
+  bedrock_data <- prefetched$bedrock
+  if (is.null(bedrock_data)) bedrock_data <- robust_SDA_query_alderman(sprintf(.sda_bedrock_sql, sql_in_from_values(mukeys)))
   bedrock_depth <- 200
   if (!is.null(bedrock_data) && nrow(bedrock_data) > 0 && 'brockdepmin' %in% names(bedrock_data)) {
     bd_vals <- suppressWarnings(as.numeric(bedrock_data$brockdepmin))
@@ -828,7 +880,8 @@ build_simple_fallback_profile <- function(point_sf, point_id, lat, lon, comp_tbl
     "FROM component INNER JOIN chorizon ON component.cokey = chorizon.cokey ",
     "WHERE component.mukey IN ", sql_in_from_values(mukeys)
   )
-  props <- robust_SDA_query_alderman(q_soil)
+  props <- prefetched$horizons
+  if (is.null(props)) props <- robust_SDA_query_alderman(q_soil)
   if (is.null(props)) {
     soil_helper_log(log_file, "ERROR", "SSURGO_FALLBACK", "Fallback property query returned NULL", point_id = point_id)
     return(NULL)
@@ -970,7 +1023,8 @@ process_one_ssurgo_point <- function(point_data_row, id_col, lat_col, long_col, 
       profile_id = point_id
     )
   } else {
-    comp_tbl <- get_point_component_table(point_sf, point_id = point_id, log_file = log_file, STATSGO = STATSGO)
+    prefetched <- attr(point_data_row, "prefetched")
+    comp_tbl <- get_point_component_table(point_sf, point_id = point_id, log_file = log_file, STATSGO = STATSGO, prefetched = prefetched)
     if (!is.null(comp_tbl) && nrow(comp_tbl) > 0) {
       component_row <- choose_dominant_component(comp_tbl)
       soil_helper_log(log_file, "INFO", "SSURGO_POINT",
@@ -979,7 +1033,7 @@ process_one_ssurgo_point <- function(point_data_row, id_col, lat_col, long_col, 
                               as.character(component_row$compname[1]),
                               as.character(component_row$comppct_r[1])),
                       point_id = point_id)
-      horizon_tbl <- get_component_horizons(component_row$cokey[1], point_id = point_id, log_file = log_file)
+      horizon_tbl <- get_component_horizons(component_row$cokey[1], point_id = point_id, log_file = log_file, prefetched = prefetched)
       if (!is.null(horizon_tbl) && nrow(horizon_tbl) > 0) {
         profile <- build_dssat_profile_from_component(
           component_row, horizon_tbl, point_id, lat, lon,
@@ -999,7 +1053,7 @@ process_one_ssurgo_point <- function(point_data_row, id_col, lat_col, long_col, 
 
     if (is.null(profile)) {
       soil_helper_log(log_file, "WARN", "SSURGO_POINT", "Falling back to weighted-layer SSURGO profile logic", point_id = point_id)
-      profile <- build_simple_fallback_profile(point_sf, point_id, lat, lon, comp_tbl, log_file = log_file, STATSGO = STATSGO)
+      profile <- build_simple_fallback_profile(point_sf, point_id, lat, lon, comp_tbl, log_file = log_file, STATSGO = STATSGO, prefetched = prefetched)
     }
   }
 
@@ -1012,6 +1066,39 @@ process_one_ssurgo_point <- function(point_data_row, id_col, lat_col, long_col, 
   write_dssat_soil_file(profile, output_dir_individual)
   soil_helper_log(log_file, "INFO", "SSURGO_POINT", sprintf("Wrote soil profile to %s", file.path(output_dir_individual, paste0(point_id, ".SOL"))), point_id = point_id)
   profile$metadata
+}
+
+# Atomically publish one row per grid point (ID, SOIL_ID, component, coordinates).
+# `metadata` holds this run's profiles. Component details of points `completed` in an
+# earlier run come from the mapping that is being replaced.
+.alderman_write_mapping <- function(path, points, metadata, completed, id_col) {
+  details <- c("mukey", "cokey", "compname", "comppct_r")
+  as_text <- function(frame, id) {
+    frame <- as.data.frame(frame)[, c(id, details), drop = FALSE]
+    names(frame)[1] <- "ID"
+    frame[] <- lapply(frame, as.character)
+    frame
+  }
+  known <- lapply(metadata, as_text, id = "ID")
+  if (file.exists(path)) {
+    old <- readr::read_csv(path, col_types = readr::cols(.default = readr::col_character()), show_col_types = FALSE)
+    if (all(c(id_col, details) %in% names(old))) {
+      old <- as_text(old, id_col)
+      known <- c(list(old[!is.na(old$mukey) & old$ID %in% completed, , drop = FALSE]), known)
+    }
+  }
+  known <- dplyr::bind_rows(known)
+  mapping <- data.frame(ID = points$ID, SOIL_ID = points$ID)
+  if (nrow(known) > 0) {
+    known <- known[!duplicated(known$ID, fromLast = TRUE), , drop = FALSE]
+    mapping <- cbind(mapping, known[match(mapping$ID, known$ID), details, drop = FALSE])
+  }
+  mapping <- cbind(mapping, points[, c("latitude", "longitude")])
+  names(mapping)[1] <- id_col
+  stage <- tempfile(".soil-map-", tmpdir = dirname(path))
+  on.exit(unlink(stage), add = TRUE)
+  readr::write_csv(mapping, stage)
+  if (!file.rename(stage, path)) stop("Could not atomically publish soil mapping")
 }
 
 # ---- Main entry point expected by pipeline ----------------------------------
@@ -1050,6 +1137,7 @@ process_soils_ssurgo_alderman <- function(grid_points, output_dir_csv, output_di
   dir.create(output_dir_individual, recursive = TRUE, showWarnings = FALSE)
 
   existing_files <- if (dir.exists(output_dir_individual)) tools::file_path_sans_ext(list.files(output_dir_individual, pattern = "\\.SOL$")) else character(0)
+  points <- data.frame(ID = grid_df[[id_col]], latitude = grid_df[[lat_col]], longitude = grid_df[[long_col]])
   missing_mask <- !(grid_df[[id_col]] %in% existing_files)
   points_to_process <- grid_df[missing_mask, , drop = FALSE]
 
@@ -1060,14 +1148,7 @@ process_soils_ssurgo_alderman <- function(grid_points, output_dir_csv, output_di
 
   if (nrow(points_to_process) == 0) {
     # ensure mapping CSV exists / is refreshed
-    mapping_df <- grid_df %>%
-      dplyr::transmute(
-        !!id_col := .data[[id_col]],
-        SOIL_ID = .data[[id_col]],
-        latitude = .data[[lat_col]],
-        longitude = .data[[long_col]]
-      )
-    readr::write_csv(mapping_df, output_dir_csv)
+    .alderman_write_mapping(output_dir_csv, points, list(), existing_files, id_col)
     message("All soil profiles already exist. SSURGO processing skipped.")
     soil_helper_log(log_file, "INFO", "SSURGO_MAIN", "All soil profiles already exist. SSURGO processing skipped.")
     return(TRUE)
@@ -1093,7 +1174,7 @@ process_soils_ssurgo_alderman <- function(grid_points, output_dir_csv, output_di
   }
 
   total_points <- nrow(points_to_process)
-  chunk_size <- 1000
+  chunk_size <- .sda_points_per_block
   num_chunks <- ceiling(total_points / chunk_size)
   message(sprintf("Processing %d points in %d chunks...", total_points, num_chunks))
   soil_helper_log(log_file, "INFO", "SSURGO_MAIN", sprintf("Processing %d points in %d chunks.", total_points, num_chunks))
@@ -1144,10 +1225,18 @@ process_soils_ssurgo_alderman <- function(grid_points, output_dir_csv, output_di
     soil_helper_log(log_file, "INFO", "SSURGO_CHUNK", sprintf("Chunk %d/%d (Points %d-%d)", i, num_chunks, start_idx, end_idx))
     chunk_data <- points_to_process[start_idx:end_idx, , drop = FALSE]
     chunk_list <- split(chunk_data, seq_len(nrow(chunk_data)))
+    # Name lookups and STATSGO runs keep their own queries.
+    by_name <- if (is.null(soil_names)) rep(FALSE, nrow(chunk_data)) else
+      !is.na(soil_names[chunk_data$.row_idx]) & soil_names[chunk_data$.row_idx] != ""
+    if (!STATSGO) chunk_list[!by_name] <- .alderman_prefetch(chunk_list[!by_name], lat_col, long_col, cl)
     chunk_results <- pbapply::pblapply(chunk_list, process_point_wrapper, cl = cl)
     valid_results <- chunk_results[!vapply(chunk_results, is.null, logical(1))]
     if (length(valid_results) > 0) all_metadata[[length(all_metadata) + 1]] <- dplyr::bind_rows(valid_results)
     soil_helper_log(log_file, "INFO", "SSURGO_CHUNK", sprintf("Chunk %d produced %d valid profiles.", i, length(valid_results)))
+    # An interrupted run keeps its component details. Every chunk up to 99,000 points;
+    # the whole file is rewritten, so larger grids write it at most 100 times.
+    if (i %% max(1, num_chunks %/% 50) == 0 && length(all_metadata) > 0)
+      .alderman_write_mapping(output_dir_csv, points, all_metadata, existing_files, id_col)
     rm(chunk_data, chunk_list, chunk_results, valid_results)
     gc()
   }
@@ -1180,29 +1269,7 @@ process_soils_ssurgo_alderman <- function(grid_points, output_dir_csv, output_di
     soil_helper_log(log_file, "ERROR", "SSURGO_MAIN", "SSURGO_Alderman did not generate any individual .SOL files. Check SDA access and per-point query logic.")
     stop("No soil profiles generated by SSURGO_Alderman; see per-point outcomes for missing data versus retryable errors.")
   }
-  base_mapping <- grid_df %>%
-    dplyr::transmute(
-      !!id_col := .data[[id_col]],
-      SOIL_ID = .data[[id_col]],
-      latitude = .data[[lat_col]],
-      longitude = .data[[long_col]]
-    )
-
-  if (nrow(new_mapping) > 0) {
-    final_mapping <- base_mapping %>%
-      dplyr::left_join(new_mapping, by = setNames(id_col, id_col), suffix = c("", ".new")) %>%
-      dplyr::mutate(
-        SOIL_ID = if ("SOIL_ID.new" %in% names(.)) dplyr::coalesce(.data[["SOIL_ID.new"]], SOIL_ID) else SOIL_ID,
-        latitude = if ("latitude.new" %in% names(.)) dplyr::coalesce(.data[["latitude.new"]], latitude) else latitude,
-        longitude = if ("longitude.new" %in% names(.)) dplyr::coalesce(.data[["longitude.new"]], longitude) else longitude
-      ) %>%
-      dplyr::select(dplyr::any_of(c(id_col, "SOIL_ID", "mukey", "cokey", "compname", "comppct_r", "latitude", "longitude"))) %>%
-      dplyr::distinct(.data[[id_col]], .keep_all = TRUE)
-  } else {
-    final_mapping <- base_mapping
-  }
-
-  readr::write_csv(final_mapping, output_dir_csv)
+  .alderman_write_mapping(output_dir_csv, points, all_metadata, existing_files, id_col)
   soil_helper_log(log_file, "INFO", "SSURGO_MAIN", sprintf("Wrote soil mapping CSV: %s", output_dir_csv))
   message("SSURGO Processing Complete.")
   soil_helper_log(log_file, "INFO", "SSURGO_MAIN", "SSURGO Processing Complete.")

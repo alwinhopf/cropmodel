@@ -141,6 +141,17 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
 - The engine's soil repair also updates the `.hydraulics.json` record, which named the
   hash of the file before the repair.
 - `audit_input_quality` findings of severity `warning` do not make a file invalid.
+- **(results)** SSURGO and gNATSGO no longer write a 200 cm profile when the bedrock query
+  fails (Python and R). The point is reported as a `network:` failure and retried on the next
+  run. Existing `.SOL` files are kept on resume and do not show whether their bedrock query
+  failed: delete and rebuild 200 cm profiles from runs with SDA errors.
+- SSURGO, gNATSGO and SSURGO_ALDERMAN fetch Soil Data Access answers in batches: about 15
+  requests per 1,000 points instead of 3,000 (gNATSGO still needs one SoilWeb request per
+  point). The layer averages use arrays instead of data frames. Results do not change.
+- The Python SSURGO_ALDERMAN mapping CSV has one row per point. Runs over 1,000 points appended
+  the whole grid once per 1,000 points, and keeping the first row per ID lost the component
+  details. Python and R now also keep the details of points finished in an earlier run.
+  Re-running repairs an existing file.
 
 ### Runtime
 - Model execution works on python-build-standalone interpreters (what `uv`

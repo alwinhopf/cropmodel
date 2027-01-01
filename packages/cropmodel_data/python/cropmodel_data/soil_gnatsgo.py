@@ -40,15 +40,16 @@ import requests
 from .soil_ssurgo import (
     _validate_usda_profile,
     _LAYER_RANGES,
-    _calc_layer_props,
+    _aggregate_layer,
     _failure,
-    _format_in,
+    _horizon_arrays,
     _mapunit_names,
+    _mapunit_rows,
     _saxton_rawls,
     _saxton_rawls_ssks,
-    _sda_query,
     _sda_query_result,
 )
+from .soil_sda_batch import POINTS_PER_BLOCK, blocks, mapunit_tables
 
 try:
     from tqdm import tqdm
@@ -189,7 +190,8 @@ def _process_point(args: dict):
         return None
 
     # 1. Spatial lookup → gNATSGO mukey (WCS grid).
-    res = _gnatsgo_mukey(lat, lon)
+    prefetched = args.get("prefetched")
+    res = args.get("mukey_lookup") or _gnatsgo_mukey(lat, lon)
     if not res["ok"]:
         return _failure(ID, lat, lon, f"network: gNATSGO WCS lookup failed ({res['error']})")
     mukey = res["mukey"]
@@ -198,7 +200,11 @@ def _process_point(args: dict):
     mukeys = [mukey]
 
     # 2. Bedrock depth (SDA) — identical to SSURGO.
-    bed_df = _sda_query(f"SELECT mukey, brockdepmin FROM muaggatt WHERE mukey IN {_format_in(mukeys)}")
+    bed_res = _mapunit_rows(mukeys, "bedrock", prefetched)
+    if not bed_res["ok"]:
+        # An unknown depth must not become a valid-looking 200 cm profile.
+        return _failure(ID, lat, lon, f"network: SDA bedrock query failed ({bed_res['error']})")
+    bed_df = bed_res["data"]
     bedrock_depth = 200.0
     if bed_df is not None and not bed_df.empty:
         brd = pd.to_numeric(bed_df["brockdepmin"], errors="coerce").dropna()
@@ -212,22 +218,14 @@ def _process_point(args: dict):
         valid_layers = [(0.0, bedrock_depth)]
 
     # 3. Horizon properties (SDA).
-    q_prop = (
-        "SELECT component.mukey, component.cokey, component.comppct_r, "
-        "chorizon.hzdept_r, chorizon.hzdepb_r, chorizon.claytotal_r, "
-        "chorizon.sandtotal_r, chorizon.om_r, chorizon.dbthirdbar_r, "
-        "chorizon.wfifteenbar_r, chorizon.wthirdbar_r, chorizon.wtenthbar_r, chorizon.wsatiated_r "
-        "FROM component INNER JOIN chorizon ON component.cokey = chorizon.cokey "
-        f"WHERE component.mukey IN {_format_in(mukeys)}"
-    )
-    prop_res = _sda_query_result(q_prop)
+    prop_res = _mapunit_rows(mukeys, "horizons", prefetched)
     if not prop_res["ok"]:
         return _failure(ID, lat, lon, f"network: SDA horizon query failed ({prop_res['error']})")
     props_df = prop_res["data"]
     if props_df is None or props_df.empty:
         # Either a non-soil map unit (Water/Urban/Rock) or a Raster-Soil-Survey
         # mukey that is not present in SDA. Distinguish via the mapunit table.
-        names = _mapunit_names(mukeys)
+        names = _mapunit_names(mukeys, prefetched)
         muname = "; ".join(sorted({v for v in names.values() if v and v.lower() != "nan"}))
         if not names:
             return _failure(ID, lat, lon,
@@ -236,14 +234,12 @@ def _process_point(args: dict):
         return _failure(ID, lat, lon,
                         f"no-soil: map unit has no soil horizons{suffix} — typically Water / Urban / Pits / Rock outcrop (mukey {mukey})")
 
-    for col in ["hzdept_r", "hzdepb_r", "claytotal_r", "sandtotal_r", "om_r", "dbthirdbar_r", "comppct_r"]:
-        props_df[col] = pd.to_numeric(props_df[col], errors="coerce")
-
     from .soil_hydraulics import predictor, usda_layer, usda_conductivity
     # Hydraulic aggregation
+    horizons = _horizon_arrays(props_df)
     layer_rows = []
     for (top, bot) in valid_layers:
-        agg = _calc_layer_props(props_df, top, bot)
+        agg = _aggregate_layer(horizons, top, bot)
         if agg is None:
             continue
         clay = predictor(agg["clay_pct"], 20, "clay_pct")
@@ -264,7 +260,7 @@ def _process_point(args: dict):
         })
 
     if not layer_rows:
-        names = _mapunit_names(mukeys)
+        names = _mapunit_names(mukeys, prefetched)
         muname = "; ".join(sorted({v for v in names.values() if v and v.lower() != "nan"}))
         return _failure(ID, lat, lon,
                         f"no-layers: horizon data present but no usable layers after depth filtering (bedrock {bedrock_depth:g} cm; muname {muname or 'unknown'})")
@@ -272,6 +268,23 @@ def _process_point(args: dict):
     profile_df = pd.DataFrame(layer_rows)
     _write_sol(profile_df, output_dir)
     return profile_df
+
+
+def _prefetch_block(tasks: list, workers: int) -> bool:
+    """Look up every mukey (one WCS request each), then batch the SDA tables.
+
+    A single point keeps the plain per-point queries. Returns True when no point
+    needs the network any more.
+    """
+    if len(tasks) < 2:
+        return False
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        lookups = list(pool.map(lambda t: _gnatsgo_mukey(t["lat"], t["lon"]), tasks))
+    mukeys = {r["mukey"] for r in lookups if r["ok"] and r["mukey"]}
+    tables = mapunit_tables(mukeys, _sda_query_result)
+    for task, lookup in zip(tasks, lookups):
+        task.update(mukey_lookup=lookup, prefetched=tables)
+    return mukeys <= tables["bedrock"].keys() & tables["horizons"].keys()
 
 
 # ---------------------------------------------------------------------------
@@ -346,21 +359,29 @@ def process_soils_gnatsgo(
         ]
 
         results = []
-        iter_obj = tqdm(tasks, desc=f"Chunk {chunk_i + 1}", unit="pt") if _HAS_TQDM else tasks
+        progress = tqdm(total=len(tasks), desc=f"Chunk {chunk_i + 1}", unit="pt") if _HAS_TQDM else None
 
         # WCS likes modest concurrency; cap below the SSURGO ceiling.
-        with ThreadPoolExecutor(max_workers=min(n_cores, 8)) as pool:
-            future_map = {pool.submit(_process_point, t): t["ID"] for t in tasks}
-            for fut in as_completed(future_map):
-                pid = future_map[fut]
-                try:
-                    res = fut.result()
-                    if isinstance(res, dict) and res.get("_fail"):
-                        failures.append(res)
-                    elif res is not None:
-                        results.append(res)
-                except Exception as exc:  # noqa: BLE001
-                    failures.append(_failure(str(pid), math.nan, math.nan, f"{'invalid_data' if isinstance(exc, ValueError) else 'worker_error'}: worker failed ({exc})"))
+        workers = min(n_cores, 8)
+        for block in blocks(tasks, POINTS_PER_BLOCK):
+            # Threads only help points that still wait for the network; they slow the CPU work.
+            complete = _prefetch_block(block, workers)
+            with ThreadPoolExecutor(max_workers=1 if complete else workers) as pool:
+                future_map = {pool.submit(_process_point, t): t["ID"] for t in block}
+                for fut in as_completed(future_map):
+                    pid = future_map[fut]
+                    try:
+                        res = fut.result()
+                        if isinstance(res, dict) and res.get("_fail"):
+                            failures.append(res)
+                        elif res is not None:
+                            results.append(res)
+                    except Exception as exc:  # noqa: BLE001
+                        failures.append(_failure(str(pid), math.nan, math.nan, f"{'invalid_data' if isinstance(exc, ValueError) else 'worker_error'}: worker failed ({exc})"))
+                    if progress is not None:
+                        progress.update()
+        if progress is not None:
+            progress.close()
 
         if results:
             chunk_df = pd.concat(results, ignore_index=True)

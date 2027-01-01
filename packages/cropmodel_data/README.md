@@ -610,6 +610,29 @@ These rules are the same in R and Python.
   with a 6 MB index, so on a slow connection use `download_soilgrids_cache()` instead.
   Python reads in a thread, R in one background process.
 
+## Batched Soil Data Access queries (January 2027)
+
+`process_soils_ssurgo`, `process_soils_gnatsgo` and `process_soils_ssurgo_alderman` fetch
+USDA Soil Data Access (SDA) answers for blocks of 1,000 points before building profiles:
+up to 100 points per spatial query, 500 map units or components per table query and four
+connections at a time. gNATSGO still needs one SoilWeb raster request per point. Function
+calls, files and results are unchanged.
+
+A batch only saves requests. If it fails, or may have been cut off at SDA's 100,000-row
+limit, its points run the former per-point queries, with their retries and failure
+reasons. Single-point calls, Alderman soil-name lookups and `STATSGO=TRUE` always do.
+
+A failed bedrock query is a retryable `network:` failure, never an assumed 200 cm
+profile. Map units for which SDA records no bedrock still use 200 cm.
+
+The SSURGO_ALDERMAN mapping CSV has one row per grid point. Points without a profile have
+no component details; details of points finished in an earlier run are kept.
+
+R/Python parity note: `soil_sda_batch.R` and `soil_sda_batch.py` use the same block sizes,
+queries and fallback rules. Python builds fully prefetched profiles in one thread, because
+threads slow that step; R keeps its fork or socket workers, and on macOS sends the batches
+one after another.
+
 ## Optional deterministic input repair
 
 `repair_input_quality` retains its conservative candidate-file behavior by default.

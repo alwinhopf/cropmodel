@@ -142,6 +142,23 @@ format_dssat_soil_gnatsgo <- function(profile_data, output_dir) {
 }
 
 
+.gnatsgo_lookup <- function(row, lat_col, long_col) gnatsgo_mukey_at_point(row[[lat_col]], row[[long_col]])
+
+# Look up every mukey (one WCS request each), then batch the SDA tables. A single
+# point keeps the plain per-point queries.
+.gnatsgo_prefetch <- function(rows, lat_col, long_col, cl = NULL) {
+  if (length(rows) < 2L) return(rows)
+  lookups <- pbapply::pblapply(rows, .gnatsgo_lookup, lat_col = lat_col, long_col = long_col, cl = cl)
+  lookups <- lapply(lookups, function(x) if (is.list(x)) x)  # a crashed worker: look up again
+  found <- lapply(lookups, function(x) if (isTRUE(x$ok) && !is.na(x$mukey)) x$mukey)
+  tables <- .sda_mapunit_tables(unlist(found), robust_SDA_query, cl)
+  Map(function(row, lookup, mukey) {
+    attr(row, "prefetched") <- c(list(lookup = lookup), .sda_point_answers(mukey, tables))
+    row
+  }, rows, lookups, found)
+}
+
+
 # --- Main processing function -------------------------------------------------
 # Signature mirrors process_soils_ssurgo exactly.
 process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_individual, n_cores,
@@ -190,7 +207,8 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
                                   latitude = LATv, longitude = LONv, reason = reason)
 
     # 1. gNATSGO mukey at the point (WCS grid)
-    mk <- gnatsgo_mukey_at_point(LATv, LONv)
+    pre <- attr(point_data_row, "prefetched")
+    mk <- if (is.null(pre$lookup)) gnatsgo_mukey_at_point(LATv, LONv) else pre$lookup
     if (!isTRUE(mk$ok))
       return(fail(sprintf("network: gNATSGO WCS lookup failed after retries (%s)",
                           if (is.na(mk$error)) "no detail" else mk$error)))
@@ -199,11 +217,13 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
     mukey <- mk$mukey
 
     # 2. Bedrock depth
-    q_bedrock <- sprintf("SELECT mukey, brockdepmin FROM muaggatt WHERE mukey IN %s",
-                         format_sql_func(mukey))
-    bq <- robust_SDA_query(q_bedrock)
+    bq <- .sda_mapunit_rows(pre$bedrock, .sda_bedrock_sql, format_sql_func(mukey))
+    if (!isTRUE(bq$ok))
+      # An unknown depth must not become a valid-looking 200 cm profile.
+      return(fail(sprintf("network: SDA bedrock query failed after retries (%s)",
+                          if (is.na(bq$error)) "no detail" else bq$error)))
     bedrock_depth <- 200
-    if (isTRUE(bq$ok) && !is.null(bq$data)) {
+    if (!is.null(bq$data)) {
       bd <- as.data.frame(bq$data)
       bd_vals <- suppressWarnings(as.numeric(bd$brockdepmin))
       bd_vals <- bd_vals[is.finite(bd_vals)]
@@ -226,21 +246,14 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
     }
 
     # 3. Horizon properties (SDA)
-    q_soil <- sprintf("SELECT component.mukey, component.cokey, component.comppct_r,
-                       chorizon.hzdept_r, chorizon.hzdepb_r, chorizon.claytotal_r,
-                       chorizon.sandtotal_r, chorizon.om_r, chorizon.dbthirdbar_r,
-                       chorizon.wfifteenbar_r, chorizon.wthirdbar_r, chorizon.wtenthbar_r, chorizon.wsatiated_r
-                       FROM component INNER JOIN chorizon ON component.cokey = chorizon.cokey
-                       WHERE component.mukey IN %s", format_sql_func(mukey))
-    pq <- robust_SDA_query(q_soil)
+    pq <- .sda_mapunit_rows(pre$horizons, .sda_horizon_sql, format_sql_func(mukey))
     if (!isTRUE(pq$ok))
       return(fail(sprintf("network: SDA horizon query failed after retries (%s)",
                           if (is.na(pq$error)) "no detail" else pq$error)))
     props <- as.data.frame(pq$data)
     if (nrow(props) == 0) {
       # Distinguish a non-soil unit from a Raster-Soil-Survey mukey absent in SDA.
-      nm <- robust_SDA_query(sprintf("SELECT mukey, muname FROM mapunit WHERE mukey IN %s",
-                                     format_sql_func(mukey)))
+      nm <- .sda_mapunit_rows(pre$names, .sda_mapunit_name_sql, format_sql_func(mukey))
       has_mu <- isTRUE(nm$ok) && !is.null(nm$data) && nrow(as.data.frame(nm$data)) > 0
       if (!has_mu)
         return(fail(sprintf("no-tabular: gNATSGO mukey %s not found in SDA (likely a Raster Soil Survey unit)", mukey)))
@@ -304,7 +317,11 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
     message(sprintf("  > Chunk %d/%d (Points %d - %d)", i, num_chunks, start_idx, end_idx))
     chunk_data <- points_to_process[start_idx:end_idx, ]
     chunk_list <- split(chunk_data, seq(nrow(chunk_data)))
-    chunk_results <- pbapply::pblapply(chunk_list, process_point_wrapper, cl = cl)
+    chunk_results <- list()
+    for (block in .sda_blocks(chunk_list, .sda_points_per_block)) {
+      block <- .gnatsgo_prefetch(block, lat_col, long_col, cl)
+      chunk_results <- c(chunk_results, pbapply::pblapply(block, process_point_wrapper, cl = cl))
+    }
 
     is_fail <- function(x) is.list(x) && isTRUE(x[[".fail"]])
     all_fails     <- c(all_fails, Filter(is_fail, chunk_results))
