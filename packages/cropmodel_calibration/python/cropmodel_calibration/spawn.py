@@ -255,13 +255,16 @@ def _write_batch(run_dir: Path, filex_name: str, treatments: list[int], backend:
     return write_dssbatch(run_dir, filex_name, treatments)
 
 
-def _run_native_dssat(run_dir: Path, exe: Path | str, model: str, timeout: int) -> str:
+def _run_native_dssat(run_dir: Path, exe: Path | str, model: str, timeout: int,
+                      dssat_root: Path | str | None = None) -> str:
+    from cropmodel_data.discovery import dssat_environment
     exe_str = str(exe)
     resolved_exe = shutil.which(exe_str) or str(Path(exe).resolve())
     try:
         result = subprocess.run(
             [resolved_exe, model, "B", BATCH_FILE],
             cwd=str(run_dir),
+            env={**os.environ, **dssat_environment(dssat_root)},
             timeout=timeout,
             capture_output=True,
             text=True,
@@ -283,14 +286,15 @@ def _run_native_dssat(run_dir: Path, exe: Path | str, model: str, timeout: int) 
 
 
 def _run_backend_dssat(run_dir: Path, exe: Path | str, crop: dict,
-                       backend: str, timeout: int) -> str:
+                       backend: str, timeout: int, dssat_root: Path | str | None = None) -> str:
     exe_str = str(exe)
     resolved_exe = shutil.which(exe_str) or str(Path(exe).resolve())
     if backend == "native":
-        return _run_native_dssat(run_dir, Path(resolved_exe), crop["model"], timeout)
+        return _run_native_dssat(run_dir, Path(resolved_exe), crop["model"], timeout, dssat_root)
     try:
         _, run_dssat, _ = _cropmodel_runtime_api()
-        run_dssat(str(run_dir), resolved_exe, "B", model=crop.get("model"), timeout=timeout)
+        root = {} if dssat_root is None else {"dssat_root": str(dssat_root)}
+        run_dssat(str(run_dir), resolved_exe, "B", model=crop.get("model"), timeout=timeout, **root)
     except subprocess.TimeoutExpired:
         return "timeout"
     except Exception as exc:
@@ -832,7 +836,7 @@ def spawn_and_run(
                                message=f"batch setup failed: {exc}",
                                effective_theta=effective_theta)
 
-        run_error = _run_backend_dssat(run_dir, exe_resolved, crop, backend, timeout)
+        run_error = _run_backend_dssat(run_dir, exe_resolved, crop, backend, timeout, dssat_paths["root"])
         if run_error:
             return SpawnResult(status="error", run_dir=run_dir, theta=theta,
                                message=run_error, effective_theta=effective_theta)

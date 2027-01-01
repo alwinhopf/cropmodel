@@ -272,6 +272,7 @@ def checkpoint_valid(path, meta, point):
                      and len({(r["treatment"], r["run_number"]) for r in rows}) == len(rows))
         if meta.get("binary_sha256"):
             valid = valid and record.get("binary_sha256") == meta["binary_sha256"]
+        valid = valid and record.get("dssat_settings", {}) == meta.get("dssat_settings", {})
         if valid and meta.get("save_raw_summaries"):
             raw = Path(path).parent.parent / "raw_summaries" / f"{point}.tar.gz"
             valid = raw.is_file() and sha256_file(raw) == record.get("raw_sha256")
@@ -369,6 +370,7 @@ def simulate_task(work: Path, task_id: str, meta: dict, binary: str):
         with gzip.open(str(checkpoint) + ".tmp", "wt", encoding="utf-8") as stream:
             json.dump({"fingerprint": meta["payload_fingerprint"], "cloud_schema": CLOUD_SCHEMA,
                        "point_id": task_id, "binary_sha256": meta.get("binary_sha256"),
+                       "dssat_settings": meta.get("dssat_settings", {}),
                        "raw_sha256": None, "rows": rows}, stream, allow_nan=False)
         os.replace(str(checkpoint) + ".tmp", checkpoint)
         return task_id, True, "completed"
@@ -522,6 +524,7 @@ def simulate_point(task):
         with gzip.open(str(checkpoint) + ".tmp", "wt", encoding="utf-8") as stream:
             json.dump({"fingerprint": meta["payload_fingerprint"], "cloud_schema": CLOUD_SCHEMA,
                        "point_id": point, "binary_sha256": meta.get("binary_sha256"),
+                       "dssat_settings": meta.get("dssat_settings", {}),
                        "raw_sha256": raw_hash, "rows": rows}, stream, allow_nan=False)
         os.replace(str(checkpoint) + ".tmp", checkpoint)
         return point, True, "completed"
@@ -594,9 +597,12 @@ def main():
         validate_spatial(spatial, points, require_cropland=bool(meta.get("require_cropland", True)))
     binary = str(Path(os.environ["DSSAT_CSM"]).resolve(strict=True))
     meta["binary_sha256"] = sha256_file(binary)
+    # Variables that change results of the Rust version (dssat-csm).
+    meta["dssat_settings"] = {name: os.environ[name] for name in ("DSSAT_RELEASE", "DSSAT_METHANE", "DSSAT_FMOPT")
+                              if os.environ.get(name)}
     atomic_json(work / "results" / "provenance.json", {
         "payload": json.loads((work / "payload_manifest.json").read_text(encoding="utf-8")),
-        "binary_sha256": sha256_file(binary), "cloud_schema": CLOUD_SCHEMA})
+        "binary_sha256": sha256_file(binary), "dssat_settings": meta["dssat_settings"], "cloud_schema": CLOUD_SCHEMA})
     workers = min(os.cpu_count() or 1, int(meta.get("workers", os.cpu_count() or 1)))
     outcomes = []
     with ProcessPoolExecutor(max_workers=workers) as pool:

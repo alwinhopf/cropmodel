@@ -224,6 +224,62 @@ def test_sharded_payloads_slice_weather_and_soil_and_merge(general_study, tmp_pa
         )
 
 
+def _rust_source(tmp_path):
+    rust = tmp_path / "rust"
+    for name in ("Cargo.toml", "Cargo.lock", "crates/dssat-cli/src/main.rs", "third_party/lib/Cargo.toml",
+                 "crates/x/tests/BAD.WTH", "target/release/dssat-csm", "oracle/runtime/UFGA8201.MZX"):
+        file = rust / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(name, encoding="utf-8")
+    return rust
+
+
+def test_payloads_carry_the_rust_version_only_when_asked(general_study, tmp_path):
+    _, weather, soil_file, spatial_path, source_dir, _, mzx = general_study
+    study = dict(weather_dir=weather, soil_path=soil_file, template_path=mzx, source_dir=source_dir,
+                 spatial_meta=spatial_path)
+    tasks = dict(tasks={"a": {"template_dir": "t"}}, source_dir=source_dir)
+    rust = _rust_source(tmp_path)
+    for build, options in ((builder.build_payload, study), (builder.build_tasks_payload, tasks)):
+        mapping, manifest, _ = build(**options)
+        assert not any(name.startswith(("rust_source/", "build_rust")) for name in mapping)
+        assert "dssat_rust" not in manifest["sources"]
+        mapping, manifest, _ = build(**options, rust_source_dir=rust)
+        assert {name for name in mapping if name.startswith(("rust_source/", "build_rust"))} == {
+            "build_rust.sh", "rust_source/Cargo.toml", "rust_source/Cargo.lock",
+            "rust_source/crates/dssat-cli/src/main.rs", "rust_source/crates/x/tests/BAD.WTH",
+            "rust_source/third_party/lib/Cargo.toml"}
+        assert "dssat_rust" in manifest["sources"]
+    (rust / "Cargo.lock").unlink()
+    with pytest.raises(FileNotFoundError, match="has no Cargo.lock"):
+        builder.build_payload(**study, rust_source_dir=rust)
+
+
+def test_smoke_test_payload_carries_the_rust_version(general_study, tmp_path, monkeypatch):
+    import cloud_runner
+    seen = {}
+    monkeypatch.setattr(cloud_runner, "submit_job", lambda payload, command, **kwargs: seen.update(
+        files={p.relative_to(payload).as_posix() for p in Path(payload).rglob("*") if p.is_file()}) or 0)
+    source_dir = general_study[4]
+    assert cloud_runner.run_smoke_test(source_dir=source_dir) == 0
+    assert "dssat_source/CMakeLists.txt" in seen["files"] and "build_rust.sh" not in seen["files"]
+    assert cloud_runner.run_smoke_test(source_dir=source_dir, rust_source_dir=_rust_source(tmp_path)) == 0
+    assert {"build_rust.sh", "rust_source/Cargo.toml", "dssat_source/CMakeLists.txt"} <= seen["files"]
+
+
+def test_checkpoints_are_not_reused_with_other_settings_of_the_rust_version(tmp_path):
+    import gzip
+    meta = {"run_mode": "tasks", "payload_fingerprint": "f", "treatments": [1]}
+    row = {"status": "SUCCESS", "point_id": "a", "cloud_schema": worker.CLOUD_SCHEMA}
+    record = {"fingerprint": "f", "point_id": "a", "cloud_schema": worker.CLOUD_SCHEMA, "rows": [row]}
+    path = tmp_path / "a.json.gz"
+    with gzip.open(path, "wt", encoding="utf-8") as stream:
+        json.dump(record, stream)
+    assert worker.checkpoint_valid(path, meta, "a")
+    assert worker.checkpoint_valid(path, {**meta, "dssat_settings": {}}, "a")
+    assert worker.checkpoint_valid(path, {**meta, "dssat_settings": {"DSSAT_RELEASE": "4.8.6.4"}}, "a") is None
+
+
 def test_tasks_mode_executes_and_checkpoints_runspecs(general_study, tmp_path):
     _, _, _, _, source_dir, _, _ = general_study
     tpl = tmp_path / "apsim_tpl"

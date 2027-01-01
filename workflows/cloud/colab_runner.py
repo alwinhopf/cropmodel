@@ -104,12 +104,22 @@ def run(payload, expected_sha256, work, workers, output, resume=None,
         for profile in install.glob('DSSATPRO.*48'):
             shutil.copy2(profile, work / profile.name)
         env = os.environ.copy()
-        env.update(DSSAT_WORK_DIR=str(work), DSSAT_CSM=str(binaries[0]))
+        binary = binaries[0]
+        if (work / 'rust_source' / 'Cargo.toml').is_file():
+            # Run the Rust version instead, with the data files of the DSSAT source built above.
+            bash = shutil.which('bash')
+            if not bash:
+                raise RuntimeError('Missing required bash executable')
+            built = subprocess.run([bash, str(work / 'build_rust.sh'), str(work / 'rust_source'), str(Path(tmp) / 'rust')],
+                                   check=True, stdout=subprocess.PIPE, text=True)
+            binary = Path(built.stdout.strip())
+            env['DSSAT_ROOT'] = str(install)
+        env.update(DSSAT_WORK_DIR=str(work), DSSAT_CSM=str(binary))
         (results / 'colab_run.json').write_text(json.dumps({
             'payload_sha256': expected_sha256.lower(),
             'workers': workers,
             'started_unix': started,
-            'binary_sha256': sha256(binaries[0]),
+            'binary_sha256': sha256(binary),
             'checkpoint_interval_seconds': checkpoint_interval,
         }, indent=2), encoding='utf-8')
         output.parent.mkdir(parents=True, exist_ok=True)

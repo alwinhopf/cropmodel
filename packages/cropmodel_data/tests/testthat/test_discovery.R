@@ -26,6 +26,66 @@ test_that("discovery helpers return expected paths or NULL", {
   }
 })
 
+# Environment variables for one test, without a further package.
+with_environment <- function(values, code) {
+  old <- Sys.getenv(names(values), unset = NA, names = TRUE)
+  on.exit({
+    if (any(!is.na(old))) do.call(Sys.setenv, as.list(old[!is.na(old)]))
+    Sys.unsetenv(names(old)[is.na(old)])
+  })
+  set <- values[!is.na(values)]
+  if (length(set)) do.call(Sys.setenv, as.list(set))
+  Sys.unsetenv(names(values)[is.na(values)])
+  force(code)
+}
+
+test_that("the Rust version is found after the Fortran version and has no path limits", {
+  # The same is checked in tests/test_discovery.py.
+  home <- normalizePath(tempfile("rust"), winslash = "/", mustWork = FALSE)
+  dir.create(home)
+  home <- normalizePath(home, winslash = "/")
+  on.exit(unlink(home, recursive = TRUE), add = TRUE)
+  fake <- function(name, content = "#!/bin/sh") {
+    path <- file.path(home, paste0(name, if (.Platform$OS.type == "windows") ".exe" else ""))
+    writeLines(content, path)
+    Sys.chmod(path, "0755")
+    path
+  }
+  with_environment(c(DSSAT_EXE = NA, DSSAT_HOME = NA, DSSAT_DIR = home), {
+    rust <- fake("dssat-csm")
+    expect_equal(find_dssat(), rust)
+    fortran <- fake("dscsm048")
+    expect_equal(find_dssat(), fortran)
+    expect_equal(find_dssat(rust), rust)
+  })
+  renamed <- fake("dscsm049", "usage: dssat-csm [MODEL] RUNMODE")
+  profile <- if (.Platform$OS.type == "windows") "DSSATPRO.V48" else "DSSATPRO.L48"
+  writeLines("STD // /data/my models/StandardData", file.path(home, profile))
+  expect_false(is_dssat_rust(fortran))
+  expect_match(dssat_path_issue(fortran), "first space")
+  expect_true(is_dssat_rust(renamed))
+  expect_null(dssat_path_issue(renamed))
+  expect_false(is_dssat_rust(file.path(home, "missing")))
+  expect_false(is_dssat_rust(home))
+})
+
+test_that("DSSAT environment and settings match Python", {
+  home <- tempfile("root")
+  dir.create(home)
+  home <- normalizePath(home, winslash = "/")
+  on.exit(unlink(home, recursive = TRUE), add = TRUE)
+  with_environment(c(DSSAT_RELEASE = NA, DSSAT_METHANE = NA, DSSAT_FMOPT = NA, DSSAT_ROOT = NA, DSSAT_HOME = NA), {
+    for (root in list(NULL, "", NA, home)) expect_length(dssat_environment(root), 0L)
+    expect_length(dssat_settings(), 0L)
+    dir.create(file.path(home, "Genotype"))
+    expect_equal(dssat_environment(home), c(DSSAT_ROOT = home))
+    Sys.setenv(DSSAT_RELEASE = "4.8.6.4", DSSAT_ROOT = "/other")
+    expect_equal(dssat_settings(), c(DSSAT_RELEASE = "4.8.6.4", DSSAT_ROOT = "/other"))
+    # The folder that is given to the run wins, so the other one has no effect.
+    expect_equal(dssat_settings(home), c(DSSAT_RELEASE = "4.8.6.4"))
+  })
+})
+
 test_that("DSSAT path limits match Python", {
   # The same limits are checked in tests/test_discovery.py.
   home <- tempfile("d"); run <- file.path(home, "run")

@@ -631,7 +631,9 @@ def resolve_exe(cfg: dict) -> Path:
     if explicit is not None and not cross_platform_explicit:
         return explicit
     root = resolve_dssat_root(cfg)
-    candidates = [root / "dscsm048", root / "DSCSM048.EXE", root / "dscsm048.exe"]
+    # The Rust version (dssat-csm) counts when the folder has no Fortran version.
+    candidates = [root / name for name in ("dscsm048", "DSCSM048.EXE", "dscsm048.exe",
+                                           "dssat-csm", "dssat-csm.exe")]
     discovered = next((candidate for candidate in candidates if candidate.is_file()), None)
     if discovered is not None:
         return discovered

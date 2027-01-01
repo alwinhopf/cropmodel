@@ -266,7 +266,7 @@ normalize_treatments <- function(treatments, backend = "native") {
 }
 
 # Native DSSAT subprocess. Returns "" on success, else an error/timeout message.
-.run_native_dssat <- function(run_dir, exe, model, timeout) {
+.run_native_dssat <- function(run_dir, exe, model, timeout, dssat_root = NULL) {
   exe_str <- as.character(exe)
   exe_path <- Sys.which(exe_str)
   if (!nzchar(exe_path)) {
@@ -275,6 +275,12 @@ normalize_treatments <- function(treatments, backend = "native") {
     exe_path <- unname(normalizePath(exe_path, mustWork = FALSE))
   }
   old <- setwd(run_dir); on.exit(setwd(old), add = TRUE)
+  environment <- cropmodeldata::dssat_environment(dssat_root)
+  if (length(environment)) {
+    old_root <- Sys.getenv("DSSAT_ROOT", unset = NA)
+    on.exit(if (is.na(old_root)) Sys.unsetenv("DSSAT_ROOT") else Sys.setenv(DSSAT_ROOT = old_root), add = TRUE)
+    do.call(Sys.setenv, as.list(environment))
+  }
   out <- tryCatch(
     system2(exe_path, args = c(model, "B", BATCH_FILE), stdout = TRUE, stderr = TRUE,
             timeout = timeout),
@@ -340,6 +346,8 @@ spawn_result <- function(status, run_dir, theta, plantgro = data.frame(),
       if (is.function(x)) digest::digest(list(deparse(formals(x)), deparse(body(x))), algo = "sha256") else NULL
     })
   }
+  settings <- cropmodeldata::dssat_settings(paths$root)
+  if (length(settings)) result$dssat_settings <- as.list(settings)
   result
 }
 
@@ -652,7 +660,7 @@ spawn_and_run <- function(theta, exp_id, cfg, crop, param_specs, run_root,
   treatments <- normalize_treatments(treatments, backend)
   write_dssbatch(run_dir, filex_name, treatments)
 
-  run_error <- .run_native_dssat(run_dir, exe_path, crop$model, timeout)
+  run_error <- .run_native_dssat(run_dir, exe_path, crop$model, timeout, dssat_paths$root)
   if (nzchar(run_error)) return(spawn_result("error", run_dir, theta, message = run_error))
 
   if (!file.exists(pg_path) || file.info(pg_path)$size == 0) {

@@ -7,6 +7,7 @@ import pytest
 
 from cropmodel_calibration import objective as obj
 from cropmodel_calibration.observations import SCHEMA
+from cropmodel_calibration.spawn import SpawnResult
 
 CFG = {
     "engine": {
@@ -60,6 +61,23 @@ def test_build_residuals_both_paths():
     assert len(resid) == 4
     assert set(resid["user_var"]) == {"anthesis", "grain_yield", "biomass"}
     assert "phenology" in set(resid["kind"]) and "timeseries" in set(resid["kind"])
+
+
+def test_spawn_results_are_scored_on_their_simulated_values():
+    """The real result class carries an empty ``simulated`` table for DSSAT.
+
+    The same is checked in tests/testthat/test_parity_foundation.R.
+    """
+    def run(*simulated):
+        parts = _result(*simulated)
+        return {"E1": SpawnResult("success", ".", {}, plantgro=parts.plantgro, evaluate=parts.evaluate)}
+
+    near, far = run(76.0, 1010.0, [5100.0, 8100.0]), run(90.0, 1500.0, [7000.0, 9900.0])
+    resid = obj.build_residuals(near, _obs(), CFG)
+
+    assert not resid["missing_simulation"].any()
+    assert resid.loc[resid["user_var"] == "biomass", "sim"].tolist() == [5100.0, 8100.0]
+    assert obj.score(near, _obs(), CFG).score < obj.score(far, _obs(), CFG).score
 
 
 def test_unconfigured_plantgro_columns_are_not_scored():

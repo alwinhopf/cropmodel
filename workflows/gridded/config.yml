@@ -34,7 +34,9 @@ template_dir:          ""
 
 # DSSAT executable discovery. Blank values use platform defaults and the
 # sibling ../DSSAT48 checkout when available. Environment variables DSSAT_EXE
-# and DSSAT_BASE have highest priority and are convenient for CI/HPC.
+# and DSSAT_BASE have highest priority and are convenient for CI/HPC. The program
+# can be the Fortran (dscsm048) or the Rust version (dssat-csm); dssat_base is
+# the DSSAT folder with Genotype and StandardData.
 dssat_base:            ""
 dssat_executable_name: ""
 dssat_exe_path:        ""

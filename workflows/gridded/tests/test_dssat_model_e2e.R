@@ -6,12 +6,12 @@ fixture <- file.path(root, "tests", "fixtures", "dssat_model_smoke")
 
 find_dssat_executable <- function() {
   configured <- trimws(Sys.getenv("DSSAT_EXE", ""))
-  exe_name <- if (.Platform$OS.type == "windows") "DSCSM048.EXE" else "dscsm048"
+  exe_name <- if (.Platform$OS.type == "windows") c("DSCSM048.EXE", "dssat-csm.exe") else c("dscsm048", "dssat-csm")
   candidates <- character()
   if (nzchar(configured)) candidates <- c(candidates, path.expand(configured))
   candidates <- c(candidates, file.path(dirname(root), "DSSAT48", exe_name))
   on_path <- Sys.which(exe_name)
-  if (nzchar(on_path)) candidates <- c(candidates, on_path)
+  candidates <- c(candidates, on_path[nzchar(on_path)])
   candidates <- unique(candidates)
   found <- candidates[file.exists(candidates)]
   if (length(found)) normalizePath(found[[1]], mustWork = TRUE) else ""
@@ -24,7 +24,9 @@ if (!nzchar(exe)) {
 }
 
 profiles <- file.path(dirname(exe), c("DSSATPRO.V48", "DSSATPRO.L48"))
-if (!any(file.exists(profiles))) {
+# The Rust version needs no profile: it finds the folder it lies in, or DSSAT_ROOT.
+rust <- length(grepRaw("usage: dssat-csm [MODEL]", readBin(exe, "raw", file.size(exe)), fixed = TRUE)) > 0L
+if (!rust && !any(file.exists(profiles))) {
   message("SKIP: DSSAT support profile missing next to ", exe)
   quit(status = 0)
 }

@@ -97,6 +97,10 @@ find_rscript <- function(explicit = NULL) {
 
 #' Find DSSAT CSM executable
 #'
+#' Finds the Fortran version (e.g. `dscsm048`) and its Rust version (`dssat-csm`).
+#' Where a folder or the PATH holds both, the Fortran version is used; name the
+#' other one with `explicit` or the environment variable `DSSAT_EXE`.
+#'
 #' @param explicit Optional explicit path to check first.
 #' @return Absolute path to DSSAT executable if found, NULL otherwise.
 #' @export
@@ -113,7 +117,7 @@ find_dssat <- function(explicit = NULL) {
 
   binary_names <- c("dscsm048", "dscsm048.exe", "dscsm047", "dscsm047.exe",
                     "dscsm046", "dscsm046.exe", "dscsm045", "dscsm045.exe",
-                    "dscsm", "dscsm.exe")
+                    "dscsm", "dscsm.exe", "dssat-csm", "dssat-csm.exe")
 
   for (env_key in c("DSSAT_HOME", "DSSAT_DIR")) {
     env_dir <- Sys.getenv(env_key, unset = "")
@@ -204,6 +208,53 @@ find_python <- function(explicit = NULL) {
   NULL
 }
 
+#' Tell whether a DSSAT executable is the Rust version
+#'
+#' Looks for the usage text of `dssat-csm` in the file, whatever its name; the
+#' program is not run.
+#'
+#' @param exe Path to the DSSAT executable.
+#' @return TRUE or FALSE.
+#' @export
+is_dssat_rust <- function(exe) {
+  exe <- as.character(exe)[1]
+  if (is.na(exe) || !file.exists(exe) || dir.exists(exe)) return(FALSE)
+  bytes <- tryCatch(readBin(exe, "raw", file.size(exe)), error = function(e) raw())
+  length(grepRaw("usage: dssat-csm [MODEL]", bytes, fixed = TRUE)) > 0L
+}
+
+#' Environment variables that make a DSSAT run use an installation folder
+#'
+#' The Fortran version finds its folders in the DSSATPRO file and ignores these.
+#' The Rust version needs no DSSATPRO file: it uses `DSSAT_ROOT`. Empty when `root`
+#' is no DSSAT folder (one with `Genotype`), so the program's own search applies.
+#'
+#' @param root DSSAT installation folder, or NULL.
+#' @return Named character vector.
+#' @export
+dssat_environment <- function(root) {
+  none <- stats::setNames(character(), character())
+  if (is.null(root) || !length(root) || is.na(root[1]) || !nzchar(trimws(as.character(root)[1]))) return(none)
+  folder <- normalizePath(path.expand(as.character(root)[1]), winslash = "/", mustWork = FALSE)
+  if (dir.exists(file.path(folder, "Genotype"))) c(DSSAT_ROOT = folder) else none
+}
+
+#' Environment variables in use that change results of the Rust version
+#'
+#' For provenance: `DSSAT_RELEASE`, `DSSAT_METHANE` and `DSSAT_FMOPT`, and the
+#' folders `DSSAT_ROOT` and `DSSAT_HOME` unless the run gets its folder from
+#' `root`. Unset ones are left out.
+#'
+#' @param root DSSAT installation folder that the run gets, or NULL.
+#' @return Named character vector.
+#' @export
+dssat_settings <- function(root = NULL) {
+  names <- c("DSSAT_RELEASE", "DSSAT_METHANE", "DSSAT_FMOPT")
+  if (!length(dssat_environment(root))) names <- c(names, "DSSAT_ROOT", "DSSAT_HOME")
+  values <- Sys.getenv(names, names = TRUE)
+  values[nzchar(values)]
+}
+
 #' Explain why DSSAT cannot hold an installation path
 #'
 #' DSSAT reads 80 columns per line of its DSSATPRO file. Longer folders are cut
@@ -211,13 +262,15 @@ find_python <- function(explicit = NULL) {
 #' characters behind each folder of an 80-character variable, which stops builds
 #' that check array bounds (DSSAT's own CMake build does) with an unrelated
 #' Fortran error. An installation folder of up to 51 characters avoids all of
-#' this. The file in `run_dir` counts first, then the one beside `exe`.
+#' this. The file in `run_dir` counts first, then the one beside `exe`. The Rust
+#' version has none of these limits, so there is never an issue with it.
 #'
 #' @param exe Path to the DSSAT executable.
 #' @param run_dir Optional run folder.
 #' @return A message, or NULL when no problem is found.
 #' @export
 dssat_path_issue <- function(exe, run_dir = NULL) {
+  if (is_dssat_rust(exe)) return(NULL)
   home <- dirname(normalizePath(as.character(exe)[1], winslash = "/", mustWork = FALSE))
   name <- if (.Platform$OS.type == "windows") "DSSATPRO.V48" else "DSSATPRO.L48"
   local <- !is.null(run_dir) && file.exists(file.path(run_dir, name))

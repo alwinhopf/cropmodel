@@ -115,6 +115,9 @@ the monorepo root, using an existing DSSAT installation:
 python workflows/scripts/validate_gridded.py /absolute/path/to/dscsm048 /tmp/new-grid-check --rscript /absolute/path/to/Rscript
 ```
 
+The Rust version of DSSAT (`dssat-csm`) works in the same way. When it is not in the DSSAT
+folder itself, name that folder with `DSSAT_BASE`, or `--dssat_root` in the MPI runner.
+
 Use a new, short output path because DSSAT has fixed-length path buffers. This
 validator rebuilds a committed soil mapping and repairs one missing SRAD day in a
 derived weather copy using the bounded-gap routine. Original fixtures remain
@@ -133,6 +136,8 @@ layout differs between twins. The inherited weather-by-soil sweep, analysis and
 observed-data validation launchers (run_experiment.R, analyze_experiment.R,
 validate_against_observed.R and run_all.R) remain R-only. The MPI runner is Python.
 Local one-rank and three-rank MPI execution is verified with real DSSAT.
+On 30 December 2026 the MPI runner also passed on a cloud VM with the Fortran and the Rust version:
+five ranks on two simulated nodes gave the same results as one process.
 Multi-node networking and SLURM scheduling still require a cluster.
 
 This directory is DSSAT-specific. APSIM grids use the model-neutral RunSpec/run_grid

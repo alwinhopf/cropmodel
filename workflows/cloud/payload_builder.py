@@ -101,6 +101,22 @@ def tree_files(root: Path, prefix: str):
             yield (Path(prefix) / file.relative_to(root)).as_posix(), file
 
 
+def rust_source_files(root: Path | str) -> dict[str, Path]:
+    """Archive paths of the Rust version of DSSAT: what building `dssat-csm` needs, and the build script."""
+    root = Path(root)
+    names = ("Cargo.toml", "Cargo.lock", "crates", "third_party")
+    missing = [name for name in names if not (root / name).exists()]
+    if missing:
+        raise FileNotFoundError(f"Not the source of the Rust version of DSSAT: {root} has no {', '.join(missing)}")
+    files = {"build_rust.sh": Path(__file__).resolve().parent / "build_rust.sh"}
+    for name in names:
+        if (root / name).is_dir():
+            files.update(tree_files(root / name, f"rust_source/{name}"))
+        else:
+            files[f"rust_source/{name}"] = root / name
+    return files
+
+
 def _digest_item(item: Path | bytes) -> str:
     if isinstance(item, bytes):
         return hashlib.sha256(item).hexdigest()
@@ -252,8 +268,13 @@ def build_payload(
     prior_fingerprints: Sequence[str] = (),
     study_fingerprint: str | None = None,
     resource_requirements: dict | None = None,
+    rust_source_dir: Path | str | None = None,
 ) -> tuple[dict[str, Path | bytes], dict[str, Any], dict[str, Any]]:
-    """Construct a general DSSAT cloud/Colab payload mapping, manifest, and metadata."""
+    """Construct a general DSSAT cloud/Colab payload mapping, manifest, and metadata.
+
+    With `rust_source_dir` the worker also builds the Rust version (`dssat-csm`) and
+    runs that, with the data files that the DSSAT source in `source_dir` installs.
+    """
     cloud_dir = Path(__file__).resolve().parent
     cropmodel_root = cloud_dir.parents[1]
     runtime_pkg = cropmodel_root / "packages" / "cropmodel_runtime" / "python" / "cropmodel_runtime"
@@ -374,6 +395,8 @@ def build_payload(
     quality = accept_inputs(selected_weather_files + (sorted(soil_path.glob('*.SOL')) if soil_path.is_dir() else [soil_path]))
 
     mapping: dict[str, Path | bytes] = dict(tree_files(source_dir, "dssat_source"))
+    if rust_source_dir:
+        mapping.update(rust_source_files(rust_source_dir))
     mapping.update(tree_files(runtime_pkg, "shared_runtime"))
     mapping.update({f"weather/{p.name}": p for p in selected_weather_files})
     mapping["SOIL.SOL"] = soil_content if (soil_path.is_dir() or (slice_inputs and requested_set is not None)) else soil_path
@@ -433,6 +456,8 @@ def build_payload(
             "dssat": source_revision(source_dir, allow_unversioned=allow_unversioned),
             "cropmodel": source_revision(cropmodel_root, allow_unversioned=allow_unversioned),
             "template": source_revision(templates_dir, allow_unversioned=allow_unversioned),
+            **({"dssat_rust": source_revision(Path(rust_source_dir), allow_unversioned=allow_unversioned)}
+               if rust_source_dir else {}),
         },
         "scenario": meta,
     }
@@ -450,6 +475,7 @@ def build_tasks_payload(
     verify_binary_sha256: bool = True,
     verify_fingerprint: bool = True,
     prior_fingerprints: Sequence[str] = (),
+    rust_source_dir: Path | str | None = None,
 ) -> tuple[dict[str, Path | bytes], dict[str, Any], dict[str, Any]]:
     """Build a payload for executing generic RunSpec tasks (e.g. calibration draws)."""
     cloud_dir = Path(__file__).resolve().parent
@@ -478,6 +504,8 @@ def build_tasks_payload(
         raise ValueError("At least one task is required")
 
     mapping: dict[str, Path | bytes] = dict(tree_files(source_dir, "dssat_source"))
+    if rust_source_dir:
+        mapping.update(rust_source_files(rust_source_dir))
     mapping.update(tree_files(runtime_pkg, "shared_runtime"))
     mapping.update(tree_files(runtime_pkg, "cropmodel_runtime"))
     for name in ("dssat_worker.py", "cloud_io.py", "artifact_contract.py"):
@@ -488,7 +516,7 @@ def build_tasks_payload(
             mapping.update(tree_files(Path(local_dir), archive_prefix))
 
     physical=[path for name,path in mapping.items() if isinstance(path,Path) and path.suffix.upper() in ('.WTH','.SOL')
-              and not name.startswith(('dssat_source/','shared_runtime/','cropmodel_runtime/'))]
+              and not name.startswith(('dssat_source/','rust_source/','shared_runtime/','cropmodel_runtime/'))]
     try:
         from .input_acceptance import accept_inputs
     except ImportError:
@@ -516,6 +544,8 @@ def build_tasks_payload(
         "sources": {
             "dssat": source_revision(source_dir, allow_unversioned=allow_unversioned),
             "cropmodel": source_revision(cropmodel_root, allow_unversioned=allow_unversioned),
+            **({"dssat_rust": source_revision(Path(rust_source_dir), allow_unversioned=allow_unversioned)}
+               if rust_source_dir else {}),
         },
         "scenario": meta,
     }

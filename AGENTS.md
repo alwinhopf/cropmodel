@@ -61,7 +61,8 @@ function names and behavior. Parity is a contract, not a nicety:
   (e.g. `UFJA1803.BCX`); longer base names fail with "File not found".
 - Keep the DSSAT install folder at **51 characters or fewer**. DSSAT reads 80 columns
   per line of its `DSSATPRO` file and cuts longer paths and model names off;
-  `cropmodel_data.dssat_path_issue(exe)` names the entry.
+  `cropmodel_data.dssat_path_issue(exe)` names the entry. The Rust version of DSSAT
+  (`dssat-csm`) has no such limit.
 - **`DSSBatch.V48` formatting:** The FileX path must start at column 1 (no leading
   spaces). A leading space causes Fortran `CSM.for` substring indexing crashes.
 - **Fixed-width DSSAT file formats:** `.WTH`, `.SOL`, `.CUL`, `.ECO`, `.SPE` files
@@ -83,7 +84,7 @@ function names and behavior. Parity is a contract, not a nicety:
      a DSSAT built from its public source (`validate_dssat.py` and the gridded
      `test_dssat_model_e2e.py`). Full gridded runs are verified locally.
 - **Never invoke external tools by bare names:** Centralize discovery for `Rscript`,
-  DSSAT (`dscsm048`), MPI (`mpirun`/`mpiexec`). When launching subprocesses, always
+  DSSAT (`dscsm048`, Rust `dssat-csm`), MPI (`mpirun`/`mpiexec`). When launching subprocesses, always
   pass the resolved absolute `Path` or string, never bare `'Rscript'` or `'dscsm048'`.
 - **Behavioral contract tests over source inspection:** Parity tests must verify
   runtime behavioral contracts (functions, schemas, calculations) rather than scanning

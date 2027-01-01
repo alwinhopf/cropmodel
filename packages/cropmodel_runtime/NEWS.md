@@ -1,5 +1,12 @@
 # Changelog & Versioning Conventions
 
+## Unreleased
+
+### Added
+- **Rust version of DSSAT.** `run_dssat` and `run_simulation` (R and Python) take
+  `dssat_root`, the DSSAT folder. It is passed to the program as `DSSAT_ROOT`, which
+  the Rust version reads and the Fortran version ignores. Failure messages name the log.
+
 ## [0.4.1] - 2026-08-27
 
 ### Fixed

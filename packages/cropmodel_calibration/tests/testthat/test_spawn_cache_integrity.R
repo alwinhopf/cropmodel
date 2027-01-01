@@ -25,6 +25,49 @@ test_that("spawn provenance changes for every simulation input", {
   expect_false(identical(baseline, provenance()))
 })
 
+test_that("spawn provenance tracks settings of the Rust version", {
+  # The same is checked in tests/test_spawn_provenance_integrity.py.
+  names <- c("DSSAT_RELEASE", "DSSAT_METHANE", "DSSAT_FMOPT", "DSSAT_ROOT", "DSSAT_HOME")
+  old <- Sys.getenv(names, unset = NA, names = TRUE)
+  on.exit({
+    Sys.unsetenv(names)
+    if (any(!is.na(old))) do.call(Sys.setenv, as.list(old[!is.na(old)]))
+  }, add = TRUE)
+  Sys.unsetenv(names)
+  root <- tempfile(); dir.create(root)
+  paths <- list(root = root, genotype = file.path(root, "Genotype"))
+  dir.create(paths$genotype)
+  filex <- file.path(root, "E1.MZX"); writeLines("*EXP.DETAILS", filex)
+  provenance <- function() .spawn_provenance(list(), list(code = "MZ", genotype_stem = "MZCER048"), list(), filex,
+                                            paths$genotype, paths, filex, 1L, list())
+  before <- provenance()
+  # Every run gets its folder from the config, so this variable has no effect.
+  Sys.setenv(DSSAT_ROOT = "/other")
+  expect_identical(provenance(), before)
+  Sys.setenv(DSSAT_RELEASE = "4.8.6.4")
+  expect_false(identical(provenance(), before))
+})
+
+test_that("the native run gives the Rust version its installation folder", {
+  run <- tempfile("run"); dir.create(run)
+  old <- Sys.getenv("DSSAT_ROOT", unset = NA)
+  on.exit({
+    if (is.na(old)) Sys.unsetenv("DSSAT_ROOT") else Sys.setenv(DSSAT_ROOT = old)
+    unlink(run, recursive = TRUE)
+  }, add = TRUE)
+  run <- normalizePath(run, winslash = "/")
+  windows <- .Platform$OS.type == "windows"
+  exe <- file.path(run, if (windows) "fake_dssat.bat" else "fake_dssat")
+  writeLines(if (windows) c("@echo off", "echo %DSSAT_ROOT%> root.txt") else
+    c("#!/bin/sh", "echo \"$DSSAT_ROOT\" > root.txt"), exe)
+  Sys.chmod(exe, "0755")
+  dir.create(file.path(run, "install", "Genotype"), recursive = TRUE)
+  Sys.setenv(DSSAT_ROOT = "other")
+  expect_equal(.run_native_dssat(run, exe, "CRGRO048", 10, file.path(run, "install")), "")
+  expect_equal(trimws(readLines(file.path(run, "root.txt"))), file.path(run, "install"))
+  expect_equal(Sys.getenv("DSSAT_ROOT"), "other")
+})
+
 test_that("spawn cache requires successful complete output and matching manifest", {
   root <- tempfile(); dir.create(root)
   paths <- list(root = root, soil = file.path(root, "Soil"),

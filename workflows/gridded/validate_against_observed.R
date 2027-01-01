@@ -38,7 +38,10 @@ PROJECT_ROOT <- normalizePath(PROJECT_ROOT, mustWork = FALSE)
 setwd(PROJECT_ROOT)
 
 DSSAT_DIR   <- normalizePath(file.path(PROJECT_ROOT, "..", "DSSAT48"), mustWork = FALSE)
-DSSAT_EXE   <- Sys.getenv("DSSAT_EXE", unset = file.path(DSSAT_DIR, "dscsm048"))
+.dssat_exe  <- file.path(DSSAT_DIR, c("dscsm048", "DSCSM048.EXE", "dssat-csm", "dssat-csm.exe"))
+DSSAT_EXE   <- Sys.getenv("DSSAT_EXE", unset = c(.dssat_exe[file.exists(.dssat_exe)], .dssat_exe[1])[1])
+# The Rust version (dssat-csm) uses this folder; the Fortran version reads its DSSATPRO file.
+if (dir.exists(file.path(DSSAT_DIR, "Genotype"))) Sys.setenv(DSSAT_ROOT = DSSAT_DIR)
 CROP_DIR    <- file.path(DSSAT_DIR, "Maize")
 CROP_EXT    <- "MZ"                       # MZX experiment / MZA observed
 OUT_DIR     <- file.path(PROJECT_ROOT, "validation")

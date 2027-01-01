@@ -38,7 +38,7 @@ the root packages also export the shared `LAT_COLUMN`, `LONG_COLUMN`, and
 | `extend_weather_repeat_single_ignore_partial` | Extend a `.WTH` file to a target end year by repeating a complete reference year (month-day matched, leap-aware), preserving `YYDDD`/`YYYYDDD` format. |
 | `normalize_treatment_list` | Normalize contiguous or explicit treatment selections into ordered, deduplicated positive integers. |
 | `write_dssbatch` / `write_dssbatch_sequence` | Write DSSAT `DSSBatch.V48` files with the FileX field starting in column 1. |
-| `run_dssat` | Spawn DSSAT with stdout/stderr logging and non-zero exit handling; supports optional crop-model argument for custom builds. |
+| `run_dssat` | Spawn DSSAT with stdout/stderr logging and non-zero exit handling; supports optional crop-model argument for custom builds. `dssat_root` names the DSSAT folder for the Rust version. |
 | `run_simulation` | Build a per-point DSSAT run folder, write `DSSBatch.V48`, spawn `dscsm048`, parse `summary.csv` (+ `soilorg`/`soilni`/`soilwat` supplements) into a tidy results frame. |
 
 ### Output parsers (`output_parser.py` / `parser.R`)
@@ -97,7 +97,22 @@ Per [`CONVENTIONS.md`](CONVENTIONS.md) §6, the engine:
 - **Writes the FileX field starting at column 1** in `DSSBatch.V48` — a leading space makes
   `CSM.for` compute a negative substring index and crash (`Substring out of bounds`).
 - **Uses explicit UTF-8** for engine-owned text I/O and emits LF line endings.
-- **Resolves the executable dynamically** (`dscsm048` / `dscsm048.exe`) and never invokes a shell.
+- **Resolves the executable dynamically** (`dscsm048`, then the Rust version `dssat-csm`; `.exe` on
+  Windows) and never invokes a shell.
+
+### Fortran and Rust versions of DSSAT
+
+The engine runs both versions with the same batch files and arguments. The differences:
+
+| | Fortran `dscsm048` | Rust `dssat-csm` |
+|---|---|---|
+| DSSAT folder | `DSSATPRO` file | `DSSAT_ROOT` (set from `dssat_root`), then the `DSSATPRO` file |
+| Folder length | at most 51 characters | no limit |
+| Release | that of the program | `DSSAT_RELEASE`, 4.8.6.7 by default |
+
+Set `DSSAT_RELEASE` to the release of the Fortran version when results are compared, for example
+`4.8.6.4`. Settings of the Rust version are recorded in provenance and separate cached results.
+The Rust version stops on model options it does not support; it does not fall back to others.
 
 ## Install
 

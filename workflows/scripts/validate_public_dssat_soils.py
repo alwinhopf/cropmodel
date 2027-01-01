@@ -123,7 +123,7 @@ def run(installation, output):
     installation=installation.resolve()
     output=output.resolve()
     output.mkdir(parents=True,exist_ok=True)
-    executable=find_dssat(installation/"dscsm048.exe")
+    executable=find_dssat(installation/"dscsm048.exe") or find_dssat(installation/"dssat-csm.exe")
     if not executable or not (installation/"DSSATPRO.v48").exists():
         raise ValueError("Provide a Windows DSSAT48 installation with DSSATPRO.v48")
     cache=output/"public"

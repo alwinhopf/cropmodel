@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from cropmodel_data.discovery import is_dssat_rust
+
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
@@ -18,7 +20,8 @@ FIXTURE = ROOT / "tests" / "fixtures" / "dssat_model_smoke"
 
 def _find_dssat_executable():
     configured = os.getenv("DSSAT_EXE", "").strip()
-    names = ["DSCSM048.EXE"] if platform.system() == "Windows" else ["dscsm048"]
+    windows = platform.system() == "Windows"
+    names = ["DSCSM048.EXE", "dssat-csm.exe"] if windows else ["dscsm048", "dssat-csm"]
     candidates = [Path(configured).expanduser()] if configured else []
     candidates.extend(ROOT.parent.joinpath("DSSAT48", name) for name in names)
     for name in names:
@@ -38,7 +41,8 @@ def test_one_point_real_dssat_run(tmp_path):
         pytest.skip("verified DSSAT executable not installed; set DSSAT_EXE")
 
     profile_names = ("DSSATPRO.V48", "DSSATPRO.L48")
-    if not any((executable.parent / name).is_file() for name in profile_names):
+    # The Rust version needs no profile: it finds the folder it lies in, or DSSAT_ROOT.
+    if not is_dssat_rust(executable) and not any((executable.parent / name).is_file() for name in profile_names):
         pytest.skip(f"DSSAT support profile missing next to {executable}")
 
     run_dir = tmp_path / "point"

@@ -454,7 +454,7 @@ so the many θ-spawns never trigger cold-download races on the same site.
      PLDP in *PLANTING; SH2O/SNO3/SNH4/ICRES in *INITIAL CONDITIONS)
    - `soil` → `.SOL` (`modify_soil_sol` + layer multipliers)
    - `weather` → `.WTH` (`add_weather_noise` generalized to T/rain offsets)
-4. Write `DSSBatch.V48` and invoke `dscsm048`. `execution.backend: native` uses
+4. Write `DSSBatch.V48` and invoke `dscsm048` (or the Rust version, `dssat-csm`). `execution.backend: native` uses
    the local fallback; `execution.backend: cropmodel_runtime` delegates batch writing
    and spawning to the shared engine executor.
 5. Parse outputs: `Summary.OUT` / `PlantGro.OUT` / `Evaluate.OUT` through

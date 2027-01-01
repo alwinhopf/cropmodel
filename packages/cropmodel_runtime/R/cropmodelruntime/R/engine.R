@@ -709,11 +709,14 @@ normalize_treatment_list <- function(treatment_start, treatment_end,
 #' Run DSSAT with captured stdout/stderr and fail-loud exit handling
 #'
 #' Mirrors Python `run_dssat`. `model` is optional for DSSAT builds that expect
-#' calls such as `dscsm048 CRGRO048 B DSSBatch.V48`.
+#' calls such as `dscsm048 CRGRO048 B DSSBatch.V48`. `dssat_root` is the
+#' installation folder. The Rust version (`dssat-csm`) uses it for Genotype,
+#' StandardData, Soil and Weather; the Fortran version takes these folders from
+#' its DSSATPRO file.
 #'
 #' @export
 run_dssat <- function(run_dir, exe, run_mode_flag = "A", filex = "",
-                      model = NULL, timeout = 0) {
+                      model = NULL, timeout = 0, dssat_root = NULL) {
   arg <- if (run_mode_flag %in% c("B", "Q", "N", "S")) {
     "DSSBatch.V48"
   } else if (!is.null(filex) && nzchar(filex)) {
@@ -757,6 +760,13 @@ run_dssat <- function(run_dir, exe, run_mode_flag = "A", filex = "",
   old_wd <- getwd()
   setwd(run_dir)
   on.exit(setwd(old_wd), add = TRUE)
+
+  environment <- if (is.null(dssat_root)) character() else cropmodeldata::dssat_environment(dssat_root)
+  if (length(environment)) {
+    old_root <- Sys.getenv("DSSAT_ROOT", unset = NA)
+    on.exit(if (is.na(old_root)) Sys.unsetenv("DSSAT_ROOT") else Sys.setenv(DSSAT_ROOT = old_root), add = TRUE)
+    do.call(Sys.setenv, as.list(environment))
+  }
 
   out_file <- sprintf("dssat_%s_stdout_stderr.log", run_mode_flag)
   output <- tryCatch(
@@ -806,7 +816,8 @@ run_simulation <- function(ID,
                            points_df = NULL,
                            treatment_list = NULL,
                            treatments = NULL,
-                           timeout = 0) {
+                           timeout = 0,
+                           dssat_root = NULL) {
   old_dssat_option <- getOption("DSSAT.CSM")
   options(DSSAT.CSM = dssat_exe_path)
   on.exit(options(DSSAT.CSM = old_dssat_option), add = TRUE)
@@ -1010,7 +1021,7 @@ run_simulation <- function(ID,
       batch_file_path <- file.path(getwd(), 'DSSBatch.V48')
       write_dssbatch(experiment_file, trt_vec, batch_file_path, run_mode = "experiment")
       clean_prior_outputs()
-      run_dssat(".", dssat_exe_path, "B", timeout = timeout)
+      run_dssat(".", dssat_exe_path, "B", timeout = timeout, dssat_root = dssat_root)
 
       if (!file.exists('summary.csv')) {
         has_summary_out <- file.exists("Summary.OUT")
@@ -1036,9 +1047,10 @@ run_simulation <- function(ID,
         batch_file_path <- file.path(getwd(), 'DSSBatch.V48')
         write_dssbatch_sequence(experiment_file, trt, sequence_start, sequence_end, batch_file_path)
         clean_prior_outputs()
-        run_dssat(".", dssat_exe_path, "Q", timeout = timeout)
+        run_dssat(".", dssat_exe_path, "Q", timeout = timeout, dssat_root = dssat_root)
         if (!file.exists('summary.csv')) {
-          stop(sprintf("trt %d: DSSAT produced no summary.csv", trt), call. = FALSE)
+          stop(sprintf(paste("trt %d: DSSAT produced no summary.csv (FMOPT must be 'C'; see ERROR.OUT,",
+                             "WARNING.OUT and dssat_Q_stdout_stderr.log)."), trt), call. = FALSE)
         }
         summary <- read_supp_file('summary.csv')
         if (!is.null(summary) && nrow(summary) > 0) {

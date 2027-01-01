@@ -14,7 +14,8 @@ from typing import Optional, Union
 
 PathLike = Union[str, os.PathLike]
 
-__all__ = ["find_rscript", "find_dssat", "find_mpi_runner", "dssat_path_issue"]
+__all__ = ["find_rscript", "find_dssat", "find_mpi_runner", "dssat_path_issue",
+           "is_dssat_rust", "dssat_environment", "dssat_settings"]
 
 
 def _is_executable_file(path: str) -> bool:
@@ -117,11 +118,15 @@ def find_rscript(explicit: Optional[PathLike] = None) -> Optional[str]:
 def find_dssat(explicit: Optional[PathLike] = None) -> Optional[str]:
     """Find the DSSAT CSM executable (e.g. dscsm048), returning an absolute path or None.
 
+    Finds the Fortran version and its Rust version (`dssat-csm`). Where a folder
+    or the PATH holds both, the Fortran version is used; name the other one with
+    `explicit` or `DSSAT_EXE`.
+
     Search order:
     1. `explicit` argument (if supplied).
     2. `DSSAT_EXE` environment variable.
     3. `DSSAT_HOME` or `DSSAT_DIR` environment variables combined with binary names.
-    4. PATH search for standard versioned and unversioned names (`dscsm048`, `dscsm047`, `dscsm`).
+    4. PATH search for standard versioned and unversioned names (`dscsm048`, `dscsm047`, `dscsm`), then `dssat-csm`.
     5. Common DSSAT install paths (/opt/dssat48, C:/DSSAT48, etc.).
     """
     if explicit is not None and os.fspath(explicit).strip():
@@ -139,6 +144,7 @@ def find_dssat(explicit: Optional[PathLike] = None) -> Optional[str]:
         "dscsm046", "dscsm046.exe",
         "dscsm045", "dscsm045.exe",
         "dscsm", "dscsm.exe",
+        "dssat-csm", "dssat-csm.exe",
     ]
 
     for env_dir_key in ("DSSAT_HOME", "DSSAT_DIR"):
@@ -207,6 +213,42 @@ def find_mpi_runner(explicit: Optional[PathLike] = None) -> Optional[str]:
     return None
 
 
+def is_dssat_rust(exe: PathLike) -> bool:
+    """Tell whether a DSSAT executable is the Rust version, whatever its file name.
+
+    Looks for the usage text of `dssat-csm` in the file; the program is not run.
+    """
+    try:
+        return b"usage: dssat-csm [MODEL]" in Path(exe).read_bytes()
+    except OSError:
+        return False
+
+
+def dssat_environment(root: Optional[PathLike]) -> dict[str, str]:
+    """Environment variables that make a DSSAT run use the installation folder `root`.
+
+    The Fortran version finds its folders in the DSSATPRO file and ignores these.
+    The Rust version needs no DSSATPRO file: it uses `DSSAT_ROOT`. Empty when `root`
+    is no DSSAT folder (one with `Genotype`), so the program's own search applies.
+    """
+    if root is None or not os.fspath(root).strip():
+        return {}
+    folder = os.path.abspath(os.path.expanduser(os.fspath(root)))
+    return {"DSSAT_ROOT": folder} if os.path.isdir(os.path.join(folder, "Genotype")) else {}
+
+
+def dssat_settings(root: Optional[PathLike] = None) -> dict[str, str]:
+    """The environment variables in use that change results of the Rust version, for provenance.
+
+    `DSSAT_RELEASE`, `DSSAT_METHANE` and `DSSAT_FMOPT`, and the folders `DSSAT_ROOT`
+    and `DSSAT_HOME` unless the run gets its folder from `root`. Unset ones are left out.
+    """
+    names = ["DSSAT_RELEASE", "DSSAT_METHANE", "DSSAT_FMOPT"]
+    if not dssat_environment(root):
+        names += ["DSSAT_ROOT", "DSSAT_HOME"]
+    return {name: os.environ[name] for name in names if os.environ.get(name)}
+
+
 def dssat_path_issue(exe: PathLike, run_dir: Optional[PathLike] = None) -> Optional[str]:
     """Explain why DSSAT cannot hold an installation path, or return None.
 
@@ -215,8 +257,11 @@ def dssat_path_issue(exe: PathLike, run_dir: Optional[PathLike] = None) -> Optio
     characters behind each folder of an 80-character variable, which stops builds
     that check array bounds (DSSAT's own CMake build does) with an unrelated
     Fortran error. An installation folder of up to 51 characters avoids all of
-    this. The file in `run_dir` counts first, then the one beside `exe`.
+    this. The file in `run_dir` counts first, then the one beside `exe`. The Rust
+    version has none of these limits, so there is never an issue with it.
     """
+    if is_dssat_rust(exe):
+        return None
     home = os.path.dirname(os.path.abspath(os.fspath(exe)))
     name = "DSSATPRO.V48" if sys.platform == "win32" else "DSSATPRO.L48"
     local = run_dir is not None and os.path.isfile(os.path.join(os.fspath(run_dir), name))

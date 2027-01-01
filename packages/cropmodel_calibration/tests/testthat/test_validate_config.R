@@ -55,10 +55,22 @@ test_that("portable DSSAT path resolution uses a canonical executable name", {
   skip_if_not(file.exists(cfg_path), "config_hemp.yaml not found")
   cfg <- load_config(cfg_path, validate = FALSE)
   exe <- resolve_exe(cfg)
-  expect_true(tolower(basename(exe)) %in% c("dscsm048", "dscsm048.exe"))
+  expect_true(tolower(basename(exe)) %in% c("dscsm048", "dscsm048.exe", "dssat-csm", "dssat-csm.exe"))
   if (file.exists(exe)) {
     expect_true(dir.exists(resolve_dssat_paths(cfg)$genotype))
   }
+})
+
+test_that("the Rust version is found after the Fortran version", {
+  # The same is checked in tests/test_config.py.
+  root <- tempfile("dssat"); dir.create(root)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  found <- function() basename(resolve_exe(list(calibrator = list(dssat_dir = root))))
+  expect_equal(found(), "dscsm048")
+  writeLines("rust", file.path(root, "dssat-csm.exe"))
+  expect_equal(found(), "dssat-csm.exe")
+  writeLines("fortran", file.path(root, "dscsm048"))
+  expect_equal(found(), "dscsm048")
 })
 
 test_that("DSSAT path resolution retains custom name when native discovery fails", {

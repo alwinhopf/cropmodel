@@ -16,8 +16,10 @@ def test_current_workspace_hemp_spawn_selected_treatment(tmp_path):
     dssat_root = Path(os.environ.get("DSSATCAL_DSSAT_DIR") or repo.parents[2] / "DSSAT48")
     hemp_dir = dssat_root / "Hemp"
     experiment = "UFCI2101"
+    names = ("dscsm048", "DSCSM048.EXE", "dssat-csm", "dssat-csm.exe")
+    dssat_exe = next((dssat_root / name for name in names if (dssat_root / name).is_file()), dssat_root / names[0])
     required = [
-        dssat_root / "dscsm048",
+        dssat_exe,
         hemp_dir / f"{experiment}.HMX",
         dssat_root / "Genotype" / "HMGRO048.CUL",
     ]
@@ -26,7 +28,7 @@ def test_current_workspace_hemp_spawn_selected_treatment(tmp_path):
 
     cfg = load_config(repo / "config_hemp.yaml", validate=False)
     cfg["calibrator"]["dssat_dir"] = str(dssat_root)
-    cfg["calibrator"]["dssat_exe"] = str(dssat_root / "dscsm048")
+    cfg["calibrator"]["dssat_exe"] = str(dssat_exe)
     cfg["source"]["hemp_dir"] = str(hemp_dir)
     cfg["experiments"] = [experiment]
     crop = crop_for(cfg, "HM")

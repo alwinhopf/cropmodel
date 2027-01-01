@@ -6,15 +6,15 @@
 # the sibling workspace DSSAT48 install. It never modifies that installation.
 
 source_package <- function() {
-  r_files <- list.files("R", pattern = "[.]R$", full.names = TRUE)
+  r_files <- list.files("R/cropmodelcalibration/R", pattern = "[.]R$", full.names = TRUE)
+  if (!length(r_files)) stop("Run this script from packages/cropmodel_calibration")
   invisible(lapply(r_files, function(f) sys.source(f, envir = globalenv())))
 }
 
 workspace_root <- normalizePath("..", winslash = "/", mustWork = FALSE)
 DSSAT_ROOT <- Sys.getenv("DSSATCAL_DSSAT_DIR", file.path(workspace_root, "DSSAT48"))
 HEMP_DIR <- Sys.getenv("DSSATCAL_HEMP_DIR", file.path(DSSAT_ROOT, "Hemp"))
-default_exe <- c(file.path(DSSAT_ROOT, "dscsm048"),
-                 file.path(DSSAT_ROOT, "DSCSM048.EXE"))
+default_exe <- file.path(DSSAT_ROOT, c("dscsm048", "DSCSM048.EXE", "dssat-csm", "dssat-csm.exe"))
 default_exe <- default_exe[file.exists(default_exe)][1]
 if (is.na(default_exe)) default_exe <- file.path(DSSAT_ROOT, "dscsm048")
 DSSAT_EXE <- Sys.getenv("DSSATCAL_DSSAT_EXE", default_exe)
@@ -146,6 +146,11 @@ cat(sprintf("EVAL best_sample_id=%d best_score=%.6f\n",
 
 if (any(!is.finite(design$score))) stop("Non-finite score in R pooled DSSAT evaluation")
 if (any(as.integer(design$n_obs) <= 0L)) stop("No matched observations in R pooled DSSAT evaluation")
+# The samples differ in growth and phenology parameters, so equal scores mean that
+# the simulated values did not reach the objective.
+if (length(unique(signif(as.numeric(design$score), 10))) < 2L) {
+  stop("All parameter sets got the same score in R pooled DSSAT evaluation")
+}
 
 parallel_samples <- samples[1:3, , drop = FALSE]
 parallel_runs <- list()

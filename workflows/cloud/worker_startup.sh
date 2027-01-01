@@ -127,8 +127,15 @@ cmake -S /tmp/dssat_source -B /tmp/cropmodel-build \
 cmake --build /tmp/cropmodel-build --parallel "$(nproc)" --target install
 rm -rf /tmp/dssat_source /tmp/cropmodel-build
 DSSAT_CSM=$(find /opt/dssat -name 'dscsm*' -type f -executable | head -n 1)
-export DSSAT_CSM
 [ -n "$DSSAT_CSM" ]
+if [ -f "$WORK_DIR/rust_source/Cargo.toml" ]; then
+    # Run the Rust version instead, with the data files of the DSSAT source built above.
+    mv "$WORK_DIR/rust_source" /tmp/rust_source
+    DSSAT_CSM=$(bash "$WORK_DIR/build_rust.sh" /tmp/rust_source /opt/dssat-rust)
+    export DSSAT_ROOT=/opt/dssat
+    rm -rf /tmp/rust_source
+fi
+export DSSAT_CSM
 for file in /opt/dssat/DSSATPRO.*48; do [ ! -f "$file" ] || cp "$file" "$WORK_DIR/"; done
 if [ -d /opt/dssat/Genotype ]; then
     cp -n /opt/dssat/Genotype/* "$WORK_DIR/" 2>/dev/null || true
@@ -138,6 +145,7 @@ if [ -d /opt/dssat/StandardData ]; then
 fi
 dpkg-query -W > "$WORK_DIR/results/system_packages.txt"
 gfortran --version > "$WORK_DIR/results/compiler.txt"
+[ ! -f /opt/dssat-rust/rustc.txt ] || cat /opt/dssat-rust/rustc.txt >> "$WORK_DIR/results/compiler.txt"
 sha256sum "$DSSAT_CSM" > "$WORK_DIR/results/binary.sha256"
 fi
 if [ "$WAIT_CONTROLLER" = true ]; then

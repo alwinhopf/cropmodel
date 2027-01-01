@@ -25,7 +25,10 @@ RUN_DIRS=(
 SUMMARY_DIR="${SUMMARY_DIR:-$PWD/results}"
 
 # DSSAT executable (either put dscsm048 on your PATH, set DSSAT_EXE env var, or hardcode here)
+# The Rust version (dssat-csm) works as well.
 DSSAT_EXE="${DSSAT_EXE:-/path/to/dscsm048}"
+# DSSAT installation folder, needed by the Rust version only, unless it lies in that folder
+DSSAT_ROOT="${DSSAT_ROOT:-}"
 
 # Cleanup behavior for point folders: always | success | never
 CLEANUP_MODE="${CLEANUP_MODE:-always}"
@@ -98,6 +101,7 @@ for RUN_DIR in "${RUN_DIRS[@]}"; do
     --base_dir "$RUN_DIR" \
     --summary_dir "$SUMMARY_DIR" \
     --exe_path "$DSSAT_EXE" \
+    --dssat_root "$DSSAT_ROOT" \
     --cleanup_mode "$CLEANUP_MODE" \
     --scratch_dir "$SCRATCH_DIR" \
     --merge_mode "$MERGE_MODE" \

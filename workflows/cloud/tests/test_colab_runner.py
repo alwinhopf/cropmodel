@@ -21,11 +21,12 @@ import cloud_io
 import colab_runner
 
 
-def _make_valid_payload(tmp_path: Path) -> tuple[Path, str]:
+def _make_valid_payload(tmp_path: Path, more: dict | None = None) -> tuple[Path, str]:
     files = {
         "dssat_source/CMakeLists.txt": b"cmake_minimum_required(VERSION 3.16)\n",
         "cloud_io.py": (CLOUD / "cloud_io.py").read_bytes(),
         "dssat_worker.py": b"import os, pathlib\n(pathlib.Path(os.environ['DSSAT_WORK_DIR']) / 'results' / 'worker_ok.txt').write_text('ok')\n",
+        **(more or {}),
     }
     manifest = {
         "files": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
@@ -110,6 +111,37 @@ def test_colab_build_tools_preflight_and_install(monkeypatch):
     monkeypatch.setattr(colab_runner.subprocess, "run", run_and_mark)
     colab_runner.ensure_build_tools(install_deps=True)
     assert any("gfortran" in c for c in calls)
+
+
+def test_colab_runs_the_rust_version_of_a_payload_with_its_source(tmp_path, monkeypatch):
+    payload, digest = _make_valid_payload(tmp_path, {"rust_source/Cargo.toml": b"", "build_rust.sh": b""})
+    monkeypatch.setattr(colab_runner.shutil, "which", lambda tool: f"/usr/bin/{tool}")
+    monkeypatch.setattr(colab_runner.os, "access", lambda p, mode: True)
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        name = Path(cmd[0]).name
+        if name == "cmake" and "--build" in cmd:
+            seen["install"] = Path(cmd[2]).parent / "install"
+            (seen["install"] / "bin").mkdir(parents=True)
+            (seen["install"] / "bin" / "dscsm048").write_bytes(b"fortran")
+        elif name == "bash":
+            assert [Path(c).name for c in cmd[1:3]] == ["build_rust.sh", "rust_source"]
+            program = Path(cmd[3]) / "dssat-csm"
+            program.parent.mkdir()
+            program.write_bytes(b"rust")
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"{program}\n")
+        elif name != "cmake":
+            seen["env"] = kwargs["env"]
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(colab_runner.subprocess, "run", fake_run)
+    work = tmp_path / "work"
+    assert colab_runner.run(payload, digest, work, workers=1, output=tmp_path / "out.tar.gz", checkpoint_interval=0) == 0
+    assert Path(seen["env"]["DSSAT_CSM"]).name == "dssat-csm"
+    assert seen["env"]["DSSAT_ROOT"] == str(seen["install"])
+    record = json.loads((work / "results" / "colab_run.json").read_text(encoding="utf-8"))
+    assert record["binary_sha256"] == hashlib.sha256(b"rust").hexdigest()
 
 
 def test_colab_run_periodic_export_and_resume_reuses_work_dir(tmp_path, monkeypatch):

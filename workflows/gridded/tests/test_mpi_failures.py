@@ -30,10 +30,12 @@ def test_model_timeout_becomes_worker_diagnostic(runner, monkeypatch, tmp_path):
     monkeypatch.setattr(runner, 'write_dssbatch_file', lambda *args: None)
     def expire(command, **kwargs):
         assert kwargs['timeout'] == .25
+        assert kwargs['env'] == {'DSSAT_ROOT': '/dssat'}
         raise subprocess.TimeoutExpired(command, .25)
     monkeypatch.setattr(runner.subprocess, 'run', expire)
     cfg = dict(run_mode='experiment', executable_path='/resolved/model',
-               control_file_name='DSSBatch.V48', cleanup_mode='never', timeout=.25)
+               control_file_name='DSSBatch.V48', cleanup_mode='never', timeout=.25,
+               environment={'DSSAT_ROOT': '/dssat'})
     _, _, rows, error = runner.run_dssat_simulation_orchestrator(str(tmp_path),'00000001',1,cfg)
     assert rows is None
     assert 'timed out' in error

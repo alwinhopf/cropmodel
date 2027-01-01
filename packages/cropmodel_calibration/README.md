@@ -126,6 +126,11 @@ Tests against a real DSSAT install need `DSSAT_TEST_HEMP_DIR`, `DSSATCAL_HEMP_DI
 `DSSATPRO` file must exist. Keep the install folder at 51 characters or fewer, because
 DSSAT cuts long paths off; `cropmodel_data.dssat_path_issue(exe)` checks an installation.
 
+`calibrator.dssat_exe` can name the Rust version of DSSAT (`dssat-csm`). Without a name the
+Fortran version is used first, then the Rust version. `calibrator.dssat_dir` is passed on as
+its DSSAT folder, and the length limit does not apply. Cached runs are not shared between the
+two versions, or between values of `DSSAT_RELEASE`.
+
 ## Implementation ownership
 
 The DSSAT implementations were migrated under cropmodel names on 5 October 2026,

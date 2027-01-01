@@ -132,6 +132,35 @@ test_that("file helpers match the Python public surface", {
                "No sequence treatment row")
 })
 
+test_that("a DSSAT run gives the Rust version its installation folder", {
+  # The same is checked in tests/test_treatment_selection.py.
+  skip_if_not_installed("cropmodeldata")
+  run <- tempfile("run"); dir.create(run)
+  old <- Sys.getenv("DSSAT_ROOT", unset = NA)
+  on.exit({
+    if (is.na(old)) Sys.unsetenv("DSSAT_ROOT") else Sys.setenv(DSSAT_ROOT = old)
+    unlink(run, recursive = TRUE)
+  }, add = TRUE)
+  run <- normalizePath(run, winslash = "/")
+  windows <- .Platform$OS.type == "windows"
+  exe <- file.path(run, if (windows) "fake_dssat.bat" else "fake_dssat")
+  writeLines(if (windows) c("@echo off", "echo %DSSAT_ROOT%> root.txt") else
+    c("#!/bin/sh", "echo \"$DSSAT_ROOT\" > root.txt"), exe)
+  Sys.chmod(exe, "0755")
+  install <- file.path(run, "my dssat")
+  dir.create(file.path(install, "Genotype"), recursive = TRUE)
+  Sys.setenv(DSSAT_ROOT = "other")
+  seen <- function(...) {
+    run_dssat(run, exe, "B", ...)
+    trimws(readLines(file.path(run, "root.txt")))
+  }
+  expect_equal(seen(dssat_root = install), install)
+  expect_equal(Sys.getenv("DSSAT_ROOT"), "other")
+  # Without a folder, or with one that is no DSSAT installation, the environment stays.
+  expect_equal(seen(), "other")
+  expect_equal(seen(dssat_root = run), "other")
+})
+
 test_that("a failed DSSAT run names an installation path that is too long", {
   skip_on_os("windows")
   skip_if_not_installed("cropmodeldata")

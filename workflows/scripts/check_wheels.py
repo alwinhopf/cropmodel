@@ -61,7 +61,7 @@ for module in ('study_workflow', 'cloud_io', 'job_controller', 'payload_builder'
     loaded = importlib.import_module('cropmodel_cloud.' + module)
     assert pathlib.Path(loaded.__file__).is_relative_to(root)
 for name in (
-    'worker_startup.sh', 'worker_shutdown.sh', 'orchestrator_startup.sh', 'orchestrator_shutdown.sh',
+    'build_rust.sh', 'worker_startup.sh', 'worker_shutdown.sh', 'orchestrator_startup.sh', 'orchestrator_shutdown.sh',
     'oci_worker_startup.sh', 'oci_worker_shutdown.sh', 'oci_orchestrator_startup.sh', 'oci_orchestrator_shutdown.sh',
 ):
     assert (root / 'cropmodel_cloud' / name).is_file(), name
