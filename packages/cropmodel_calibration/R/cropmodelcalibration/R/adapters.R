@@ -246,7 +246,10 @@ parse_apsim_reports <- function(run_dir, candidate_stem, cfg, exp_id, units = NU
   for (block in .apsim_report_blocks(cfg)) {
     table <- as.character(.cfg_get(block, "table", .cfg_get(block, "name", "Report")))
     kind <- tolower(as.character(.cfg_get(block, "kind", "timeseries")))
-    frame <- .read_apsim_report(run_dir, candidate_stem, table)
+    frame <- if (isTRUE(block[["optional"]])) {
+      tryCatch(.read_apsim_report(run_dir, candidate_stem, table), error = function(e) NULL)
+    } else .read_apsim_report(run_dir, candidate_stem, table)
+    if (is.null(frame)) next
     outputs[[table]] <- frame
     date_col <- as.character(.cfg_get(block, "date_column", "Date"))
     treatment_col <- .cfg_get(block, "treatment_column", NULL)
@@ -349,6 +352,7 @@ parse_apsim_reports <- function(run_dir, candidate_stem, cfg, exp_id, units = NU
 .apsim_complete <- function(simulated, cfg, units) {
   if (!nrow(simulated)) return(FALSE)
   for (block in .apsim_report_blocks(cfg)) {
+    if (isTRUE(block[["optional"]])) next
     kind <- block$kind %||% "timeseries"
     variables <- block$variables %||% block$columns
     if (is.null(variables)) variables <- unname(unlist(if (kind == "timeseries")
@@ -359,6 +363,134 @@ parse_apsim_reports <- function(run_dir, candidate_stem, cfg, exp_id, units = NU
     }
   }
   TRUE
+}
+
+# Every enabled model of one type as list(path = command-language path, node).
+# Mirrors adapters/apsim.py:_model_nodes.
+.apsim_model_nodes <- function(model, model_type) {
+  found <- list()
+  visit <- function(node, parent) {
+    if (!is.list(node) || identical(node[["Enabled"]], FALSE)) return(invisible(NULL))
+    path <- paste0(parent, ".", node[["Name"]] %||% "")
+    type <- trimws(sub(",.*$", "", as.character(node[["$type"]] %||% "")))
+    if (type %in% paste0(c("Models.", "Models.Climate."), model_type))
+      found[[length(found) + 1L]] <<- list(path = path, node = node)
+    for (child in node[["Children"]]) visit(child, path)
+  }
+  visit(model, "")
+  found
+}
+
+# Value of `fields` in one model, after the configured overrides.
+.apsim_overridden <- function(overrides, node, fields) {
+  value <- NULL
+  for (field in rev(fields)) if (length(node[[field]]) && nzchar(as.character(node[[field]]))) value <- node[[field]]
+  name <- gsub("([^A-Za-z0-9_])", "\\\\\\1", as.character(node[["Name"]] %||% ""))
+  pattern <- sprintf("(^|[.\\[])%s\\]?\\.(%s)$", name, paste(fields, collapse = "|"))
+  for (target in names(overrides)) if (grepl(pattern, trimws(target), perl = TRUE)) {
+    raw <- overrides[[target]]
+    value <- if (is.list(raw)) raw$value else raw
+  }
+  value
+}
+
+#' Date of the last record in an APSIM `.met` or `.csv` weather file.
+#'
+#' `NULL` when the file has no `year` and `day` columns and no `date` column. Mirrors
+#' adapters/apsim.py:last_weather_day.
+#' @export
+last_weather_day <- function(path) {
+  lines <- readLines(path, warn = FALSE, encoding = "latin1")
+  lines <- tolower(trimws(sub("!.*$", "", iconv(lines, "latin1", "ASCII", sub = "?"))))
+  lines <- lines[nzchar(lines) & !grepl("=", lines, fixed = TRUE)]
+  fields <- function(line) { values <- strsplit(line, "[,[:space:]]+")[[1]]; values[nzchar(values)] }
+  start <- 0L; header <- NULL
+  for (i in seq_along(lines)) {
+    values <- fields(lines[i])
+    if (all(c("year", "day") %in% values) || "date" %in% values) { header <- values; start <- i; break }
+  }
+  if (is.null(header)) return(NULL)
+  first <- match(if ("date" %in% header) "date" else "year", header)
+  last <- NULL
+  for (i in rev(seq_len(length(lines) - start) + start)) {
+    values <- fields(lines[i])
+    if (length(values) >= first && grepl("^[0-9]", values[first])) { last <- values; break }
+  }
+  if (is.null(last)) return(NULL)
+  if ("date" %in% header) {
+    text <- gsub("[^0-9a-z]+", "-", last[first])
+    formats <- if (grepl("^[0-9]{4}-", text)) "%Y-%m-%d" else c("%d-%m-%Y", "%d-%b-%Y")
+    day <- as.Date(text, tryFormats = formats, optional = TRUE)
+    return(if (is.na(day)) NULL else day)
+  }
+  number <- function(name) as.integer(as.numeric(last[match(name, header)]))
+  as.Date(sprintf("%04d-01-01", number("year"))) + number("day") - 1L
+}
+
+# Last day with weather for every simulation of one .apsimx file. Mirrors
+# adapters/apsim.py:_weather_ends.
+.apsim_weather_ends <- function(cfg, exp_id, model, executable) {
+  source <- .resolve_model_path(cfg, .apsim_experiment_record(cfg, exp_id)$file)
+  days <- NULL
+  for (weather in .apsim_model_nodes(model, "Weather")) {
+    name <- .apsim_overridden(.apsim_overrides(cfg, exp_id), weather$node, c("FileName", "FullFileName"))
+    if (is.null(name)) next
+    # %root% is the APSIM installation folder, which holds bin/Models.
+    path <- gsub("\\\\", "/", sub("%root%", dirname(dirname(executable)), as.character(name), fixed = TRUE))
+    if (!grepl("^(/|[A-Za-z]:)", path)) path <- file.path(dirname(source), path)
+    day <- if (file.exists(path)) last_weather_day(path) else NULL
+    if (is.null(day)) {
+      warning(sprintf("%s: the last day of weather file %s is unknown; the simulation end date stays as it is.",
+                      exp_id, name), call. = FALSE)
+      next
+    }
+    days <- c(days, as.numeric(day))
+  }
+  if (is.null(days)) NULL else as.Date(min(days), origin = "1970-01-01")
+}
+
+#' End every APSIM simulation that outlasts its weather file on the last day with weather.
+#'
+#' APSIM stops with an error when the clock passes the weather record. The end date is
+#' set as a fixed override of the experiment. End-of-season reports become optional,
+#' because an unharvested crop does not fill them. Returns `list(cfg, ends)`, where
+#' `ends` holds the last day with weather of the experiments that were shortened.
+#' Mirrors adapters/apsim.py:limit_to_weather, which changes `cfg` in place.
+#' @export
+limit_to_weather <- function(cfg, executable = resolve_apsim_executable(cfg)) {
+  block <- .apsim_config(cfg); ends <- list()
+  experiments <- as.character(unlist(.cfg_get(cfg, "experiments", list())))
+  if (!length(experiments)) experiments <- names(block$experiments)
+  for (exp_id in experiments) {
+    record <- .apsim_experiment_record(cfg, exp_id)
+    model <- jsonlite::fromJSON(.resolve_model_path(cfg, record$file), simplifyVector = FALSE)
+    overrides <- .apsim_overrides(cfg, exp_id)
+    clocks <- list()
+    for (clock in .apsim_model_nodes(model, "Clock")) {
+      end <- .apsim_overridden(overrides, clock$node, c("End", "EndDate"))
+      if (is.null(end)) next                         # APSIM then ends with the weather file
+      if (grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}", end)) {
+        clocks[[clock$path]] <- as.Date(substr(as.character(end), 1, 10))
+      } else warning(sprintf("%s: the end date '%s' of %s is not a YYYY-MM-DD date; it stays as it is.",
+                             exp_id, end, clock$path), call. = FALSE)
+    }
+    last <- if (length(clocks)) .apsim_weather_ends(cfg, exp_id, model, executable) else NULL
+    if (is.null(last)) next
+    late <- names(clocks)[vapply(clocks, function(end) end > last, logical(1))]
+    if (!length(late)) next
+    record$overrides <- c(as.list(record$overrides)[setdiff(names(record$overrides), paste0(late, ".End"))],
+                          setNames(rep(list(format(last, "%Y-%m-%d")), length(late)), paste0(late, ".End")))
+    block$experiments[[exp_id]] <- record
+    ends[[exp_id]] <- last
+  }
+  if (length(ends)) {
+    block$reports <- lapply(.apsim_report_blocks(cfg), function(report) {
+      if (!identical(report$kind %||% "timeseries", "timeseries")) report$optional <- TRUE
+      report
+    })
+    if (is.null(cfg[["apsim"]])) cfg$model$apsim <- block else cfg$apsim <- block
+  }
+  list(cfg = cfg, ends = ends)
 }
 
 #' Materialize and run one APSIM Next Generation candidate.
@@ -477,5 +609,6 @@ spawn_and_run_apsim <- function(theta, exp_id, cfg, crop, param_specs, run_root,
 get_model_adapter <- function(platform) {
   if (!identical(platform, "apsim_ng")) stop("Unsupported model platform: ", platform)
   list(setup = .setup_apsim_adapter, run = spawn_and_run_apsim,
-       residuals = .adapter_residuals, fingerprint = .apsim_fingerprint)
+       residuals = .adapter_residuals, fingerprint = .apsim_fingerprint,
+       limit_to_weather = limit_to_weather)
 }

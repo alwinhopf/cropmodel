@@ -94,6 +94,23 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
 - `objective.missing_simulation_penalty` applies to scalar outputs too (it was fixed at
   1000 there).
 - `obs_autocorr: true` warns that its 14-day decorrelation time is a placeholder.
+- `objective.targets: {LAI: 0.5, biomass: 0.5}` fits several variables with chosen shares,
+  independent of how many observations each has (Python and R, DSSAT and APSIM).
+- **(results)** `nowcast` gives the best-fitting curve and the range of the next best ones as
+  far as the observed weather goes, also when the observations stopped earlier, for DSSAT and
+  APSIM. `forecast.n_ensemble` defaults to 30 (was 0); curves can be weighted by their error
+  (`forecast.curve_weighting: inverse_error`). It reports each curve's error, the fit of each
+  objective, and observations that no tested curve can reach. `weather.gap_fill` and
+  `weather.horizon` are ignored there. `last_obs` is now keyed by variable.
+- **(results)** Every forecast variable is anchored to its own last observation. Biomass and
+  other variables were shifted towards the last *LAI* value, so their `_adj` columns were
+  wrong. Failed runs no longer enter the range, and R no longer counts the best parameter set
+  twice.
+- **(results)** DSSAT repeats the last simulated day once when its weather file ends. That
+  extra day is no longer read as a simulated value. Cached runs are repeated once (schema 6).
+- APSIM reports accept `optional: true` for tables that a run may leave empty.
+- `acquire_wth` (Python) ends the `.WTH` on the last complete day when `gap_fill` is `none`; the
+  days that the provider had not published yet were written as -99.
 
 ### Gridded workflow
 - **(results)** The cropland mask keeps cropland, other land and "no data" apart
@@ -125,6 +142,19 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
   `<grid>.grid-provenance.json`. A driver also rebuilds a grid that the other language saved.
 - Both drivers identify a cropland raster given relative to `input_root_dir` by its contents.
   They looked for it in the code folder, so a changed raster could go unnoticed.
+
+### Gridded input caches
+- **(results)** Soil and weather caches belong to one set of points. Before, a
+  second area under the same project name and spacing reused the first area's
+  files; now it gets caches named with a hash of its point IDs and coordinates.
+  The same applies when a changed raster moves relocated cropland anchors. The
+  points of a cache are recorded in `<cache>.points`, so a moved point also counts
+  when it has no file, for example because it was excluded. Existing caches stay in
+  use while their files state the requested coordinates to about 0.0005 degrees
+  (55 m); their points without a file cannot be checked and are reported. With the
+  download step off, a cache for another location is an error. An explicit
+  `cache_identity` keeps its name and only warns. Check earlier studies that reused
+  a project name for another area.
 
 ### Weather inputs
 - **(results)** TAV/AMP in every DSSAT `.WTH` writer (Python and R) use one

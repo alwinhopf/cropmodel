@@ -22,10 +22,10 @@ instructions in README.md take precedence over historical examples below.
 - **Priors that count**: declare `uniform` / `normal` / `lognormal` / `triangular` priors per parameter; the Bayesian engines use them.
 - **Pooled calibrations**: keep species parameters shared across all experiments by default, or set `scope: experiment` / `pooling: per_experiment` on cultivar/ecotype parameters to give each experiment its own coefficient while fitting them in one run.
 - **Parameter impact atlas**: run real-DSSAT one-at-a-time sweeps across discovered cultivar/ecotype/species coefficients plus management, soil, and weather parameters, collecting broad `*.OUT` tables, compact impact summaries, and a support-package capability map.
-- **Honest objective**: RMSE/nRMSE/MBE/Willmott-d/EF/R² metrics, four weighting modes (`unified`, `sigma`, `count_scale`, `user`), `agmip_wls` reweighting, and optional `obs_autocorr` down-weighting of dense time-series.
+- **Honest objective**: RMSE/nRMSE/MBE/Willmott-d/EF/R² metrics, four weighting modes (`unified`, `sigma`, `count_scale`, `user`), `agmip_wls` reweighting, and optional `obs_autocorr` down-weighting of dense time-series. Several objectives with chosen shares: `objective.targets: {LAI: 0.5, biomass: 0.5}`.
 - **Validation**: leave-one-environment-out cross-validation.
 - **Multi-source & in-season**: pluggable observation adapters (satellite, UAV, IoT, farm software, field) fused by inverse-variance/priority, plus an **in-season recalibration** mode that re-estimates parameters as data arrives (`--assimilate` / `--combined`). See [`WALKTHROUGH.md`](WALKTHROUGH.md) §14 and [`CONCEPT.md`](CONCEPT.md) §17. *(EnKF/forcing state-assimilation modes are uncoupled prototypes, gated behind `allow_uncoupled`.)*
-- **In-season LAI nowcast**: forecast LAI forward with an ensemble uncertainty band and last-observation anchoring (`--nowcast DATE --forecast`); optional NASA POWER weather driver with latency gap-fill. See [`WALKTHROUGH.md`](WALKTHROUGH.md) §15.
+- **In-season prediction (DSSAT and APSIM)**: test many parameter sets, keep the curves that fit the observations up to a date best, and follow the best curve and its range as far as the observed weather goes (`--nowcast DATE --forecast`). Curves can be weighted by their error. See [`WALKTHROUGH.md`](WALKTHROUGH.md) §15.
 - **New crop / cultivar / species**: scaffold from an analog DSSAT module (`scaffold_crop.py`) with a gated `.SPE` writer, parameter **staging** (freeze what the data can't constrain), **identifiability/structural-adequacy** diagnostics (`--diagnostics`), and `year`/`site`/`random` cross-validation (`--cv-scheme`). See [`WALKTHROUGH.md`](WALKTHROUGH.md) §16.
 - **Shared-stack plumbing**: optional `execution.backend: cropmodel_runtime` delegates DSSAT spawning and `DSSBatch.V48` writing to the shared engine; optional `weather.provider: cropmodel_data` / `soil.provider: cropmodel_data` acquire new-site inputs through the shared download layer. The calibration-specific writers, PlantGro/Evaluate parsers, objective, and engines stay local.
 - **Parallel by default**: every engine fans its DSSAT runs across all cores (`num_cores`).
@@ -151,8 +151,8 @@ lives here with full Python parity).
 **LAI assimilation mode.** In-season LAI data assimilation (formerly the planned
 `DSSAT_LAI_Assimilation` repo) is a **mode of this package**, not a separate project:
 a satellite LAI observation source (`sentinel2_lai` / `modis_lai`) feeds the coupled
-recalibration path (`assimilate()` with `mode: recalibration`) or the `nowcast()` +
-`forecast_lai()` forward-LAI product. The uncoupled EnKF/forcing prototypes remain
+recalibration path (`assimilate()` with `mode: recalibration`) or `nowcast()`, which
+follows the best-fitting curves of LAI and other variables. The uncoupled EnKF/forcing prototypes remain
 gated behind `assimilation.allow_uncoupled: true`.
 
 ## Parity testing

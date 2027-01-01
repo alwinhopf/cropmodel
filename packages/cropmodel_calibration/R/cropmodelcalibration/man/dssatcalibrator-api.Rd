@@ -42,14 +42,18 @@
 \alias{extract_soil_profile}
 \alias{fixed_parameters}
 \alias{forcing_apply}
+\alias{forecast_end}
 \alias{forecast_lai}
+\alias{forecast_variables}
 \alias{fuser_collect}
 \alias{fuser_resolve_conflicts}
 \alias{GENETIC_GROUPS}
 \alias{has_informative_prior}
 \alias{identifiability}
 \alias{influential_params}
+\alias{last_weather_day}
 \alias{lead_time_table}
+\alias{limit_to_weather}
 \alias{load_config}
 \alias{log_prior_one}
 \alias{log_prior_vec}
@@ -60,8 +64,10 @@
 \alias{MISSING}
 \alias{normalize_treatments}
 \alias{nowcast}
+\alias{objective_targets}
 \alias{obs_experiments}
 \alias{obs_variables}
+\alias{observation_coverage}
 \alias{observation_fuser}
 \alias{observations}
 \alias{observations_from_csv}
@@ -76,6 +82,7 @@
 \alias{parse_cv_config}
 \alias{parse_summary}
 \alias{parse_treatments}
+\alias{parse_weather_end}
 \alias{planting_dates}
 \alias{posterior_summary}
 \alias{print.impact_atlas_result}
@@ -120,6 +127,7 @@
 \alias{SCHEMA_EXTENDED}
 \alias{score}
 \alias{sd_pop}
+\alias{selected_curves}
 \alias{source_canopy_temperature}
 \alias{source_farm_management}
 \alias{source_farm_phenology}
@@ -165,6 +173,7 @@
 \alias{structural_adequacy}
 \alias{summary_fit_table}
 \alias{systematic_resample}
+\alias{target_table}
 \alias{theta_hash}
 \alias{unmatched_variables}
 \alias{validate_config}

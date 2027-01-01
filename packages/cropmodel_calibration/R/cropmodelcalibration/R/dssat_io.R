@@ -118,6 +118,26 @@ parse_plantgro <- function(path) {
   out
 }
 
+#' First day without weather per treatment, from DSSAT's `WARNING.OUT`: a list of
+#' dates named by treatment. DSSAT stops a simulation there without reporting an
+#' error. Empty when the weather lasted, or when there is no such file. Mirrors
+#' dssat_io.py:parse_weather_end.
+#' @export
+parse_weather_end <- function(path) {
+  missing <- list(); treatment <- NULL
+  if (!file.exists(path)) return(missing)
+  for (line in readLines(path, warn = FALSE, encoding = "latin1")) {
+    found <- regmatches(line, regexec("^\\s*TREATMENT\\s+(\\d+)\\s*:", line, useBytes = TRUE))[[1]]
+    if (length(found)) { treatment <- as.character(as.integer(found[2])); next }
+    found <- regmatches(line, regexec(
+      "Weather record not found for YR DOY:\\s*(\\d{4})\\s+(\\d{1,3})\\b", line, useBytes = TRUE))[[1]]
+    if (length(found) && !is.null(treatment) && is.null(missing[[treatment]])) {
+      missing[[treatment]] <- as.Date(sprintf("%s-01-01", found[2])) + as.integer(found[3]) - 1L
+    }
+  }
+  missing
+}
+
 #' Parse `Evaluate.OUT` into a long table: one row per (treatment, variable).
 #' Columns: treatment, run, variable, sim, meas. Mirrors dssat_io.py:parse_evaluate.
 #' @export

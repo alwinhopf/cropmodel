@@ -47,6 +47,23 @@ python dssat_main_pipeline.py
 Rscript --vanilla dssat_main_pipeline.R
 ```
 
+Soil and weather caches belong to one set of points. The first set uses the plain
+cache name, and its point IDs and coordinates are recorded in `<cache>.points`. Another
+set under the same project name gets a name ending in a hash of its IDs and coordinates,
+and the old cache is kept. A set that only adds or drops points can share a cache: all
+files there for its points must state the requested coordinates to about 0.0005 degrees
+(55 m), and none of its points may be recorded further away. The record includes points
+without a file, such as excluded ones.
+
+Older caches have no record and are reused by the same check of their files. Points
+without a file cannot be checked there, so the driver prints how many there are; if the
+grid has changed since that cache was made, set a new `cache_identity`. Older caches whose
+files state a station, relocated or source-profile position (DWD, spatial fallback,
+SOILGRIDS_10K, AGMIP, WOSIS) are built again once.
+
+If the download step is off, a cache for another location stops the run. The driver
+prints the names it uses. Set `cache_identity` to name caches yourself.
+
 The pipeline prepares points, obtains/caches soils and weather, stages isolated
 DSSAT run folders, executes treatments or sequences, combines results and writes
 maps. Set run_dssat_execution: false to prepare folders for an HPC run. The MPI
@@ -68,8 +85,10 @@ cluster. The runner resolves the model executable before launching subprocesses.
 With `reuse_cropland_grid` or `reuse_master_grid`, a saved grid is reused only while its
 settings, boundary and cropland raster are unchanged. `<grid>.grid-provenance.json` records them.
 Each language keeps its own record, so switching between R and Python rebuilds the grid.
-With `cropland_relocate_anchor: true`, points can move in a rebuild. Saved soil and weather files
-are found by point ID only, so delete those of the old grid after changing the raster.
+With `cropland_relocate_anchor: true`, points can move in a rebuild. If a point has moved by more
+than about 0.0005 degrees (55 m), the grid gets new soil and weather caches and the old ones are
+kept. Points recorded as having no soil or weather data are then tried again. Smaller moves keep the
+old files; set a new `cache_identity` to build all inputs again.
 
 Defaults use packaged templates. template_dir or DSSAT_TEMPLATE_DIR selects
 study-specific templates; relative template paths resolve against this directory.

@@ -947,6 +947,11 @@ if (!all(c("soil_file_issue", "soil_file_warning", "dssat_path_issue", "dssat_se
        "Install the corrected local checkout and restart R before running; preserve existing caches.",
        call. = FALSE)
 }
+if (!"resolve_input_cache_name" %in% getNamespaceExports("cropmodeldata")) {
+  stop("This driver requires location-specific input caches in the updated cropmodeldata package. ",
+       "Install the corrected local checkout and restart R before running; preserve existing caches.",
+       call. = FALSE)
+}
 # Say this before hours of downloads; DSSAT's own message does not name the path.
 .path_issue <- if (DOWNLOAD_ONLY || ZIP_FOR_HPC) NULL else dssat_path_issue(DSSAT_EXE_PATH)
 if (!is.null(.path_issue)) message("WARNING: ", .path_issue)
@@ -1708,6 +1713,17 @@ if (!USE_EXISTING_POINT_SHAPEFILE &&
 }
 
 message(sprintf("Grid points ready: %d point(s)", nrow(gridfile)))
+
+# Point files are named by ID, so the caches must also depend on location.
+SOIL_BASENAME <- cropmodeldata::resolve_input_cache_name(
+  SOIL_ROOT_DIR, SOIL_BASENAME, "soil",
+  gridfile[[POINT_ID_COLUMN]], gridfile[[LAT_COLUMN]], gridfile[[LONG_COLUMN]],
+  cache_identity = .CACHE_IDENTITY, refreshable = isTRUE(RUN_STEP_1_SOILS))
+WEATHER_DIR_NAME <- cropmodeldata::resolve_input_cache_name(
+  WEATHER_ROOT_DIR, WEATHER_DIR_NAME, "weather",
+  gridfile[[POINT_ID_COLUMN]], gridfile[[LAT_COLUMN]], gridfile[[LONG_COLUMN]],
+  cache_identity = .CACHE_IDENTITY, refreshable = isTRUE(RUN_STEP_2_WEATHER))
+message(sprintf("Input caches: soil=%s  weather=%s", SOIL_BASENAME, WEATHER_DIR_NAME))
 
 # Helper functions for unresolvable/offline point caching
 load_unresolvable_point_ids <- function(cache_path) {

@@ -31,7 +31,10 @@ def _warn_unmatched(obs, cfg: dict) -> None:
         unmatched = obj.unmatched_variables(getattr(obs, "table", obs), cfg)
     except Exception:
         return
-    if unmatched:
+    if unmatched and model_platform(cfg) != "dssat":
+        logger.warning("No configured report provides the observed variable(s) %s; they are scored as "
+                       "missing simulations. Add them to apsim.reports.", unmatched)
+    elif unmatched:
         logger.warning(
             "Observations include variable(s) %s that are not mapped in "
             "engine.timeseries_outputs / engine.scalar_outputs (and may not be a "
@@ -40,6 +43,7 @@ def _warn_unmatched(obs, cfg: dict) -> None:
         )
 
 from . import objective as obj
+from .adapters import model_platform
 from .config import crop_for, fixed_parameters, freeze_parameter, resolve_exe
 from .eval_cache import EvaluationCache
 from .observations import Observations
@@ -797,6 +801,8 @@ def calibrate(cfg: dict, *, progress=True) -> CalibrationResult:
     if not cfg.get("_sparse_applied", False):
         cfg = apply_sparse_config(cfg)
     if (cfg.get("method", {}) or {}).get("staged", {}).get("active", False):
+        if (cfg.get("objective") or {}).get("targets"):
+            raise ValueError(obj.TARGETS_WITH_STAGES)
         return calibrate_staged(cfg, progress=progress)
 
     cfg = _apply_staging(cfg)
@@ -942,6 +948,17 @@ def spawn_results_for(cfg: dict, theta: dict, experiments=None) -> dict:
         out[e] = spawn_and_run(dict(theta), exp_id=e, cfg=cfg, crop=crop, param_specs=specs,
                                run_root=run_root, treatments=treatments[e], exe=exe)
     return out
+
+
+def _spawn_ensemble(cfg: dict, thetas: list[dict], experiments=None) -> list[dict]:
+    """``{exp_id: SpawnResult}`` for each parameter set, all run in one parallel batch."""
+    _, crop, exe, specs, run_root, _, exps, treatments = _setup(cfg)
+    experiments = list(experiments or exps)
+    jobs = [dict(theta=dict(theta), exp_id=exp, cfg=cfg, crop=crop, param_specs=specs,
+                 run_root=run_root, treatments=treatments[exp], exe=exe)
+            for theta in thetas for exp in experiments]
+    done = iter(run_many(jobs, n_workers=resolve_cores(cfg["calibrator"].get("num_cores", 0))))
+    return [{exp: next(done) for exp in experiments} for _ in thetas]
 
 
 def combine_runs(cfg: dict, run_dirs: list[str | Path]) -> CalibrationResult:
@@ -1118,15 +1135,68 @@ def validate_loeo(cfg: dict, *, progress=False) -> pd.DataFrame:
     return validate_cv(cfg, scheme="loeo", progress=progress)
 
 
-def nowcast(cfg: dict, as_of_date, *, progress=True) -> dict:
-    """Operational in-season run: (re)calibrate on data up to ``as_of_date``, persist
-    the calibration, and forecast the target variable(s) forward.
+def _observed_weather_only(cfg: dict) -> dict:
+    """Limit ``cfg`` (changed in place) to observed weather; return the known last days.
 
-    Persists ``results/<name>/nowcast_state.json`` (the latest best theta) and
-    warm-starts the next call from it — so between cloud-free satellite passes you
-    reuse the stored calibration, and a new observation triggers a refresh. When
-    ``forecast.active`` is set, returns per-variable, per-experiment forecast tables
-    (LAI percentiles, optionally anchored to the last observation).
+    Synthetic days (``weather.gap_fill``, ``horizon``) are switched off. DSSAT stops by
+    itself when its weather ends; an adapter may need its end date moved
+    (``limit_to_weather``).
+    """
+    weather = cfg.get("weather") or {}
+    if str(weather.get("gap_fill") or "none").lower() != "none" or int(weather.get("horizon") or 0) > 0:
+        logger.warning("nowcast uses observed weather only: weather.gap_fill and weather.horizon "
+                       "are ignored.")
+        cfg["weather"] = {**weather, "gap_fill": "none", "horizon": 0}
+    from .adapters import model_adapter
+    limit = getattr(model_adapter(cfg), "limit_to_weather", None)
+    return limit(cfg) if limit is not None else {}
+
+
+def _drop_unsimulated(observations: pd.DataFrame, weather_end: dict) -> pd.DataFrame:
+    """Leave out observations after the last day with weather: no curve can reach them."""
+    last = pd.Series([weather_end.get(str(exp), {}).get(int(trt), pd.NaT) for exp, trt in
+                      zip(observations["exp_id"], observations["treatment"])],
+                     index=observations.index, dtype="datetime64[ns]")
+    late = observations["date"] > last
+    for exp, rows in observations[late].groupby("exp_id"):
+        logger.warning("%s: %d observation(s) of %s after the last day with weather (%s) are left out.",
+                       exp, len(rows), ", ".join(sorted(set(rows["variable"].astype(str)))),
+                       min(weather_end[str(exp)].values()).date())
+    return observations[~late].copy()
+
+
+def _last_observations(observations: pd.DataFrame) -> dict:
+    """``{variable: {exp_id: {treatment: (date, mean of that day's replicates)}}}``."""
+    last: dict = {}
+    rows = observations[observations["kind"] == "timeseries"]
+    for (variable, exp, trt), g in rows.groupby(["variable", "exp_id", "treatment"]):
+        day = g["date"].max()
+        last.setdefault(str(variable), {}).setdefault(exp, {})[int(trt)] = (
+            pd.Timestamp(day), float(g.loc[g["date"] == day, "value"].mean()))
+    return last
+
+
+def nowcast(cfg: dict, as_of_date, *, progress=True) -> dict:
+    """In-season run: choose the curves that fit the observations up to ``as_of_date`` best
+    and follow them as far as the observed weather goes.
+
+    Many parameter sets are simulated (``method.sample.n``, or
+    ``assimilation.recalibration.recal_sample_size``) and scored against the dated
+    observations up to the date, with the shares of ``objective.targets`` if set. The
+    weather may continue after the last observation; no future weather is made up. The
+    best parameters are saved in ``results/<name>/nowcast_state.json`` and start the next
+    call.
+
+    Returns a dict with ``best_theta`` and ``result``, and
+
+    * ``forecast`` — ``{variable: {exp_id: table}}`` for ``forecast.variables`` when
+      ``forecast.active`` is set: best curve, range and phase per day
+      (see :func:`forecast.forecast_variables`),
+    * ``curves`` — the chosen parameter sets with their error and weight,
+    * ``targets`` — share, observations and error of each objective,
+    * ``coverage`` — each observation against the span of all tested curves,
+    * ``last_obs`` — ``{variable: {exp_id: {treatment: (date, value)}}}``,
+    * ``weather_end`` — ``{exp_id: {treatment: date}}`` where the weather ended the run.
     """
     import json
     from copy import deepcopy
@@ -1144,18 +1214,43 @@ def nowcast(cfg: dict, as_of_date, *, progress=True) -> dict:
         except Exception:
             prev_theta = None
 
-    obs_all = _setup(cfg)[5].table
     ts = pd.Timestamp(as_of_date)
+    work = deepcopy(cfg)
+    fc.forecast_end(work, ts)                        # reject a bad setting before the long run
+    shortened = _observed_weather_only(work)
+    seed_starts(work, prev_theta)                    # warm start from the last calibration
+    setup = _setup(work)
+    obs_all, experiments, treatments = setup[5].table, setup[6], setup[7]
     # Undated FileA scalars are end-of-season outcomes. Including them in an
     # early-season nowcast leaks future yield/biomass into the calibration.
     filtered = obs_all[obs_all["date"].notna() & (obs_all["date"] <= ts)].copy()
-    if progress:
-        print(f"Nowcast as of {ts.date()}: {len(filtered)} observations in scope", flush=True)
+    filtered = _obs_table_for_units(filtered, experiments, treatments)
 
-    work = deepcopy(cfg)
+    # One run with the start values shows where the weather ends and what can be scored.
+    start = setup[0].to_theta(setup[0].start)
+    probe = _spawn_ensemble(work, [start], experiments)[0]
+    weather_end = {str(exp): dict(run.weather_end) for exp, run in probe.items() if run.weather_end}
+    weather_end.update({exp: {int(trt): day for trt in treatments[exp]} for exp, day in shortened.items()})
+    for exp, days in weather_end.items():
+        if min(days.values()) < ts.normalize():
+            logger.warning("%s: the weather ends on %s, before %s; the curves stop there.",
+                           exp, min(days.values()).date(), ts.date())
+    filtered = _drop_unsimulated(filtered, weather_end)
+    scorable = obj.build_residuals(probe, filtered, work)
+    targets = obj.objective_targets(work)
+    if scorable.empty:
+        raise ValueError(f"No dated observation up to {ts.date()} can be compared with a simulation"
+                         + (f" of {', '.join(targets)}" if targets else "") + ".")
+    absent = [variable for variable in targets if variable not in set(scorable["user_var"])]
+    if absent:
+        logger.warning("No observations of %s up to %s: the curves are chosen from %s alone.",
+                       ", ".join(absent), ts.date(), ", ".join(v for v in targets if v not in absent))
+    if progress:
+        print(f"Nowcast as of {ts.date()}: {len(scorable)} observations in scope", flush=True)
+
     work["source"] = {**work.get("source", {}), "table": filtered}
-    seed_starts(work, prev_theta)                    # warm start from the last calibration
-    recal_n = cfg.get("assimilation", {}).get("recalibration", {}).get("recal_sample_size")
+    work["diagnostics"] = {**(work.get("diagnostics") or {}), "keep_all_objectives": True}
+    recal_n = ((cfg.get("assimilation") or {}).get("recalibration") or {}).get("recal_sample_size")
     if recal_n:
         work.setdefault("method", {}).setdefault("sample", {})["n"] = int(recal_n)
 
@@ -1163,22 +1258,24 @@ def nowcast(cfg: dict, as_of_date, *, progress=True) -> dict:
     state_path.write_text(json.dumps({"as_of": str(ts.date()), "theta": result.best_theta},
                                      indent=2, default=str), encoding="utf-8")
 
-    # last LAI observation per experiment and treatment, for the anchor-continuity
-    # correction: {exp_id: {treatment: (date, mean of that day's replicates)}}
-    last_obs = {}
-    lai = filtered[(filtered["variable"] == "LAID") & filtered["date"].notna()]
-    for (exp, trt), g in lai.groupby(["exp_id", "treatment"]):
-        last_date = g["date"].max()
-        last_obs.setdefault(exp, {})[int(trt)] = (
-            pd.Timestamp(last_date), float(g.loc[g["date"] == last_date, "value"].mean()))
+    coverage = fc.observation_coverage(result.obj_results.values())
+    outside = coverage[~coverage["inside"].astype(bool)]
+    if len(outside) and len(result.obj_results) > 1:
+        logger.warning(
+            "%d of %d observations lie outside the range of all %d tested curves (%s). No parameter "
+            "set can match them: check the observations, weather and soil, then the parameter ranges.",
+            len(outside), len(coverage), len(result.obj_results),
+            ", ".join(f"{v}: {n}" for v, n in outside["user_var"].value_counts().sort_index().items()))
 
+    last_obs = _last_observations(filtered)
     forecasts = {}
-    if cfg.get("forecast", {}).get("active", False):
-        for var in cfg.get("forecast", {}).get("variables", ["LAID"]):
-            forecasts[var] = fc.forecast_lai(work, result, last_obs=last_obs, variable=var)
+    if (cfg.get("forecast") or {}).get("active", False):
+        forecasts = fc.forecast_variables(work, result, last_obs=last_obs, as_of=ts)
 
-    return {"as_of": str(ts.date()), "best_theta": result.best_theta,
-            "result": result, "forecast": forecasts, "last_obs": last_obs}
+    return {"as_of": str(ts.date()), "best_theta": result.best_theta, "result": result,
+            "forecast": forecasts, "last_obs": last_obs, "weather_end": weather_end,
+            "curves": fc.selected_curves(work, result), "targets": fc.target_table(work, result),
+            "coverage": coverage}
 
 
 def _checkpoint_dates(dates: list, freq: str) -> list:

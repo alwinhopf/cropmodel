@@ -237,7 +237,10 @@ resume_dssat_runs:    false  # set to true to skip points whose results_{ID}.csv
 zip_for_hpc:          false  # set to true to zip the run folder after creation (HPC upload)
 cleanup_run_folders:  false  # set to true to delete all per-point simulation folders after combining results
 archive_failed_run_folders: false  # zip failed point folders beside the scenario CSV before cleanup
-# Coordinate fingerprint supplied by regional sweeps to isolate input caches.
+# Empty: a second set of points under one project name gets its own soil/weather
+# caches, named with a hash of point IDs and coordinates.
+# Set a name only to manage caches yourself, e.g. to supply your own input files;
+# files for other coordinates are then used with a warning.
 cache_identity: ""
 
 # --- Download validation and retries ---

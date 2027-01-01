@@ -25,6 +25,8 @@ _EXPORTS = {
     "write_sampling_record": "sampling_records",
     "prepare_soilgrids_cache": "soilgrids_cache",
     "download_soilgrids_cache": "soilgrids_cache",
+    "point_set_key": "cache_location",
+    "resolve_input_cache_name": "cache_location",
     "acquire_input_lock": "input_lock",
     "release_input_lock": "input_lock",
     "repair_fallback_weather": "spatial_fallback",

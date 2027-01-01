@@ -68,8 +68,9 @@ DEFAULTS: dict[str, Any] = {
     # Optional soil acquisition for synthesized/new-site experiments. The real
     # experiment path keeps using DSSAT's installed Soil/ by default.
     "soil": {"provider": "file", "source": "ssurgo", "cache_dir": "soil_cache"},
-    # Optional in-season LAI forecast/nowcast from the calibrated posterior.
-    "forecast": {"active": False, "variables": ["LAID"], "n_ensemble": 0,
+    # Optional in-season prediction: best-fitting curve with the range of the next best.
+    "forecast": {"active": False, "variables": ["LAID"], "n_ensemble": 30,
+                 "curve_weighting": "none", "curve_weight_power": 2, "end": "weather",
                  "anchor_continuity": True, "decay_days": 21},
     # Optional identifiability + structural-adequacy diagnostics after a run.
     "diagnostics": {"active": False},
@@ -216,13 +217,14 @@ CONFIG_KEYS: dict[str, str] = {
     "objective": "drop_zero_observations error_model ignore_zero_observations likelihood "
         "max_bias_penalty missing_simulation_penalty missing_simulation_policy "
         "missing_simulation_standardized_penalty model_discrepancy obs_autocorr score_metric "
-        "timeseries_after_simulation_policy weighting weights",
+        "targets timeseries_after_simulation_policy weighting weights",
     "objective.likelihood": "delta df nu type",
     "objective.max_bias_penalty": "lambda power sigma target tolerance variable weight",
     "objective.model_discrepancy": "default relative value variables",
     "execution": "backend",
     "gating": "cultivar ecotype species",
-    "forecast": "active anchor_continuity decay_days n_ensemble treatment variables",
+    "forecast": "active anchor_continuity curve_weight_power curve_weighting decay_days end "
+        "n_ensemble treatment variables",
     "diagnostics": "active keep_all_objectives",
     "fusion": "conflict_resolution source_priority",
     "assimilation": "active allow_uncoupled enkf forcing mode recalibration",
@@ -345,6 +347,26 @@ def validate_config(cfg: dict) -> dict:
     try:
         from .objective import _autocorr_settings
         _autocorr_settings(cfg)
+    except ValueError as exc:
+        errors.append(str(exc))
+
+    from .objective import TARGETS_WITH_STAGES, objective_targets
+    try:
+        if objective_targets(cfg) and (method.get("staged") or {}).get("active", False):
+            errors.append(TARGETS_WITH_STAGES)
+    except ValueError as exc:
+        errors.append(str(exc))
+
+    from .forecast import CURVE_WEIGHTINGS, forecast_end
+    fcfg = cfg.get("forecast", {}) or {}
+    curve_weighting = str(fcfg.get("curve_weighting") or "none").lower()
+    if curve_weighting not in CURVE_WEIGHTINGS:
+        errors.append(f"forecast.curve_weighting '{curve_weighting}' is not one of {list(CURVE_WEIGHTINGS)}.")
+    power = fcfg.get("curve_weight_power", 2)
+    if not _is_num(power) or power <= 0:
+        errors.append(f"forecast.curve_weight_power must be a number above 0 (got {power!r}).")
+    try:
+        forecast_end(cfg, "2000-01-01")
     except ValueError as exc:
         errors.append(str(exc))
 

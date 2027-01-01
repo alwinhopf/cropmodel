@@ -41,7 +41,8 @@ def validate(binary, output, rscript=None):
         generated, "SSURGO",
     )
     config = dict(
-        project_name="audit", output_root_dir=str(out / "python"),
+        # The committed soil fixture comes from another site, so name the cache explicitly.
+        project_name="audit", cache_identity="synthetic", output_root_dir=str(out / "python"),
         use_existing_point_shapefile=True, existing_point_shapefile_path=str(points),
         run_step_1_soils=False, run_step_2_weather=False, run_dssat_execution=True,
         soil_source="SSURGO_ALDERMAN", weather_source="NASA_POWER",

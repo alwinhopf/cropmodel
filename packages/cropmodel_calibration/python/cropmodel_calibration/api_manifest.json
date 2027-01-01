@@ -15,6 +15,7 @@
   "cropmodel_calibration.objective": [
     "variable_maps",
     "unmatched_variables",
+    "objective_targets",
     "metrics",
     "build_residuals",
     "ObjectiveResult",
@@ -32,6 +33,7 @@
     "anchor_correction",
     "lead_time_table",
     "forecast_lai",
+    "forecast_variables",
     "forecast_curve"
   ],
   "cropmodel_calibration.config": [

@@ -89,7 +89,7 @@ def _spawn_provenance(cfg, crop, param_specs, source_filex, geno_dir,
             obs_digests[obs_ext] = _file_digest(obs_file)
 
     payload = {
-        "schema": 5,
+        "schema": 6,
         "resolved_inputs": simulation_inputs(cfg, dssat_paths),
         "theta": {k: v for k, v in sorted(effective_theta.items())},
         "crop": crop,
@@ -233,6 +233,19 @@ def _stamp_single_treatment(outputs: dict[str, pd.DataFrame], treatments: list[i
     return stamped
 
 
+def _stop_with_weather(outputs: dict[str, pd.DataFrame], run_dir: Path) -> dict[int, pd.Timestamp]:
+    """Drop the rows DSSAT writes for days without weather; return the last days with it.
+
+    When its weather ends, DSSAT adds one more day that repeats the last simulated one.
+    """
+    missing = dssat_io.parse_weather_end(run_dir / "WARNING.OUT")
+    growth = outputs.get("plantgro")
+    if missing and growth is not None and {"treatment", "date"}.issubset(growth.columns):
+        first_missing = pd.to_datetime(pd.to_numeric(growth["treatment"], errors="coerce").map(missing))
+        outputs["plantgro"] = growth[~(pd.to_datetime(growth["date"]) >= first_missing)].reset_index(drop=True)
+    return {treatment: day - pd.Timedelta(days=1) for treatment, day in missing.items()}
+
+
 def _write_batch(run_dir: Path, filex_name: str, treatments: list[int], backend: str) -> Path:
     if backend == "cropmodel_runtime":
         _, _, engine_write_dssbatch = _cropmodel_runtime_api()
@@ -340,6 +353,8 @@ class SpawnResult:
     message: str = ""
     effective_theta: dict = field(default_factory=dict)
     simulated: pd.DataFrame = field(default_factory=pd.DataFrame)
+    # {treatment: last day with weather}, for treatments whose weather ended the simulation
+    weather_end: dict = field(default_factory=dict)
 
 
 def _spec_applies(spec: dict, exp_id: str | None, cultivars: list[str] | None = None) -> bool:
@@ -547,6 +562,7 @@ def spawn_and_run(
                 and recorded == provenance and pg_path.exists() and pg_path.stat().st_size > 0):
             outputs = dssat_io.collect_run_outputs(run_dir)
             outputs = _stamp_single_treatment(outputs, expected_treatments)
+            weather_end = _stop_with_weather(outputs, run_dir)
             pg_cached = outputs.get("plantgro", dssat_io.parse_plantgro(pg_path))
             if _spawn_outputs_complete(pg_cached, expected_treatments):
                 return SpawnResult(
@@ -554,11 +570,12 @@ def spawn_and_run(
                     plantgro=pg_cached,
                     evaluate=outputs.get("evaluate", dssat_io.parse_evaluate(run_dir / "Evaluate.OUT")),
                     outputs=outputs,
-                    effective_theta=effective_theta,
+                    effective_theta=effective_theta, weather_end=weather_end,
                 )
 
         run_dir.mkdir(parents=True, exist_ok=True)
-        for stale in (manifest_path, pg_path, run_dir / "Evaluate.OUT", run_dir / "Summary.OUT"):
+        for stale in (manifest_path, pg_path, run_dir / "Evaluate.OUT", run_dir / "Summary.OUT",
+                      run_dir / "WARNING.OUT"):
             stale.unlink(missing_ok=True)
 
         # DSSAT profile (DSSATPRO) — CSM reads it from the current directory first,
@@ -831,6 +848,7 @@ def spawn_and_run(
 
         outputs = dssat_io.collect_run_outputs(run_dir)
         outputs = _stamp_single_treatment(outputs, treatments)
+        weather_end = _stop_with_weather(outputs, run_dir)
         pg = outputs.get("plantgro", dssat_io.parse_plantgro(pg_path))
         if not _spawn_outputs_complete(pg, treatments):
             missing = _missing_requested_treatments(pg, treatments)
@@ -859,10 +877,11 @@ def spawn_and_run(
             else:
                 # keep the parsed outputs only; drop the bulky per-run artifacts
                 for f in run_dir.glob("*.OUT"):
-                    if f.name not in ("PlantGro.OUT", "Evaluate.OUT", "Summary.OUT"):
+                    if f.name not in ("PlantGro.OUT", "Evaluate.OUT", "Summary.OUT", "WARNING.OUT"):
                         f.unlink(missing_ok=True)
 
         return SpawnResult(
             status="success", run_dir=run_dir, theta=theta, plantgro=pg,
             evaluate=ev, outputs=outputs, effective_theta=effective_theta,
+            weather_end=weather_end,
         )

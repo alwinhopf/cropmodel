@@ -405,6 +405,7 @@ evaluate_design <- function(cfg, samples, progress = TRUE) {
 calibrate <- function(cfg, progress = TRUE) {
   if (!isTRUE(.cfg_get(cfg, "_sparse_applied", FALSE))) cfg <- apply_sparse_config(cfg)
   if (isTRUE(.cfg_get(.cfg_get(.cfg_get(cfg, "method", list()), "staged", list()), "active", FALSE))) {
+    if (length(.cfg_get(.cfg_get(cfg, "objective", list()), "targets", list()))) stop(.TARGETS_WITH_STAGES)
     return(calibrate_staged(cfg, progress = progress))
   }
   cfg <- .apply_staging(cfg)
@@ -809,6 +810,22 @@ spawn_results_for <- function(cfg, theta, experiments = NULL) {
   out
 }
 
+# experiment -> spawn result for each parameter set, all run in one parallel batch.
+# Mirrors orchestrator.py:_spawn_ensemble.
+.spawn_ensemble <- function(cfg, thetas, experiments = NULL) {
+  setup <- .setup(cfg)
+  experiments <- experiments %||% setup$experiments
+  jobs <- list()
+  for (theta in thetas) for (exp in experiments) {
+    jobs[[length(jobs) + 1L]] <- list(theta = as.list(theta), exp_id = exp, cfg = cfg, crop = setup$crop,
+                                      param_specs = setup$specs, run_root = setup$run_root,
+                                      treatments = setup$treatments[[exp]], exe = setup$exe)
+  }
+  done <- run_many(jobs, n_workers = resolve_cores(.cfg_get(cfg$calibrator, "num_cores", 0)))
+  lapply(seq_along(thetas), function(i)
+    setNames(done[(i - 1L) * length(experiments) + seq_along(experiments)], experiments))
+}
+
 # Whether the first row of a saved design is the prepended start point, not a draw.
 # Mirrors orchestrator.py:_begins_with_start.
 .begins_with_start <- function(design, space, cfg) {
@@ -924,8 +941,63 @@ validate_cv <- function(cfg, scheme = NULL, progress = FALSE) {
 #' @export
 validate_loeo <- function(cfg, progress = FALSE) validate_cv(cfg, scheme = "loeo", progress = progress)
 
-#' Operational in-season nowcast: (re)calibrate up to a date, persist, forecast.
-#' Mirrors orchestrator.py:nowcast. This is the LAI-assimilation entry point.
+# Limit `cfg` to observed weather. Synthetic days (weather.gap_fill, horizon) are switched
+# off. DSSAT stops by itself when its weather ends; an adapter may need its end date moved
+# (limit_to_weather). Returns list(cfg, ends). Mirrors orchestrator.py:_observed_weather_only.
+.observed_weather_only <- function(cfg) {
+  weather <- .cfg_get(cfg, "weather", list())
+  if (!identical(tolower(as.character(.cfg_get(weather, "gap_fill", "none"))), "none") ||
+      as.integer(.cfg_get(weather, "horizon", 0L)) > 0L) {
+    warning("nowcast uses observed weather only: weather.gap_fill and weather.horizon are ignored.", call. = FALSE)
+    cfg$weather$gap_fill <- "none"; cfg$weather$horizon <- 0L
+  }
+  limit <- .model_adapter(cfg)[["limit_to_weather"]]
+  if (is.null(limit)) list(cfg = cfg, ends = list()) else limit(cfg)
+}
+
+# Leave out observations after the last day with weather: no curve can reach them.
+# Mirrors orchestrator.py:_drop_unsimulated.
+.drop_unsimulated <- function(observations, weather_end) {
+  last <- vapply(seq_len(nrow(observations)), function(i)
+    as.numeric(weather_end[[as.character(observations$exp_id[i])]][[as.character(observations$treatment[i])]] %||% NA_real_),
+    numeric(1))
+  late <- (as.numeric(observations$date) > last) %in% TRUE
+  for (exp in unique(as.character(observations$exp_id[late]))) {
+    rows <- observations[late & observations$exp_id == exp, , drop = FALSE]
+    warning(sprintf("%s: %d observation(s) of %s after the last day with weather (%s) are left out.", exp, nrow(rows),
+                    paste(sort(unique(as.character(rows$variable))), collapse = ", "),
+                    format(do.call(min, unname(weather_end[[exp]])))), call. = FALSE)
+  }
+  observations[!late, , drop = FALSE]
+}
+
+# variable -> experiment -> treatment -> list(date, mean of that day's replicates).
+# Mirrors orchestrator.py:_last_observations.
+.last_observations <- function(observations) {
+  last <- list()
+  rows <- observations[observations$kind == "timeseries", , drop = FALSE]
+  for (g in split(rows, list(rows$variable, rows$exp_id, rows$treatment), drop = TRUE)) {
+    day <- max(g$date)
+    last[[as.character(g$variable[1])]][[as.character(g$exp_id[1])]][[as.character(as.integer(g$treatment[1]))]] <-
+      list(as.Date(day), mean(as.numeric(g$value[g$date == day])))
+  }
+  last
+}
+
+#' In-season run: choose the curves that fit the observations up to a date best and
+#' follow them as far as the observed weather goes.
+#'
+#' Many parameter sets are simulated (`method.sample.n`, or
+#' `assimilation.recalibration.recal_sample_size`) and scored against the dated
+#' observations up to the date, with the shares of `objective.targets` if set. The weather
+#' may continue after the last observation; no future weather is made up. The best
+#' parameters are saved in `results/<name>/nowcast_state.json` and start the next call.
+#'
+#' Returns `best_theta`, `result`, `forecast` (`variable -> experiment -> table` when
+#' `forecast.active` is set), `curves` (the chosen parameter sets with error and weight),
+#' `targets` (share, observations and error of each objective), `coverage` (each
+#' observation against the span of all tested curves), `last_obs` and `weather_end` (where
+#' the weather ended a run). Mirrors orchestrator.py:nowcast.
 #' @export
 nowcast <- function(cfg, as_of_date, progress = TRUE) {
   name <- cfg$calibrator$name
@@ -936,35 +1008,68 @@ nowcast <- function(cfg, as_of_date, progress = TRUE) {
   if (file.exists(state_path) && requireNamespace("jsonlite", quietly = TRUE)) {
     prev_theta <- tryCatch(jsonlite::fromJSON(state_path)$theta, error = function(e) NULL)
   }
-  obs_all <- .setup(cfg)$obs$table
   ts <- as.Date(as_of_date)
+  forecast_end(cfg, ts)                            # reject a bad setting before the long run
+  limited <- .observed_weather_only(cfg)
+  work <- .seed_starts(limited$cfg, prev_theta)    # warm start from the last calibration
+  setup <- .setup(work)
+  obs_all <- setup$obs$table
+  units <- unlist(lapply(setup$experiments, function(exp) paste(exp, as.integer(setup$treatments[[exp]]))))
   # Undated FileA scalars are end-of-season outcomes; they must not leak into a nowcast.
-  filtered <- obs_all[!is.na(obs_all$date) & obs_all$date <= ts, , drop = FALSE]
-  work <- cfg; work$source <- modifyList(.cfg_get(work, "source", list()), list(table = filtered))
-  work <- .seed_starts(work, prev_theta)
+  filtered <- obs_all[!is.na(obs_all$date) & obs_all$date <= ts &
+                        paste(obs_all$exp_id, as.integer(obs_all$treatment)) %in% units, , drop = FALSE]
+
+  # One run with the start values shows where the weather ends and what can be scored.
+  probe <- .spawn_ensemble(work, list(ps_to_theta(setup$space, setup$space$start)), setup$experiments)[[1]]
+  weather_end <- Filter(length, lapply(probe, function(run) run$weather_end))
+  for (exp in names(limited$ends)) {
+    trts <- as.character(setup$treatments[[exp]])
+    weather_end[[exp]] <- setNames(rep(list(limited$ends[[exp]]), length(trts)), trts)
+  }
+  for (exp in names(weather_end)) {
+    first <- do.call(min, unname(weather_end[[exp]]))
+    if (first < ts) warning(sprintf("%s: the weather ends on %s, before %s; the curves stop there.",
+                                    exp, format(first), format(ts)), call. = FALSE)
+  }
+  filtered <- .drop_unsimulated(filtered, weather_end)
+  scorable <- build_residuals(probe, filtered, work)
+  targets <- names(objective_targets(work))
+  if (nrow(scorable) == 0) {
+    stop("No dated observation up to ", format(ts), " can be compared with a simulation",
+         if (length(targets)) paste0(" of ", paste(targets, collapse = ", ")), ".")
+  }
+  absent <- setdiff(targets, as.character(scorable$user_var))
+  if (length(absent)) {
+    warning(sprintf("No observations of %s up to %s: the curves are chosen from %s alone.",
+                    paste(absent, collapse = ", "), format(ts), paste(setdiff(targets, absent), collapse = ", ")),
+            call. = FALSE)
+  }
+  if (isTRUE(progress)) message(sprintf("Nowcast as of %s: %d observations in scope", format(ts), nrow(scorable)))
+
+  work$source$table <- filtered
+  work$diagnostics$keep_all_objectives <- TRUE
   recal_n <- .cfg_get(.cfg_get(.cfg_get(cfg, "assimilation", list()), "recalibration", list()), "recal_sample_size", NULL)
   if (!is.null(recal_n)) { if (is.null(work$method)) work$method <- list(); if (is.null(work$method$sample)) work$method$sample <- list(); work$method$sample$n <- as.integer(recal_n) }
   result <- calibrate(work, progress = progress)
   if (requireNamespace("jsonlite", quietly = TRUE)) {
     writeLines(jsonlite::toJSON(list(as_of = as.character(ts), theta = result$best_theta), auto_unbox = TRUE), state_path)
   }
-  # {exp: {treatment: (date, mean of that day's replicates)}}
-  last_obs <- list()
-  lai <- filtered[filtered$variable == "LAID" & !is.na(filtered$date), , drop = FALSE]
-  for (exp in unique(lai$exp_id)) {
-    for (trt in unique(lai$treatment[lai$exp_id == exp])) {
-      g <- lai[lai$exp_id == exp & lai$treatment == trt, , drop = FALSE]
-      last_date <- max(g$date)
-      last_obs[[exp]][[as.character(trt)]] <- list(as.Date(last_date), mean(as.numeric(g$value[g$date == last_date])))
-    }
+
+  coverage <- observation_coverage(result$obj_results)
+  outside <- table(as.character(coverage$user_var[!coverage$inside]))
+  if (sum(outside) && length(result$obj_results) > 1L) {
+    warning(sprintf(paste("%d of %d observations lie outside the range of all %d tested curves (%s). No parameter set can",
+                          "match them: check the observations, weather and soil, then the parameter ranges."),
+                    sum(outside), nrow(coverage), length(result$obj_results),
+                    paste0(names(outside), ": ", outside, collapse = ", ")), call. = FALSE)
   }
-  forecasts <- list()
-  if (isTRUE(.cfg_get(.cfg_get(cfg, "forecast", list()), "active", FALSE))) {
-    for (var in unlist(.cfg_get(.cfg_get(cfg, "forecast", list()), "variables", list("LAID")))) {
-      forecasts[[var]] <- forecast_lai(work, result, last_obs = last_obs, variable = var)
-    }
-  }
-  list(as_of = as.character(ts), best_theta = result$best_theta, result = result, forecast = forecasts, last_obs = last_obs)
+  last_obs <- .last_observations(filtered)
+  forecasts <- if (isTRUE(.cfg_get(.cfg_get(cfg, "forecast", list()), "active", FALSE))) {
+    forecast_variables(work, result, last_obs = last_obs, as_of = ts)
+  } else list()
+  list(as_of = as.character(ts), best_theta = result$best_theta, result = result, forecast = forecasts,
+       last_obs = last_obs, weather_end = weather_end, curves = selected_curves(work, result),
+       targets = target_table(work, result), coverage = coverage)
 }
 
 calibrate_fixed_design <- function(cfg, samples, progress = TRUE) {
