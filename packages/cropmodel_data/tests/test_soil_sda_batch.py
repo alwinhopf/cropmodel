@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from cropmodel_data import soil_gnatsgo, soil_sda_batch, soil_ssurgo, soil_ssurgo_alderman
+from cropmodel_data.spatial_fallback import provider_outcomes, spatial_fallback_provider
 
 PROVIDERS = {
     "ssurgo": soil_ssurgo.process_soils_ssurgo,
@@ -16,13 +17,13 @@ PROVIDERS = {
     "alderman": soil_ssurgo_alderman.process_soils_ssurgo_alderman,
 }
 # Longitude -> map unit: 101 deep, 102 bedrock at 95 cm, 103 water, 104 dominant
-# component without horizons. Longitude -60 is offshore.
-UNITS = {-90: "101", -91: "102", -92: "103", -93: "104", -60: None}
-BEDROCK = {"101": None, "102": "95", "103": None, "104": "60"}
+# component without horizons, 105 no sand data. Longitude -60 is offshore.
+UNITS = {-90: "101", -91: "102", -92: "103", -93: "104", -94: "105", -60: None}
+BEDROCK = {"101": None, "102": "95", "103": None, "104": "60", "105": None}
 COMPONENTS = {"101": [("11", "80"), ("12", "20")], "102": [("21", "90")], "103": [],
-              "104": [("41", "70"), ("42", "30")]}
+              "104": [("41", "70"), ("42", "30")], "105": [("51", "90")]}
 HORIZONS = {"11": [(0, 30, 22, 30), (30, 200, 28, 25)], "12": [(0, 200, 15, 50)],
-            "21": [(0, 40, 18, 40), (40, 95, 30, 20)], "41": [], "42": [(0, 60, 12, 60)]}
+            "21": [(0, 40, 18, 40), (40, 95, 30, 20)], "41": [], "42": [(0, 60, 12, 60)], "51": [(0, 200, 20, None)]}
 
 
 class FakeSda:
@@ -151,6 +152,53 @@ def test_bedrock_query_failure_is_retryable_not_a_200_cm_profile(provider, lons,
     profiles, _ = run(provider, grid(lons), folder)
     last_layer = [line.split() for line in profiles["P0"].splitlines() if line.strip()][-1]
     assert int(last_layer[0]) == 95
+
+
+def outcome(folder, point="P0"):
+    return provider_outcomes(str(folder / "sol"))[point]["status"]
+
+
+@pytest.mark.parametrize("provider", ["ssurgo", "gnatsgo"])
+def test_point_with_missing_sand_is_logged_and_the_run_carries_on(provider, sda, folder):
+    profiles, reasons = run(provider, grid([-90, -94, -91]), folder)
+    assert set(profiles) == {"P0", "P2"}
+    assert list(reasons) == ["P1"]
+    assert reasons["P1"].startswith("invalid_data: worker failed (") and "sand_pct" in reasons["P1"]
+    assert set(read_mapping(folder)["ID"]) == {"P0", "P2"}
+    assert outcome(folder, "P1") == "no_data"
+
+
+@pytest.mark.parametrize("provider,module", [("ssurgo", soil_ssurgo), ("gnatsgo", soil_gnatsgo)])
+def test_unexpected_error_is_logged_as_retryable(provider, module, sda, folder, monkeypatch):
+    write = module._write_sol
+
+    def full_disk(profile, output_dir):
+        if profile["ID"].iloc[0] == "P1":
+            raise OSError("disk full")
+        write(profile, output_dir)
+    monkeypatch.setattr(module, "_write_sol", full_disk)
+    profiles, reasons = run(provider, grid([-90, -90, -91]), folder)
+    assert set(profiles) == {"P0", "P2"}
+    assert reasons == {"P1": "worker_error: worker failed (disk full)"}
+    assert outcome(folder, "P1") == "retryable"
+
+
+@pytest.mark.parametrize("provider", ["ssurgo", "gnatsgo"])
+@pytest.mark.parametrize("query", ["muaggatt", "chorizon", "SDA_Get_Mukey"])
+def test_spatial_fallback_does_not_move_a_point_during_an_outage(provider, query, sda, folder):
+    if provider == "gnatsgo" and query == "SDA_Get_Mukey":
+        pytest.skip("gNATSGO does not use this query")
+    attempts = []
+
+    def short_outage(sql):
+        attempts.extend([sql] if query in sql else [])
+        return query in sql and len(attempts) <= 3
+    sda.fail = short_outage
+    options = {"enabled": True, "mode": "nearest_valid", "max_distance_m": 100, "search_step_m": 50}
+    spatial_fallback_provider(PROVIDERS[provider], options)(
+        grid([-91]), str(folder / "map.csv"), str(folder / "sol"), 1, "ID", "LAT", "LONG")
+    assert not (folder / "sol" / "P0.SOL").exists()
+    assert outcome(folder) == "retryable"
 
 
 def test_alderman_fallback_bedrock_failure_writes_no_profile(sda, folder):

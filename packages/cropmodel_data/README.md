@@ -625,6 +625,13 @@ reasons. Single-point calls, Alderman soil-name lookups and `STATSGO=TRUE` alway
 A failed bedrock query is a retryable `network:` failure, never an assumed 200 cm
 profile. Map units for which SDA records no bedrock still use 200 cm.
 
+SSURGO and gNATSGO log a point that raises an error and carry on. `invalid_data:` means
+that its soil data are incomplete or invalid, such as missing sand; `worker_error:` is
+anything unexpected, such as a full disk. Both providers record every failure in
+`download_outcomes.log` beside the `.SOL` files. With the spatial fallback enabled, only
+points without usable soil data may move; `network:` and `worker_error:` points stay and
+can be retried.
+
 The SSURGO_ALDERMAN mapping CSV has one row per grid point. Points without a profile have
 no component details; details of points finished in an earlier run are kept.
 

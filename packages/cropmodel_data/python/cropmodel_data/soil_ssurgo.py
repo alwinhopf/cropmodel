@@ -384,6 +384,18 @@ def _process_point(args: dict):
     return profile_df
 
 
+def _record_failures(output_dir: str, failures: list) -> None:
+    """Record *failures* beside the .SOL files.
+
+    The spatial fallback may move a point without usable soil data, but never one
+    that a service or an unexpected error stopped.
+    """
+    from .spatial_fallback import record_provider_outcome
+    for failure in failures:
+        retry = failure["reason"].startswith(("network:", "worker_error:"))
+        record_provider_outcome(output_dir, failure["ID"], "retryable" if retry else "no_data", failure["reason"])
+
+
 def _prefetch_block(tasks: list) -> bool:
     """Attach batched SDA answers to *tasks*: three queries instead of three per point.
 
@@ -506,6 +518,7 @@ def process_soils_ssurgo(
             csv_header_written = True
 
     if failures:
+        _record_failures(output_dir_individual, failures)
         fail_df = pd.DataFrame(failures)[["ID", "latitude", "longitude", "reason"]]
         base = os.path.splitext(os.path.basename(output_dir_csv))[0]
         failure_log = os.path.join(
@@ -521,6 +534,8 @@ def process_soils_ssurgo(
             "no-coverage": "no SSURGO map unit here (outside survey area / offshore)",
             "no-soil": "non-soil map unit (Water, Urban, Pits, Rock) — no horizons exist",
             "no-layers": "horizons present but unusable after depth filtering",
+            "invalid_data": "soil data incomplete or invalid, e.g. missing sand",
+            "worker_error": "unexpected error; see the log, then re-run",
         }
         print(f"[SSURGO] {len(fail_df)} of {n_proc} processed point(s) produced NO soil profile:")
         for key in sorted(counts):

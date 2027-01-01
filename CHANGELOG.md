@@ -145,6 +145,12 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
   fails (Python and R). The point is reported as a `network:` failure and retried on the next
   run. Existing `.SOL` files are kept on resume and do not show whether their bedrock query
   failed: delete and rebuild 200 cm profiles from runs with SDA errors.
+- R SSURGO and gNATSGO no longer stop at the first map unit with unusable soil data, such as
+  missing sand. The point is logged as `invalid_data:` and the run carries on, as in Python.
+  Unexpected errors, such as a full disk, are logged as `worker_error:` and can be retried.
+- **(results)** With `input_fallback_enabled`, a short SDA outage no longer moves an SSURGO
+  point to a neighbouring location (Python and R). SSURGO now records failures beside the
+  `.SOL` files, as gNATSGO did. In gNATSGO, unexpected errors no longer move a point either.
 - SSURGO, gNATSGO and SSURGO_ALDERMAN fetch Soil Data Access answers in batches: about 15
   requests per 1,000 points instead of 3,000 (gNATSGO still needs one SoilWeb request per
   point). The layer averages use arrays instead of data frames. Results do not change.

@@ -45,6 +45,7 @@ from .soil_ssurgo import (
     _horizon_arrays,
     _mapunit_names,
     _mapunit_rows,
+    _record_failures,
     _saxton_rawls,
     _saxton_rawls_ssks,
     _sda_query_result,
@@ -390,11 +391,7 @@ def process_soils_gnatsgo(
 
     if failures:
         # The CSV may live outside the inputs; recovery needs local outcomes.
-        from .spatial_fallback import record_provider_outcome
-        for failure in failures:
-            reason = failure['reason']
-            status = 'retryable' if reason.startswith('network:') else 'no_data'
-            record_provider_outcome(output_dir_individual,failure['ID'],status,reason)
+        _record_failures(output_dir_individual, failures)
         fail_df = pd.DataFrame(failures)[["ID", "latitude", "longitude", "reason"]]
         base = os.path.splitext(os.path.basename(output_dir_csv))[0]
         failure_log = os.path.join(os.path.dirname(output_dir_csv), f"{base}_download_failures.csv")

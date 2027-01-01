@@ -77,8 +77,29 @@ calculate_soil_properties <- function(soil_properties, top_depth, bottom_depth) 
 }
 
 # --- DSSAT Formatting ---
+# Errors in `expr` mean that the soil data of this point cannot be used. Any other
+# error (disk, code) says nothing about the soil.
+.soil_data_step <- function(expr) tryCatch(expr, error = function(e)
+  stop(structure(class = c("soil_data_error", "error", "condition"), list(message = conditionMessage(e), call = NULL))))
+
+# Failure record for a point whose processing raised `error`.
+.soil_point_failure <- function(error, id, latitude, longitude) {
+  category <- if (inherits(error, "soil_data_error")) "invalid_data" else "worker_error"
+  list(.fail = TRUE, ID = as.character(id), latitude = latitude, longitude = longitude,
+       reason = sprintf("%s: worker failed (%s)", category, conditionMessage(error)))
+}
+
+# Record failures beside the .SOL files. The spatial fallback may move a point without
+# usable soil data, but never one that a service or an unexpected error stopped.
+.soil_record_failures <- function(output_dir, failures) {
+  for (i in seq_len(nrow(failures))) {
+    retry <- grepl("^(network|worker_error):", failures$reason[i])
+    record_provider_outcome(output_dir, failures$ID[i], if (retry) "retryable" else "no_data", failures$reason[i])
+  }
+}
+
 format_dssat_soil_single <- function(profile_data, output_dir) {
-  soil_validate_usda_profile(profile_data)
+  .soil_data_step(soil_validate_usda_profile(profile_data))
   soil_id <- as.character(profile_data$ID[1])
   filename <- file.path(output_dir, paste0(soil_id, ".SOL"))
   
@@ -131,7 +152,7 @@ format_dssat_soil_single <- function(profile_data, output_dir) {
     })
   cat("\n", file = filename, append = TRUE)
   issue <- soil_file_issue(filename)
-  if (!is.null(issue)) stop(issue)
+  if (!is.null(issue)) .soil_data_step(stop(issue))
   if (!file.rename(filename, destination)) stop("Cannot atomically publish soil file")
   profile_data$depth_bottom <- as.numeric(sub(".*-", "", sub("cm", "", profile_data$depth_range)))
   soil_write_hydraulic_provenance(profile_data, destination, "USDA")
@@ -217,7 +238,7 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
   # reason is prefixed with a category ("network:", "no-coverage:", "no-soil:",
   # "no-layers:") so the main process can tally and log exactly why each point
   # produced no .SOL -- instead of the old silent return(NULL).
-  process_point_wrapper <- function(point_data_row) {
+  process_point <- function(point_data_row) {
     ID   <- as.character(point_data_row[[id_col]])
     LATv <- point_data_row[[lat_col]]
     LONv <- point_data_row[[long_col]]
@@ -309,12 +330,17 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
       bedrock_depth_cm=bedrock_depth,
       hydraulic = NULL
     )
-    results_df <- soil_usda_hydraulics(results_df)
+    results_df <- .soil_data_step(soil_usda_hydraulics(results_df))
 
     # WRITE .SOL FILE IMMEDIATELY
     format_dssat_soil_single(results_df, output_dir_individual)
     return(results_df)
   }
+
+  # As in Python, a point that raises an error is logged and the run carries on.
+  process_point_wrapper <- function(point_data_row) tryCatch(
+    process_point(point_data_row),
+    error = function(e) .soil_point_failure(e, point_data_row[[id_col]], point_data_row[[lat_col]], point_data_row[[long_col]]))
   
   # --- CHUNK SETUP ---
   total_points <- nrow(points_to_process)
@@ -426,6 +452,7 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
       reason    = vapply(all_fails, function(f) as.character(f$reason), character(1)),
       stringsAsFactors = FALSE
     )
+    .soil_record_failures(output_dir_individual, fail_df)
     failure_log <- file.path(dirname(output_dir_csv),
         paste0(tools::file_path_sans_ext(basename(output_dir_csv)), "_download_failures.csv"))
     readr::write_csv(fail_df, failure_log)
@@ -440,6 +467,8 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
           "no-coverage" = "no SSURGO map unit here (outside survey area / offshore)",
           "no-soil"     = "non-soil map unit (Water, Urban, Pits, Rock) -- no horizons exist",
           "no-layers"   = "horizons present but unusable after depth filtering",
+          "invalid_data" = "soil data incomplete or invalid, e.g. missing sand",
+          "worker_error" = "unexpected error -- see the log, then re-run",
           "other")))
     message(sprintf("   Per-point details (ID, lat, long, reason) -> %s", failure_log))
   } else {

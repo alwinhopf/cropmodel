@@ -90,7 +90,7 @@ gnatsgo_mukey_at_point <- function(lat, lon, buffer_m = 45, max_retries = 3,
 
 # --- DSSAT .SOL writer (gNATSGO-labelled; identical column layout to SSURGO) ---
 format_dssat_soil_gnatsgo <- function(profile_data, output_dir) {
-  soil_validate_usda_profile(profile_data)
+  .soil_data_step(soil_validate_usda_profile(profile_data))
   soil_id <- as.character(profile_data$ID[1])
   filename <- file.path(output_dir, paste0(soil_id, ".SOL"))
   if (is.null(soil_file_issue(filename))) return()
@@ -135,7 +135,7 @@ format_dssat_soil_gnatsgo <- function(profile_data, output_dir) {
     })
   cat("\n", file = filename, append = TRUE)
   issue <- soil_file_issue(filename)
-  if (!is.null(issue)) stop(issue)
+  if (!is.null(issue)) .soil_data_step(stop(issue))
   if (!file.rename(filename, destination)) stop("Cannot atomically publish soil file")
   profile_data$depth_bottom <- as.numeric(sub(".*-", "", sub("cm", "", profile_data$depth_range)))
   soil_write_hydraulic_provenance(profile_data, destination, "USDA")
@@ -199,7 +199,7 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
   }
 
   # --- Worker: WCS mukey lookup, then SSURGO-identical tabular path ----------
-  process_point_wrapper <- function(point_data_row) {
+  process_point <- function(point_data_row) {
     ID   <- as.character(point_data_row[[id_col]])
     LATv <- point_data_row[[lat_col]]
     LONv <- point_data_row[[long_col]]
@@ -277,10 +277,15 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
       ID = ID, longitude = LONv, latitude = LATv, bedrock_depth_cm = bedrock_depth,
       hydraulic = NULL
     )
-    results_df <- soil_usda_hydraulics(results_df)
+    results_df <- .soil_data_step(soil_usda_hydraulics(results_df))
     format_dssat_soil_gnatsgo(results_df, output_dir_individual)
     results_df
   }
+
+  # As in Python, a point that raises an error is logged and the run carries on.
+  process_point_wrapper <- function(point_data_row) tryCatch(
+    process_point(point_data_row),
+    error = function(e) .soil_point_failure(e, point_data_row[[id_col]], point_data_row[[lat_col]], point_data_row[[long_col]]))
 
   total_points <- nrow(points_to_process)
   CHUNK_SIZE <- 10000
@@ -362,11 +367,7 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
       reason    = vapply(all_fails, function(f) as.character(f$reason), character(1)),
       stringsAsFactors = FALSE)
     # The CSV may live outside the inputs; recovery needs local outcomes.
-    for (i in seq_len(nrow(fail_df))) {
-      reason <- fail_df$reason[i]
-      status <- if(startsWith(reason,"network:")) "retryable" else "no_data"
-      record_provider_outcome(output_dir_individual,fail_df$ID[i],status,reason)
-    }
+    .soil_record_failures(output_dir_individual, fail_df)
     failure_log <- file.path(dirname(output_dir_csv),
         paste0(tools::file_path_sans_ext(basename(output_dir_csv)), "_download_failures.csv"))
     readr::write_csv(fail_df, failure_log)
@@ -380,6 +381,8 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
           "no-soil"     = "non-soil map unit (Water, Urban, Pits, Rock) -- no horizons exist",
           "no-tabular"  = "gNATSGO mukey not in SDA (Raster Soil Survey unit)",
           "no-layers"   = "horizons present but unusable after depth filtering",
+          "invalid_data" = "soil data incomplete or invalid, e.g. missing sand",
+          "worker_error" = "unexpected error -- see the log, then re-run",
           "other")))
     message(sprintf("   Per-point details (ID, lat, long, reason) -> %s", failure_log))
   } else {

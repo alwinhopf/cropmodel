@@ -3,14 +3,14 @@
 library(testthat)
 
 # Longitude -> map unit: 101 deep, 102 bedrock at 95 cm, 103 water, 104 dominant
-# component without horizons. Longitude -60 is offshore.
-sda_units <- c("-90" = "101", "-91" = "102", "-92" = "103", "-93" = "104")
-sda_bedrock <- c("101" = NA, "102" = "95", "103" = NA, "104" = "60")
-sda_components <- data.frame(mukey = c("101", "101", "102", "104", "104"), cokey = c("11", "12", "21", "41", "42"),
-                             comppct_r = c(80, 20, 90, 70, 30))
-sda_horizons <- data.frame(cokey = c("11", "11", "12", "21", "21", "42"), hzdept_r = c(0, 30, 0, 0, 40, 0),
-                           hzdepb_r = c(30, 200, 200, 40, 95, 60), claytotal_r = c(22, 28, 15, 18, 30, 12),
-                           sandtotal_r = c(30, 25, 50, 40, 20, 60), om_r = 1.5, dbthirdbar_r = 1.4,
+# component without horizons, 105 no sand data. Longitude -60 is offshore.
+sda_units <- c("-90" = "101", "-91" = "102", "-92" = "103", "-93" = "104", "-94" = "105")
+sda_bedrock <- c("101" = NA, "102" = "95", "103" = NA, "104" = "60", "105" = NA)
+sda_components <- data.frame(mukey = c("101", "101", "102", "104", "104", "105"),
+                             cokey = c("11", "12", "21", "41", "42", "51"), comppct_r = c(80, 20, 90, 70, 30, 90))
+sda_horizons <- data.frame(cokey = c("11", "11", "12", "21", "21", "42", "51"), hzdept_r = c(0, 30, 0, 0, 40, 0, 0),
+                           hzdepb_r = c(30, 200, 200, 40, 95, 60, 200), claytotal_r = c(22, 28, 15, 18, 30, 12, 20),
+                           sandtotal_r = c(30, 25, 50, 40, 20, 60, NA), om_r = 1.5, dbthirdbar_r = 1.4,
                            wfifteenbar_r = 14, wthirdbar_r = 29, wtenthbar_r = 33, wsatiated_r = 45)
 sda_unit_at <- function(lon) unname(sda_units[as.character(round(as.numeric(lon)))])
 
@@ -50,8 +50,9 @@ sda_grid <- function(lons) {
                coords = c("LONG", "LAT"), remove = FALSE, crs = 4326)
 }
 
-# Run a provider on the fake SDA: list(profiles, reasons, queries).
-sda_run <- function(provider, points, folder, fail = function(sql) FALSE) {
+# Run a provider on the fake SDA: list(profiles, reasons, queries). `wrap` may
+# decorate the provider, for example with the spatial fallback.
+sda_run <- function(provider, points, folder, fail = function(sql) FALSE, cores = 1L, wrap = identity) {
   queries <- character(0)
   answer <- function(sql) {
     queries <<- c(queries, sql)
@@ -73,10 +74,10 @@ sda_run <- function(provider, points, folder, fail = function(sql) FALSE) {
     gnatsgo_mukey_at_point = function(lat, lon, ...) list(ok = TRUE, mukey = sda_unit_at(lon), error = NA_character_),
     .package = "cropmodeldata")
   dir.create(folder, recursive = TRUE, showWarnings = FALSE)
-  provider_function <- get(paste0("process_soils_", provider), asNamespace("cropmodeldata"))
+  provider_function <- wrap(get(paste0("process_soils_", provider), asNamespace("cropmodeldata")))
   # A run without any profile may stop; the failure log below says why.
   invisible(capture.output(suppressMessages(suppressWarnings(try(provider_function(
-    points, file.path(folder, "map.csv"), file.path(folder, "sol"), 1L, "ID", "LAT", "LONG",
+    points, file.path(folder, "map.csv"), file.path(folder, "sol"), cores, "ID", "LAT", "LONG",
     function(x) paste0("(", paste0("'", unique(x), "'", collapse = ","), ")")), silent = TRUE)))))
   files <- list.files(file.path(folder, "sol"), "\\.SOL$", full.names = TRUE)
   log <- file.path(folder, "map_download_failures.csv")
@@ -127,6 +128,53 @@ for (provider in c("ssurgo", "gnatsgo")) {
       again <- sda_run(provider, sda_grid(lons), folder)
       last_layer <- tail(Filter(nzchar, trimws(again$profiles$P0)), 1)
       expect_identical(strsplit(last_layer, " +")[[1]][1], "95")
+    }
+  })
+}
+
+sda_outcome <- function(folder, point = "P0") provider_outcomes(file.path(folder, "sol"))[[point]]$status
+
+for (provider in c("ssurgo", "gnatsgo")) {
+  test_that(paste(provider, "logs a point with missing sand and carries on"), {
+    for (cores in 1:2) { # two cores fork on Linux, where one error also lost the other points of its worker
+      folder <- sda_folder()
+      result <- sda_run(provider, sda_grid(c(-90, -94, -91, -90, -91)), folder, cores = cores)
+      expect_setequal(names(result$profiles), c("P0", "P2", "P3", "P4"))
+      expect_length(result$reasons, 1L)
+      expect_match(result$reasons, "^invalid_data: worker failed \\(.*sand_pct")
+      expect_setequal(unique(utils::read.csv(file.path(folder, "map.csv"))$ID), c("P0", "P2", "P3", "P4"))
+      expect_identical(sda_outcome(folder, "P1"), "no_data")
+    }
+  })
+
+  test_that(paste(provider, "logs an unexpected error as retryable"), {
+    writer <- if (provider == "ssurgo") "format_dssat_soil_single" else "format_dssat_soil_gnatsgo"
+    write <- get(writer, asNamespace("cropmodeldata"))
+    full_disk <- function(profile_data, output_dir) {
+      if (profile_data$ID[1] == "P1") stop("disk full")
+      write(profile_data, output_dir)
+    }
+    do.call(local_mocked_bindings, c(stats::setNames(list(full_disk), writer), .package = "cropmodeldata"))
+    folder <- sda_folder()
+    result <- sda_run(provider, sda_grid(c(-90, -90, -91)), folder)
+    expect_setequal(names(result$profiles), c("P0", "P2"))
+    expect_identical(result$reasons, "worker_error: worker failed (disk full)")
+    expect_identical(sda_outcome(folder, "P1"), "retryable")
+  })
+
+  test_that(paste(provider, "point is not moved by the spatial fallback during an outage"), {
+    fallback <- function(processor) spatial_fallback_provider(
+      processor, list(enabled = TRUE, mode = "nearest_valid", max_distance_m = 100, search_step_m = 50))
+    for (query in c("muaggatt", "chorizon")) {
+      attempts <- 0L
+      outage <- function(sql) {
+        attempts <<- attempts + grepl(query, sql)
+        grepl(query, sql) && attempts <= 1L # the mocked query function does not retry
+      }
+      folder <- sda_folder()
+      result <- sda_run(provider, sda_grid(-91), folder, fail = outage, wrap = fallback)
+      expect_length(result$profiles, 0L)
+      expect_identical(sda_outcome(folder), "retryable")
     }
   })
 }
