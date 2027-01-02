@@ -7,8 +7,7 @@ import pandas as pd
 from .soil_hydraulics import predictor, supplied_frame
 
 from .soil_raster_common import (
-    DEPTHS, coords, find_raster, sample_raster, texture_to_pct, write_mapping,
-    write_profiles, complete_profiles,
+    DEPTHS, coords, find_raster, sample_raster, texture_to_pct, publish_profiles,
 )
 
 
@@ -18,6 +17,22 @@ def _first_existing(root, token_groups, depth):
         if p:
             return p
     return None
+
+
+def _organic_carbon(om):
+    """Organic carbon (%) of one cell; NaN, which skips the point, unless defaults are enabled."""
+    try:
+        return predictor(om / 1.724, 1.0, "soc_pct")
+    except ValueError:
+        return np.nan
+
+
+def _water_limits(df):
+    df = supplied_frame(df, "HiHydroSoil v2.0")
+    df["bdod"] = (1 - df["SSAT"]) * 2.65
+    if ((df["SLLL"] < 0) | (df["SSAT"] > 1)).any():
+        raise ValueError("Invalid HiHydroSoil water fractions after scaling")
+    return df
 
 
 def process_soils_hihydrosoil(
@@ -61,18 +76,13 @@ def process_soils_hihydrosoil(
                 "ID": pid, "latitude": lats[i], "longitude": lons[i],
                 "depth_bottom": dbot, "depth_center": dctr,
                 "sand": sa, "clay": cl, "silt": si, "bdod": bdod,
-                "soc_pct": predictor(om[i] / 1.724, 1.0, "soc_pct"),
+                "soc_pct": _organic_carbon(om[i]),
                 "dul_source": sdul_path,
                 "cfvo": 0.0, "SLLL": slll[i], "SDUL": sdul[i],
                 "SSAT": ssat[i],
                 # ksat already scaled to cm/day; DSSAT SSKS is cm/h (/24).
                 "SSKS": (ksat[i] / 24.0) if np.isfinite(ksat[i]) else np.nan,
             })
-    df = complete_profiles(pd.DataFrame(rows), [d[1] for d in DEPTHS],
-                           ["sand", "clay", "bdod", "soc_pct", "SLLL", "SDUL", "SSAT"], "HiHydroSoil")
-    df = supplied_frame(df, "HiHydroSoil v2.0")
-    df["bdod"] = (1 - df["SSAT"]) * 2.65
-    if ((df["SLLL"] < 0) | (df["SSAT"] > 1)).any():
-        raise ValueError("Invalid HiHydroSoil water fractions after scaling")
-    write_profiles(df, output_sol_dir, "HiHydroSoil v2.0", "local hydraulic rasters")
-    write_mapping(df.ID.drop_duplicates().tolist(), output_csv_path)
+    publish_profiles(pd.DataFrame(rows), _water_limits, output_sol_dir, output_csv_path,
+                     "HiHydroSoil", "HiHydroSoil v2.0", "local hydraulic rasters", [d[1] for d in DEPTHS],
+                     ["sand", "clay", "bdod", "soc_pct", "SLLL", "SDUL", "SSAT"])

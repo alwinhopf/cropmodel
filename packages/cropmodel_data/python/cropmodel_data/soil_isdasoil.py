@@ -28,15 +28,13 @@
 
 import math
 import os
-import warnings
-from typing import Optional
-
 import numpy as np
 import pandas as pd
 
 from .weather_format import format_wth_value
 
-from .soil_ssurgo import _failure, _saxton_rawls, _saxton_rawls_ssks
+from .soil_raster_common import sample_remote
+from .soil_ssurgo import _failure, _record_failures, _saxton_rawls, _saxton_rawls_ssks
 
 _ISDA_BASE = "https://isdasoil.s3.amazonaws.com/soil_data"
 _ISDA_NODATA = 255
@@ -66,25 +64,13 @@ def _back_transform(prop: str, raw: np.ndarray) -> np.ndarray:
     return v                              # clay_content / sand_content: %
 
 
-def _sample_property(prop: str, xs, ys) -> Optional[np.ndarray]:
-    """Sample the mean bands (0-20, 20-50 cm) of one iSDAsoil property.
+def _sample_property(prop: str, lats, lons) -> np.ndarray:
+    """Real-unit values of the mean bands (0-20, 20-50 cm): (points, 2), NaN without data.
 
-    *xs*, *ys* are coordinates already in the raster CRS (EPSG:3857). Returns an
-    (n_points, 2) array of real-unit values, or None if the COG can't be read.
+    Raises when the file cannot be read, so that an outage never turns into
+    default soil values or a point "outside coverage".
     """
-    import rasterio
-    url = f"/vsicurl/{_ISDA_BASE}/{prop}/{prop}.tif"
-    try:
-        with rasterio.open(url) as ds:
-            samples = np.array([list(v)[:2] for v in ds.sample(list(zip(xs, ys)))])
-    except Exception as exc:  # noqa: BLE001
-        warnings.warn(f"iSDAsoil: could not read {prop} COG: {exc}")
-        return None
-    out = np.column_stack([
-        _back_transform(prop, samples[:, 0]),
-        _back_transform(prop, samples[:, 1]),
-    ])
-    return out
+    return _back_transform(prop, sample_remote(f"{_ISDA_BASE}/{prop}/{prop}.tif", lats, lons, bands=2))
 
 
 # ---------------------------------------------------------------------------
@@ -138,6 +124,35 @@ def _write_sol(profile: pd.DataFrame, output_dir: str) -> None:
     write_provenance(profile, path, "isdasoil")
 
 
+def _profile(ID, lat, lon, values) -> pd.DataFrame:
+    """DSSAT layers of one point from its two depth values per property."""
+    from .soil_hydraulics import predictor, usda_layer
+    layer_rows = []
+    for (bottom, depth_idx) in _LAYERS:
+        top = 0 if bottom == 20 else (20 if bottom == 50 else 50)
+        clay = predictor(values["clay_content"][depth_idx], 20.0, "clay_pct")
+        sand = predictor(values["sand_content"][depth_idx], 40.0, "sand_pct")
+        om = predictor(values["carbon_organic"][depth_idx] / 10.0 * 1.724, 1.0, "om_pct")  # g/kg->OC%->OM%
+        bd = predictor(values["bulk_density"][depth_idx], 1.4, "bulk_density")
+        silt = max(0.0, 100.0 - clay - sand)
+        SLLL, SDUL, SSAT = _saxton_rawls(sand, clay, om)  # Saxton & Rawls takes OM%
+        SSKS = _saxton_rawls_ssks(SSAT, SDUL, SLLL, cf=0.0, bd=bd)
+        layer_rows.append({
+            "ID": ID, "latitude": lat, "longitude": lon,
+            "depth_top": top, "depth_bottom": bottom,
+            "clay_pct": clay, "sand_pct": sand, "silt_pct": silt,
+            "om_pct": om, "bulk_density": bd,
+            "SLLL": SLLL, "SDUL": SDUL, "SSAT": SSAT,
+            "SSKS": SSKS,
+        })
+    profile_df = pd.DataFrame(layer_rows)
+    for i, layer in profile_df.iterrows():
+        resolved = usda_layer({}, layer.sand_pct, layer.clay_pct, layer.om_pct)
+        for key, value in resolved.items():
+            profile_df.loc[i, key] = value
+    return profile_df
+
+
 # ---------------------------------------------------------------------------
 # Public entry point — signature mirrors process_soils_ssurgo
 # ---------------------------------------------------------------------------
@@ -160,8 +175,6 @@ def process_soils_isdasoil(
     """
     from .provider_cache import prepare_provider_output
     prepare_provider_output(output_dir_individual, "process_soils_isdasoil")
-    import geopandas as gpd
-    from pyproj import Transformer
 
     print("Starting iSDAsoil Processing (Smart Resume Mode)...")
     os.makedirs(output_dir_individual, exist_ok=True)
@@ -184,14 +197,9 @@ def process_soils_isdasoil(
     ids = todo[id_col].astype(str).tolist()
     lats = todo[lat_col].astype(float).to_numpy()
     lons = todo[long_col].astype(float).to_numpy()
-    xs, ys = Transformer.from_crs(4326, 3857, always_xy=True).transform(lons, lats)
 
-    props = {}
-    for prop in ("clay_content", "sand_content", "carbon_organic", "bulk_density"):
-        props[prop] = _sample_property(prop, np.atleast_1d(xs), np.atleast_1d(ys))
-    if props["clay_content"] is None or props["sand_content"] is None:
-        print("iSDAsoil: clay/sand COGs unreadable; aborting (check network / S3 access).")
-        return False
+    props = {prop: _sample_property(prop, lats, lons)
+             for prop in ("clay_content", "sand_content", "carbon_organic", "bulk_density")}
 
     results, failures = [], []
     csv_header_written = os.path.exists(output_dir_csv)
@@ -205,36 +213,12 @@ def process_soils_isdasoil(
                 "no-coverage: no iSDAsoil value at this location (outside Africa / water / nodata)"))
             continue
 
-        layer_rows = []
-        for (bottom, depth_idx) in _LAYERS:
-            top = 0 if bottom == 20 else (20 if bottom == 50 else 50)
-            clay = props["clay_content"][i, depth_idx]
-            sand = props["sand_content"][i, depth_idx]
-            oc_gkg = props["carbon_organic"][i, depth_idx] if props["carbon_organic"] is not None else np.nan
-            bd = props["bulk_density"][i, depth_idx] if props["bulk_density"] is not None else np.nan
-            from .soil_hydraulics import predictor
-            clay = predictor(clay, 20.0, "clay_pct")
-            sand = predictor(sand, 40.0, "sand_pct")
-            om = predictor(oc_gkg / 10.0 * 1.724, 1.0, "om_pct")  # g/kg->OC%->OM%
-            bd = predictor(bd, 1.4, "bulk_density")
-            silt = max(0.0, 100.0 - clay - sand)
-            SLLL, SDUL, SSAT = _saxton_rawls(sand, clay, om)  # Saxton & Rawls takes OM%
-            SSKS = _saxton_rawls_ssks(SSAT, SDUL, SLLL, cf=0.0, bd=bd)
-            layer_rows.append({
-                "ID": ID, "latitude": lat, "longitude": lon,
-                "depth_top": top, "depth_bottom": bottom,
-                "clay_pct": clay, "sand_pct": sand, "silt_pct": silt,
-                "om_pct": om, "bulk_density": bd,
-                "SLLL": SLLL, "SDUL": SDUL, "SSAT": SSAT,
-                "SSKS": SSKS,
-            })
-        profile_df = pd.DataFrame(layer_rows)
-        from .soil_hydraulics import usda_layer
-        for i, layer in profile_df.iterrows():
-            resolved = usda_layer({}, layer.sand_pct, layer.clay_pct, layer.om_pct)
-            for key, value in resolved.items():
-                profile_df.loc[i, key] = value
-        _write_sol(profile_df, output_dir_individual)
+        try:
+            profile_df = _profile(ID, lat, lon, {prop: values[i] for prop, values in props.items()})
+            _write_sol(profile_df, output_dir_individual)
+        except ValueError as exc:    # unusable cell values; the other points go on
+            failures.append(_failure(ID, lat, lon, f"invalid_data: {exc}"))
+            continue
         results.append(profile_df)
 
     if results:
@@ -242,12 +226,13 @@ def process_soils_isdasoil(
             output_dir_csv, mode="a", index=False, header=not csv_header_written)
 
     if failures:
+        _record_failures(output_dir_individual, failures)
         fail_df = pd.DataFrame(failures)[["ID", "latitude", "longitude", "reason"]]
         base = os.path.splitext(os.path.basename(output_dir_csv))[0]
         failure_log = os.path.join(os.path.dirname(output_dir_csv), f"{base}_download_failures.csv")
         fail_df.to_csv(failure_log, index=False)
         print(f"[iSDAsoil] {len(fail_df)} of {len(ids)} point(s) produced NO soil profile "
-              f"(no-coverage: outside Africa / water). Details -> {failure_log}")
+              f"(mostly outside Africa or water). Details -> {failure_log}")
 
     print("iSDAsoil Processing Complete.")
     return True

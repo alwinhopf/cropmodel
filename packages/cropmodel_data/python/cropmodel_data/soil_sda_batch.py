@@ -34,6 +34,21 @@ def sql_in(keys) -> str:
     return "(" + ",".join("'" + str(k).replace("'", "''") + "'" for k in keys) + ")"
 
 
+def point_mukey_sql(lat, lon, ssurgo=True, statsgo=False) -> str:
+    """SELECT of the map unit keys at a point.
+
+    SDA's intersection function searches the SSURGO polygons only. The national
+    STATSGO2 map is a table of its own, which also holds the state-clipped copies.
+    """
+    parts = []
+    if ssurgo:
+        parts.append(f"SELECT mukey FROM SDA_Get_Mukey_from_intersection_with_WktWgs84('POINT({lon} {lat})')")
+    if statsgo:
+        parts.append("SELECT mukey FROM gsmmupolygon WHERE mupolygongeo.STIntersects("
+                     f"geometry::STGeomFromText('POINT({lon} {lat})', 4326)) = 1 AND clipareasymbol = 'US'")
+    return " UNION ".join(parts)
+
+
 def blocks(items, size):
     return [items[i:i + size] for i in range(0, len(items), size)]
 

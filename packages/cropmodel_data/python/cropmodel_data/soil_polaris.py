@@ -18,7 +18,9 @@
 
 import math
 import os
+import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Dict, List, Optional
 
@@ -264,7 +266,6 @@ def _cached_tile_source(url, local):
             fd, tmp = tempfile.mkstemp(prefix=".polaris-", suffix=".tif", dir=os.path.dirname(local))
             try:
                 with os.fdopen(fd, "wb") as fh:
-                    import time
                     started = time.monotonic()
                     for chunk in r.iter_content(chunk_size=1 << 20):
                         if time.monotonic() - started > timeout:
@@ -282,6 +283,59 @@ def _cached_tile_source(url, local):
     return local
 
 
+def _read_layer(src_path, points):
+    """One cell per point, masked where the tile has no data."""
+    from contextlib import nullcontext
+    import rasterio
+    from .provider_cache import cache_file_lock
+    remote = src_path.startswith('/vsicurl/')
+    with nullcontext() if remote else cache_file_lock(src_path + '.lock'):
+        try:
+            with rasterio.Env(GDAL_HTTP_CONNECTTIMEOUT='10',
+                    GDAL_HTTP_TIMEOUT=str(_polaris_positive_option('POLARIS_TIMEOUT_SEC', 45)),
+                    GDAL_HTTP_MAX_RETRY='0', GDAL_DISABLE_READDIR_ON_OPEN='EMPTY_DIR'), rasterio.open(src_path) as src:
+                return list(src.sample(_polaris_sample_points(src, points), masked=True))
+        except Exception:
+            # Remove the failed generation while still holding its lock.
+            if not remote and os.path.exists(src_path):
+                os.unlink(src_path)
+            raise
+
+
+def _read_tile(tile, points, stat, cache_dir):
+    """Yield (variable, depth index, cells or None) for every layer of a tile.
+
+    A tile has 66 layers; a few are read at the same time. None means that a layer
+    stayed unreadable after the retries.
+    """
+    def read(layer):
+        var, d = layer
+        retries = _polaris_positive_option('POLARIS_RETRIES', 3)
+        for attempt in range(retries):
+            try:
+                return var, d, _read_layer(_tile_source(var, stat, _DEPTH_LABELS[d], tile, cache_dir), points)
+            except Exception as exc:
+                if attempt == retries - 1:
+                    warnings.warn(f"POLARIS read failed after {retries} attempts {var}/{stat}/{_DEPTH_LABELS[d]}/{tile}: {exc}")
+                else:
+                    time.sleep(min(2**attempt, 4))
+        return var, d, None
+
+    layers = [(var, d) for var in _VARS for d in range(len(_DEPTH_LABELS))]
+    with ThreadPoolExecutor(max_workers=_polaris_positive_option('POLARIS_CONNECTIONS', 4)) as pool:
+        yield from pool.map(read, layers)
+
+
+def _layer_records(ids, var, d, cells):
+    """Long-format rows (log-scaled properties in linear units) for one layer."""
+    return [{
+        "ID": pid, "prop": var,
+        "depth_bottom": _DEPTH_BOTTOMS[d],
+        "depth_center": _DEPTH_CENTERS[d],
+        "value": float("nan") if cell is None or np.ma.is_masked(cell[0]) else _backtransform(var, float(cell[0])),
+    } for pid, cell in zip(ids, cells)]
+
+
 def _fetch_polaris(gridfile, id_col: str, stat: str,
                    cache_dir: Optional[str]) -> pd.DataFrame:
     """Sample all POLARIS properties at every grid point, grouped by tile.
@@ -294,7 +348,6 @@ def _fetch_polaris(gridfile, id_col: str, stat: str,
     except ImportError as exc:
         raise ImportError("rasterio is required for POLARIS. "
                           "Install with: pip install rasterio") from exc
-    import rasterio
 
     gdf = gridfile.to_crs("EPSG:4326")
     lons = gdf.geometry.x.values
@@ -310,50 +363,11 @@ def _fetch_polaris(gridfile, id_col: str, stat: str,
     retryable_ids = set()
     for tile, idxs in tiles.items():
         pts = [(float(lons[i]), float(lats[i])) for i in idxs]
-        for var in _VARS:
-            for d, dlabel in enumerate(_DEPTH_LABELS):
-                sampled = None
-                src_path = None
-                retries = _polaris_positive_option('POLARIS_RETRIES', 3)
-                for attempt in range(retries):
-                    try:
-                        src_path = _tile_source(var, stat, dlabel, tile, cache_dir)
-                        from contextlib import nullcontext
-                        from .provider_cache import cache_file_lock
-                        guard = nullcontext() if src_path.startswith('/vsicurl/') else cache_file_lock(src_path + '.lock')
-                        with guard:
-                            try:
-                                with rasterio.Env(GDAL_HTTP_CONNECTTIMEOUT='10',
-                                        GDAL_HTTP_TIMEOUT=str(_polaris_positive_option('POLARIS_TIMEOUT_SEC', 45)),
-                                        GDAL_HTTP_MAX_RETRY='0', GDAL_DISABLE_READDIR_ON_OPEN='EMPTY_DIR'), rasterio.open(src_path) as src:
-                                    sampled = list(src.sample(_polaris_sample_points(src, pts), masked=True))
-                            except Exception:
-                                # Remove the failed generation while still holding its lock.
-                                if not src_path.startswith('/vsicurl/') and os.path.exists(src_path):
-                                    os.unlink(src_path)
-                                raise
-                        break
-                    except Exception as exc:
-                        if attempt == retries - 1:
-                            warnings.warn(f"POLARIS read failed after {retries} attempts {var}/{stat}/{dlabel}/{tile}: {exc}")
-                        else:
-                            import time
-                            time.sleep(min(2**attempt, 4))
-                if sampled is None:
-                    retryable_ids.update(str(ids[k]) for k in idxs)
-                    continue
-                for k, cell in zip(idxs, sampled):
-                    v = cell[0] if cell is not None else None
-                    if v is None or np.ma.is_masked(v):
-                        val = float("nan")
-                    else:
-                        val = _backtransform(var, float(v))
-                    records.append({
-                        "ID": ids[k], "prop": var,
-                        "depth_bottom": _DEPTH_BOTTOMS[d],
-                        "depth_center": _DEPTH_CENTERS[d],
-                        "value": val,
-                    })
+        for var, d, cells in _read_tile(tile, pts, stat, cache_dir):
+            if cells is None:
+                retryable_ids.update(str(ids[k]) for k in idxs)
+            else:
+                records.extend(_layer_records([ids[k] for k in idxs], var, d, cells))
     result = pd.DataFrame(records)
     # Fallback (+1e-4 deg) for points within 1e-3 deg of an integer tile seam
     # that returned all-masked values from the primary tile.
@@ -362,61 +376,35 @@ def _fetch_polaris(gridfile, id_col: str, stat: str,
             i for i, (la, lo) in enumerate(zip(lats, lons))
             if abs(lo - round(lo)) <= 1e-3 or abs(la - round(la)) <= 1e-3
         ]
+        nan_ids = set()
         if seam_idxs:
             nan_ids = {
                 uid for uid in result.groupby("ID")["value"].apply(lambda s: s.isna().all()).loc[lambda s: s].index
             }
-            retry_idxs = [i for i in seam_idxs if ids[i] in nan_ids]
-            if retry_idxs:
-                fb_tiles: Dict[str, List[int]] = {}
-                fb_coords: Dict[int, tuple] = {}
-                for i in retry_idxs:
-                    fx = float(lons[i]) + (1e-4 if abs(lons[i] - round(lons[i])) <= 1e-3 else 0.0)
-                    fy = float(lats[i]) + (1e-4 if abs(lats[i] - round(lats[i])) <= 1e-3 else 0.0)
-                    fb_coords[i] = (fx, fy)
-                    fb_tiles.setdefault(_polaris_tile(fy, fx), []).append(i)
-                fb_records = []
-                for tile, idxs in fb_tiles.items():
-                    pts = [fb_coords[i] for i in idxs]
-                    for var in _VARS:
-                        for d, dlabel in enumerate(_DEPTH_LABELS):
-                            sampled = None
-                            retries = _polaris_positive_option('POLARIS_RETRIES', 3)
-                            for attempt in range(retries):
-                                try:
-                                    src_path = _tile_source(var, stat, dlabel, tile, cache_dir)
-                                    from contextlib import nullcontext
-                                    from .provider_cache import cache_file_lock
-                                    guard = nullcontext() if src_path.startswith('/vsicurl/') else cache_file_lock(src_path + '.lock')
-                                    with guard:
-                                        with rasterio.Env(GDAL_HTTP_CONNECTTIMEOUT='10',
-                                                GDAL_HTTP_TIMEOUT=str(_polaris_positive_option('POLARIS_TIMEOUT_SEC', 45)),
-                                                GDAL_HTTP_MAX_RETRY='0', GDAL_DISABLE_READDIR_ON_OPEN='EMPTY_DIR'), rasterio.open(src_path) as src:
-                                            sampled = list(src.sample(_polaris_sample_points(src, pts), masked=True))
-                                    break
-                                except Exception:
-                                    if attempt < retries - 1:
-                                        import time
-                                        time.sleep(min(2**attempt, 4))
-                            if sampled is None:
-                                continue
-                            for k, cell in zip(idxs, sampled):
-                                v = cell[0] if cell is not None else None
-                                val = float("nan") if (v is None or np.ma.is_masked(v)) else _backtransform(var, float(v))
-                                fb_records.append({
-                                    "ID": ids[k], "prop": var,
-                                    "depth_bottom": _DEPTH_BOTTOMS[d],
-                                    "depth_center": _DEPTH_CENTERS[d],
-                                    "value": val,
-                                })
-                if fb_records:
-                    fb_df = pd.DataFrame(fb_records)
-                    filled_ids = set(fb_df.loc[fb_df["value"].notna(), "ID"])
-                    if filled_ids:
-                        result = pd.concat(
-                            [result[~result["ID"].isin(filled_ids)], fb_df[fb_df["ID"].isin(filled_ids)]],
-                            ignore_index=True,
-                        )
+        fb_tiles: Dict[str, List[int]] = {}
+        fb_coords: Dict[int, tuple] = {}
+        for i in seam_idxs:
+            if ids[i] not in nan_ids:
+                continue
+            fx = float(lons[i]) + (1e-4 if abs(lons[i] - round(lons[i])) <= 1e-3 else 0.0)
+            fy = float(lats[i]) + (1e-4 if abs(lats[i] - round(lats[i])) <= 1e-3 else 0.0)
+            fb_coords[i] = (fx, fy)
+            fb_tiles.setdefault(_polaris_tile(fy, fx), []).append(i)
+        fb_records = []
+        for tile, idxs in fb_tiles.items():
+            for var, d, cells in _read_tile(tile, [fb_coords[i] for i in idxs], stat, cache_dir):
+                if cells is None:
+                    retryable_ids.update(str(ids[k]) for k in idxs)
+                else:
+                    fb_records.extend(_layer_records([ids[k] for k in idxs], var, d, cells))
+        if fb_records:
+            fb_df = pd.DataFrame(fb_records)
+            filled_ids = set(fb_df.loc[fb_df["value"].notna(), "ID"])
+            if filled_ids:
+                result = pd.concat(
+                    [result[~result["ID"].isin(filled_ids)], fb_df[fb_df["ID"].isin(filled_ids)]],
+                    ignore_index=True,
+                )
     result.attrs["retryable_ids"] = retryable_ids
     return result
 

@@ -29,7 +29,7 @@ import pandas as pd
 
 from .weather_format import format_wth_value
 
-from .soil_ssurgo import _failure, _saxton_rawls, _saxton_rawls_ssks
+from .soil_ssurgo import _failure, _record_failures, _saxton_rawls, _saxton_rawls_ssks
 
 _LUCAS_ROOTING_MAX_CM = 150
 
@@ -131,6 +131,33 @@ def _write_sol(profile: pd.DataFrame, output_dir: str) -> None:
     write_provenance(profile, path, "lucas")
 
 
+def _profile(ID, lat, lon, rec) -> pd.DataFrame:
+    """Topsoil layer of one LUCAS sample, carried down to the rooting depth."""
+    from .soil_hydraulics import predictor, usda_layer
+    clay = float(rec["clay"]); sand = float(rec["sand"])
+    silt = float(rec["silt"]) if np.isfinite(rec["silt"]) else max(0.0, 100 - clay - sand)
+    om = predictor(rec["oc"] / 10.0 * 1.724, 1.0, "om_pct")  # OC g/kg -> OC% -> OM%
+    SLLL, SDUL, SSAT = _saxton_rawls(sand, clay, om)
+    bd = max(0.9, min(1.8, (1.0 - SSAT) * 2.65))   # estimate BD from porosity (no measured BD in LUCAS)
+    SSKS = _saxton_rawls_ssks(SSAT, SDUL, SLLL, cf=0.0, bd=bd)
+    rows = []
+    for top, bottom in [(0, 20), (20, _LUCAS_ROOTING_MAX_CM)]:
+        rows.append({
+            "ID": ID, "latitude": lat, "longitude": lon,
+            "depth_top": top, "depth_bottom": bottom,
+            "clay_pct": clay, "sand_pct": sand, "silt_pct": silt,
+            "om_pct": om, "bulk_density": bd,
+            "SLLL": SLLL, "SDUL": SDUL, "SSAT": SSAT,
+            "SSKS": SSKS,
+        })
+    profile_df = pd.DataFrame(rows)
+    for i, layer in profile_df.iterrows():
+        resolved = usda_layer({}, layer.sand_pct, layer.clay_pct, layer.om_pct)
+        for key, value in resolved.items():
+            profile_df.loc[i, key] = value
+    return profile_df
+
+
 def process_soils_lucas(
     grid_points,              # GeoDataFrame
     output_dir_csv: str,
@@ -190,42 +217,24 @@ def process_soils_lucas(
             failures.append(_failure(ID, lat, lon,
                 f"no-coverage: nearest LUCAS sample is {dist[k]:.0f} km away (> {max_dist_km:.0f} km; outside EU survey)"))
             continue
-        rec = lucas.iloc[k]
-        clay = float(rec["clay"]); sand = float(rec["sand"])
-        silt = float(rec["silt"]) if np.isfinite(rec["silt"]) else max(0.0, 100 - clay - sand)
-        from .soil_hydraulics import predictor
-        om = predictor(rec["oc"] / 10.0 * 1.724, 1.0, "om_pct")  # OC g/kg -> OC% -> OM%
-        SLLL, SDUL, SSAT = _saxton_rawls(sand, clay, om)
-        bd = max(0.9, min(1.8, (1.0 - SSAT) * 2.65))   # estimate BD from porosity (no measured BD in LUCAS)
-        SSKS = _saxton_rawls_ssks(SSAT, SDUL, SLLL, cf=0.0, bd=bd)
-        rows = []
-        for top, bottom in [(0, 20), (20, _LUCAS_ROOTING_MAX_CM)]:
-            rows.append({
-                "ID": ID, "latitude": lat, "longitude": lon,
-                "depth_top": top, "depth_bottom": bottom,
-                "clay_pct": clay, "sand_pct": sand, "silt_pct": silt,
-                "om_pct": om, "bulk_density": bd,
-                "SLLL": SLLL, "SDUL": SDUL, "SSAT": SSAT,
-                "SSKS": SSKS,
-            })
-        profile_df = pd.DataFrame(rows)
-        from .soil_hydraulics import usda_layer
-        for i, layer in profile_df.iterrows():
-            resolved = usda_layer({}, layer.sand_pct, layer.clay_pct, layer.om_pct)
-            for key, value in resolved.items():
-                profile_df.loc[i, key] = value
-        _write_sol(profile_df, output_dir_individual)
+        try:
+            profile_df = _profile(ID, lat, lon, lucas.iloc[k])
+            _write_sol(profile_df, output_dir_individual)
+        except ValueError as exc:    # unusable sample; the other points go on
+            failures.append(_failure(ID, lat, lon, f"invalid_data: {exc}"))
+            continue
         results.append(profile_df)
 
     if results:
         pd.concat(results, ignore_index=True).to_csv(
             output_dir_csv, mode="a", index=False, header=not csv_header_written)
     if failures:
+        _record_failures(output_dir_individual, failures)
         fail_df = pd.DataFrame(failures)[["ID", "latitude", "longitude", "reason"]]
         base = os.path.splitext(os.path.basename(output_dir_csv))[0]
         failure_log = os.path.join(os.path.dirname(output_dir_csv), f"{base}_download_failures.csv")
         fail_df.to_csv(failure_log, index=False)
-        print(f"[LUCAS] {len(fail_df)} of {len(todo)} point(s) had no LUCAS sample within "
+        print(f"[LUCAS] {len(fail_df)} of {len(todo)} point(s) had no usable LUCAS sample within "
               f"{max_dist_km:.0f} km. Details -> {failure_log}")
     print("LUCAS Topsoil Processing Complete.")
     return True

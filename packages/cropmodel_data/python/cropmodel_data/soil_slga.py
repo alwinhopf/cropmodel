@@ -7,7 +7,7 @@ import pandas as pd
 
 from .soil_raster_common import (
     DEPTHS, add_physics_texture, coords, find_raster, normalize_bd,
-    sample_raster, write_mapping, write_profiles, complete_profiles,
+    sample_raster, publish_profiles,
 )
 
 
@@ -60,9 +60,6 @@ def process_soils_slga(
                 "sand": sand[i], "clay": clay[i], "silt": silt[i],
                 "bdod": bd[i], "soc_pct": soc_pct[i], "cfvo": 0.0,
             })
-    df = complete_profiles(pd.DataFrame(rows), [d[1] for d in depth_specs],
-                           ["sand", "clay", "bdod", "soc_pct"], "SLGA")
-    ids = df["ID"].drop_duplicates().tolist()
-    df = add_physics_texture(df)
-    write_profiles(df, output_sol_dir, source_name, source_tag)
-    write_mapping(ids, output_csv_path)
+    publish_profiles(pd.DataFrame(rows), add_physics_texture, output_sol_dir, output_csv_path,
+                     source_name, source_name, source_tag,
+                     [d[1] for d in depth_specs], ["sand", "clay", "bdod", "soc_pct"])

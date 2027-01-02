@@ -14,8 +14,9 @@ import numpy as np
 import pandas as pd
 import requests
 
+from .provider_retry import provider_retry
 from .soil_raster_common import (
-    add_physics_texture, coords, normalize_bd, write_mapping, write_profiles, complete_profiles, sample_raster,
+    add_physics_texture, coords, normalize_bd, publish_profiles, sample_remote,
 )
 
 _STAC_BASE = "https://s3.eu-central-1.wasabisys.com/stac/openlandmap/"
@@ -40,12 +41,20 @@ def _depth_mid(key: str):
     return float(m.group(1)) if m else None
 
 
+def _get_json(url: str):
+    def operation():
+        response = requests.get(url, timeout=60)
+        response.raise_for_status()
+        return response.json()
+    return provider_retry(operation)
+
+
 def _resolve_assets(collection: str):
     """Return [(depth_mid_cm, cog_url)] for the mean COG assets of a collection."""
-    col = requests.get(f"{_STAC_BASE}{collection}/collection.json", timeout=60).json()
+    col = _get_json(f"{_STAC_BASE}{collection}/collection.json")
     item_link = next(l for l in col["links"] if l.get("rel") == "item")
     item_url = requests.compat.urljoin(f"{_STAC_BASE}{collection}/", item_link["href"])
-    assets = requests.get(item_url, timeout=60).json()["assets"]
+    assets = _get_json(item_url)["assets"]
     out = []
     for k, v in assets.items():
         href = v.get("href", "")
@@ -63,7 +72,7 @@ def _resolve_assets(collection: str):
 
 
 def _sample_cog(url: str, lats, lons):
-    return sample_raster("/vsicurl/" + url, lats, lons)
+    return sample_remote(url, lats, lons)[:, 0]
 
 
 def _nearest_asset(assets, target_mid):
@@ -105,8 +114,6 @@ def process_soils_openlandmap(
                 "sand": sa, "clay": cl, "silt": si, "bdod": bd[i],
                 "soc_pct": soc_pct[i], "cfvo": 0.0,
             })
-    df = complete_profiles(pd.DataFrame(rows), [d[0] for d in _LAYERS],
-                           ["sand", "clay", "bdod", "soc_pct"], "OpenLandMap")
-    df = add_physics_texture(df)
-    write_profiles(df, output_sol_dir, "OpenLandMap (OpenGeoHub)", "STAC COG sampling")
-    write_mapping(df.ID.drop_duplicates().tolist(), output_csv_path)
+    publish_profiles(pd.DataFrame(rows), add_physics_texture, output_sol_dir, output_csv_path,
+                     "OpenLandMap", "OpenLandMap (OpenGeoHub)", "STAC COG sampling",
+                     [d[0] for d in _LAYERS], ["sand", "clay", "bdod", "soc_pct"])

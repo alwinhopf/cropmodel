@@ -3,6 +3,7 @@
 import glob
 import os
 import re
+import time
 import warnings
 
 import numpy as np
@@ -40,52 +41,126 @@ def _find_raster(root: str, tokens, depth_token: Optional[str] = None) -> Option
     return matches[0] if matches else None
 
 
+def _cells(src, lats, lons, bands=1):
+    """Stored values of the first *bands* bands at each point: (points, bands).
+
+    NaN where a point lies outside the grid or on a cell without data. Points are
+    read block by block, so that each block is fetched and decoded once.
+    """
+    from pyproj import Transformer
+    if src.crs is None:
+        raise ValueError(f"Soil raster has no CRS: {src.name}")
+    xs, ys = Transformer.from_crs("EPSG:4326", src.crs.to_string(), always_xy=True).transform(
+        np.asarray(lons, dtype=float), np.asarray(lats, dtype=float))
+    out = np.full((len(xs), bands), np.nan, dtype=float)
+    # Some untagged rasters return zero outside their extent, even with
+    # masked=True. Check pixel ownership before reading.
+    inside = []
+    for i in np.flatnonzero(np.isfinite(xs) & np.isfinite(ys)):
+        row, col = src.index(xs[i], ys[i])
+        if 0 <= row < src.height and 0 <= col < src.width:
+            height, width = src.block_shapes[0]
+            inside.append((row // height, col // width, i))
+    order = [i for _, _, i in sorted(inside)]
+    cells = src.sample([(xs[i], ys[i]) for i in order], indexes=list(range(1, bands + 1)), masked=True)
+    for i, cell in zip(order, cells):
+        out[i] = np.ma.asarray(cell, dtype=float).filled(np.nan)
+    if src.nodata is not None:
+        out[out == src.nodata] = np.nan
+    return out
+
+
 def _sample(path: Optional[str], lats, lons, scale: float = 1.0):
     if not path:
         return np.full(len(lats), np.nan, dtype=float)
     import rasterio
-    from pyproj import Transformer
-
-    out = np.full(len(lats), np.nan, dtype=float)
     with rasterio.open(path) as src:
-        if src.crs is None:
-            raise ValueError(f"Soil raster has no CRS: {path}")
-        dst = src.crs.to_string()
-        xs, ys = Transformer.from_crs("EPSG:4326", dst, always_xy=True).transform(lons, lats)
-        nodata = src.nodata
-        for i, cell in enumerate(src.sample(zip(xs, ys), masked=True)):
-            # Some untagged rasters return zero outside their extent, even with
-            # masked=True. Check pixel ownership before accepting that value.
-            if not np.isfinite([xs[i], ys[i]]).all():
-                continue
-            row, col = src.index(xs[i], ys[i])
-            if not (0 <= row < src.height and 0 <= col < src.width):
-                continue
-            v = cell[0]
-            if v is np.ma.masked or np.ma.is_masked(v):
-                continue
-            if nodata is not None and float(v) == float(nodata):
-                continue
-            out[i] = (float(v) * src.scales[0] + src.offsets[0]) * scale
+        return (_cells(src, lats, lons)[:, 0] * src.scales[0] + src.offsets[0]) * scale
+
+
+def sample_remote(url, lats, lons, bands=1, connections=4, attempts=4, delay_seconds=5):
+    """``_cells`` of a GeoTIFF on a web server, over up to *connections* connections.
+
+    A file that cannot be read after the retries raises ``ProviderConnectivityError``:
+    an outage must never look like a place without soil data.
+    """
+    import rasterio
+    from concurrent.futures import ThreadPoolExecutor
+    from .provider_retry import ProviderConnectivityError
+
+    lats, lons = np.asarray(lats, dtype=float), np.asarray(lons, dtype=float)
+
+    def read(part):
+        for attempt in range(attempts):
+            try:
+                with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", GDAL_HTTP_CONNECTTIMEOUT="30",
+                                  GDAL_HTTP_TIMEOUT="120", CPL_VSIL_CURL_NON_CACHED="/vsicurl/" + url if attempt else ""):
+                    with rasterio.open("/vsicurl/" + url) as src:
+                        return _cells(src, lats[part], lons[part], bands)
+            except (rasterio.errors.RasterioError, OSError) as exc:
+                if attempt + 1 == attempts:
+                    raise ProviderConnectivityError(f"Connection failed or file unreadable after {attempts} attempts: {url}: {exc}") from exc
+                print(f"Reading {url} failed ({exc}); retry {attempt + 2}/{attempts}")
+                time.sleep(delay_seconds * 2 ** attempt)
+
+    # Neighbours share file blocks, so each connection gets one contiguous strip.
+    parts = [p for p in np.array_split(np.lexsort((lons, lats)), min(connections, len(lats) // 10 + 1)) if len(p)]
+    out = np.full((len(lats), bands), np.nan, dtype=float)
+    with ThreadPoolExecutor(max_workers=max(1, len(parts))) as pool:
+        for part, values in zip(parts, pool.map(read, parts)):
+            out[part] = values
     return out
 
 
-def complete_profiles(df, expected_depths, required, source_name):
-    """Keep whole usable profiles; never turn a missing horizon into a thinner soil."""
+def publish_profiles(df, convert, output_sol_dir, output_csv_path, label, source_name, source_tag,
+                     expected_depths=None, required=()):
+    """Write a .SOL file for every usable profile, and the mapping of those points.
+
+    *convert* adds the DSSAT water limits. A point with a missing horizon or unusable
+    values is skipped and recorded as "no data": it neither becomes a thinner soil nor
+    stops the other points. Raises only when no point is usable. Returns the written IDs.
+    """
+    from .spatial_fallback import record_provider_outcome
     df = df.copy()
     for column in set(required) | {"depth_bottom"}:
         df[column] = pd.to_numeric(df[column], errors="coerce")
-    accepted = []
-    expected = sorted(expected_depths)
-    for pid, profile in df.groupby("ID", sort=False):
-        if (sorted(profile.depth_bottom.tolist()) == expected and
-                np.isfinite(profile[list(required)].to_numpy(dtype=float)).all()):
-            accepted.append(pid)
+    sites, skipped = {}, {}
+    for pid, site in df.groupby("ID", sort=False):
+        if expected_depths is None or (
+                sorted(site.depth_bottom.tolist()) == sorted(expected_depths) and
+                np.isfinite(site[list(required)].to_numpy(dtype=float)).all()):
+            sites[pid] = site
         else:
-            warnings.warn(f"{source_name} point {pid}: incomplete profile; missing required layers/properties")
-    if not accepted:
-        raise ValueError(f"No complete {source_name} profiles; missing required layers/properties")
-    return df[df.ID.isin(accepted)].copy()
+            skipped[pid] = "incomplete profile; missing required layers/properties"
+    incomplete = len(skipped)
+    if sites:
+        try:    # together, because a transfer-function model is slow to start
+            converted = convert(pd.concat(sites.values()))
+            sites = dict(tuple(converted.groupby("ID", sort=False)))
+        except ValueError:
+            for pid, site in list(sites.items()):
+                try:
+                    sites[pid] = convert(site)
+                except ValueError as exc:
+                    skipped[pid] = str(exc)
+                    del sites[pid]
+    written = []
+    for pid, site in sites.items():
+        try:
+            _format_dssat_sol_file(site, output_sol_dir, source_name=source_name, source_tag=source_tag)
+            written.append(pid)
+        except ValueError as exc:
+            skipped[pid] = str(exc)
+    for pid, reason in skipped.items():
+        warnings.warn(f"{label} point {pid}: {reason}")
+        if written or len(skipped) == incomplete:    # otherwise the settings may be at fault
+            record_provider_outcome(output_sol_dir, pid, "no_data", reason)
+    if not written and len(skipped) == incomplete:
+        raise ValueError(f"No complete {label} profiles: no data for the required layers/properties")
+    if not written:
+        raise ValueError(f"No usable {label} profiles; the last point failed with: {list(skipped.values())[-1]}")
+    write_mapping(written, output_csv_path)
+    return written
 
 
 def _coords(grid_points, id_col, lat_col="LAT", long_col="LONG"):
@@ -115,12 +190,6 @@ def _texture_to_pct(cls):
 def write_mapping(ids, output_csv_path):
     from .weather_gridded_common import atomic_write_weather
     atomic_write_weather(output_csv_path, pd.DataFrame({"ID": ids, "SOIL_ID": ids}).to_csv(index=False))
-
-
-def write_profiles(df, output_sol_dir, source_name, source_tag):
-    os.makedirs(output_sol_dir, exist_ok=True)
-    for _, site in df.groupby("ID"):
-        _format_dssat_sol_file(site, output_sol_dir, source_name=source_name, source_tag=source_tag)
 
 
 def add_physics_texture(df):

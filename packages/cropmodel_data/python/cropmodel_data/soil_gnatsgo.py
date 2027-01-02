@@ -30,7 +30,7 @@ from .weather_format import format_wth_value
 import io
 import math
 import os
-import warnings
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import numpy as np
@@ -60,71 +60,98 @@ except ImportError:
 
 # SoilWeb WCS (UC Davis California Soil Resource Lab) — gNATSGO mukey grid.
 # Same endpoint/mapfile/coverage the soilDB package targets.
-_WCS_BASE = ("http://casoilresource.lawr.ucdavis.edu/cgi-bin/mapserv"
+_WCS_BASE = ("https://casoilresource.lawr.ucdavis.edu/cgi-bin/mapserv"
              "?map=/data1/website/wcs/mukey-grids.map")
 _WCS_COVERAGE = "gnatsgo"
 _WCS_CRS = "EPSG:5070"   # CONUS Albers, native gNATSGO grid CRS
 _WCS_RES = 30.0          # native 30 m resolution
+_WCS_ORIGIN = (-2356125.0, 3172575.0)   # upper-left corner of the native grid
+_WCS_SHAPE = (97053, 153996)            # rows, columns
+_WCS_TILE_CELLS = 2000   # points in the same 60 km tile share one request
 
 
 # ---------------------------------------------------------------------------
 # Spatial lookup: gNATSGO mukey at a point via the SoilWeb WCS
 # ---------------------------------------------------------------------------
 
-def _gnatsgo_mukey(lat: float, lon: float, buffer_m: float = 45.0,
-                   max_retries: int = 3, delay: float = 5.0) -> dict:
-    """Return {ok, mukey, error} for the gNATSGO map-unit key at a WGS84 point.
+def _gnatsgo_mukeys(points: list, workers: int = 1) -> list:
+    """{ok, mukey, error} for the gNATSGO map unit at each (lat, lon) in *points*.
 
-    Fetches a tiny (a few-pixel) GeoTIFF window around the point from the WCS and
-    samples the centre cell. mukey 0 / nodata means "no map unit here" (water,
-    outside CONUS). Requires rasterio + pyproj.
+    Mukey None means "no map unit here" (water, outside CONUS). Points in the same
+    60 km tile share one request for the cells around them. Requires rasterio + pyproj.
     """
     try:
-        import rasterio
+        import rasterio  # noqa: F401
         from pyproj import Transformer
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "mukey": None, "error": f"dependency missing (rasterio/pyproj): {exc}"}
+        return [{"ok": False, "mukey": None, "error": f"dependency missing (rasterio/pyproj): {exc}"}] * len(points)
 
-    try:
-        x, y = Transformer.from_crs(4326, 5070, always_xy=True).transform(lon, lat)
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "mukey": None, "error": f"reprojection failed: {exc}"}
+    xs, ys = Transformer.from_crs(4326, 5070, always_xy=True).transform(
+        [lon for _, lon in points], [lat for lat, _ in points])
+    # The server refuses requests beyond its grid; such points have no map unit either.
+    results = [{"ok": True, "mukey": None, "error": None} for _ in points]
+    tiles = {}
+    for i, (x, y) in enumerate(zip(xs, ys)):
+        if not (math.isfinite(x) and math.isfinite(y)):
+            continue
+        col = math.floor((x - _WCS_ORIGIN[0]) / _WCS_RES)
+        row = math.floor((_WCS_ORIGIN[1] - y) / _WCS_RES)
+        if 0 <= row < _WCS_SHAPE[0] and 0 <= col < _WCS_SHAPE[1]:
+            tiles.setdefault((row // _WCS_TILE_CELLS, col // _WCS_TILE_CELLS), []).append((i, row, col))
 
+    def look_up(cells):
+        rows, cols = [c[1] for c in cells], [c[2] for c in cells]
+        top, left = min(rows), min(cols)
+        try:
+            grid = _wcs_cells(top, left, max(rows) - top + 1, max(cols) - left + 1)
+        except Exception as exc:  # noqa: BLE001
+            return [(i, {"ok": False, "mukey": None, "error": str(exc)}) for i, _, _ in cells]
+        found = []
+        for i, row, col in cells:
+            value = grid[row - top, col - left]
+            inside = np.isfinite(value) and 0 < value < 2147483647
+            found.append((i, {"ok": True, "mukey": str(int(value)) if inside else None, "error": None}))
+        return found
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        for found in pool.map(look_up, tiles.values()):
+            for i, result in found:
+                results[i] = result
+    return results
+
+
+def _wcs_cells(top: int, left: int, height: int, width: int,
+               max_retries: int = 3, delay: float = 5.0) -> np.ndarray:
+    """Map unit keys of a block of native cells, given by its upper-left row and column."""
+    import rasterio
+    # The server answers a request for fewer than two cells a side with an error.
+    need = (height, width)
+    height, width = max(height, 2), max(width, 2)
+    x, y = _WCS_ORIGIN[0] + left * _WCS_RES, _WCS_ORIGIN[1] - top * _WCS_RES
     params = {
         "SERVICE": "WCS", "VERSION": "2.0.1", "REQUEST": "GetCoverage",
         "COVERAGEID": _WCS_COVERAGE, "FORMAT": "image/tiff",
         "SUBSETTINGCRS": _WCS_CRS,
-        "SUBSET": [f"x({x - buffer_m},{x + buffer_m})",
-                   f"y({y - buffer_m},{y + buffer_m})"],
+        "SUBSET": [f"x({x},{x + width * _WCS_RES})", f"y({y - height * _WCS_RES},{y})"],
         "RESOLUTION": [f"x({_WCS_RES})", f"y({_WCS_RES})"],
         "GEOTIFF:COMPRESSION": "DEFLATE",
     }
-    last_error = None
     for attempt in range(max_retries):
         try:
             r = requests.get(_WCS_BASE, params=params, timeout=120)
             r.raise_for_status()
-            ct = r.headers.get("Content-Type", "")
-            if "tiff" not in ct and r.content[:2] not in (b"II", b"MM"):
-                # MapServer returns an HTML error page on a bad request.
-                last_error = f"WCS returned non-raster ({ct}): {r.content[:160]!r}"
-            else:
-                with rasterio.open(io.BytesIO(r.content)) as ds:
-                    arr = ds.read(1)
-                if arr.size == 0:
-                    raise ValueError("WCS returned an empty raster")
-                cr, cc = arr.shape[0] // 2, arr.shape[1] // 2
-                mukey = int(arr[cr, cc])
-                nodata = {0, -2147483648, 2147483647}
-                if mukey in nodata or mukey < 0:
-                    return {"ok": True, "mukey": None, "error": None}
-                return {"ok": True, "mukey": str(mukey), "error": None}
-        except Exception as exc:  # noqa: BLE001
-            last_error = str(exc)
-        if attempt < max_retries - 1:
-            import time
+            if r.content[:2] not in (b"II", b"MM"):
+                # MapServer returns an HTML or XML error page on a bad request.
+                raise ValueError(f"WCS returned no raster ({r.headers.get('Content-Type', '')}): {r.content[:160]!r}")
+            with rasterio.open(io.BytesIO(r.content)) as ds:
+                cells = ds.read(1)
+            if cells.shape != (height, width):
+                raise ValueError(f"WCS returned {cells.shape} cells instead of {(height, width)}")
+            return cells[:need[0], :need[1]]
+        except Exception:  # noqa: BLE001
+            if attempt + 1 == max_retries:
+                raise
             time.sleep(delay)
-    return {"ok": False, "mukey": None, "error": last_error or "unknown WCS error"}
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +219,7 @@ def _process_point(args: dict):
 
     # 1. Spatial lookup → gNATSGO mukey (WCS grid).
     prefetched = args.get("prefetched")
-    res = args.get("mukey_lookup") or _gnatsgo_mukey(lat, lon)
+    res = args.get("mukey_lookup") or _gnatsgo_mukeys([(lat, lon)])[0]
     if not res["ok"]:
         return _failure(ID, lat, lon, f"network: gNATSGO WCS lookup failed ({res['error']})")
     mukey = res["mukey"]
@@ -211,8 +238,8 @@ def _process_point(args: dict):
         brd = pd.to_numeric(bed_df["brockdepmin"], errors="coerce").dropna()
         if not brd.empty:
             bedrock_depth = float(brd.min())
-    if not math.isfinite(bedrock_depth):
-        bedrock_depth = 200.0
+    if not math.isfinite(bedrock_depth) or bedrock_depth <= 0:
+        bedrock_depth = 200.0  # 0 cm is a rock outcrop beside the soil, not the soil's own depth
 
     valid_layers = [(t, min(b, bedrock_depth)) for t, b in _LAYER_RANGES if t < bedrock_depth]
     if not valid_layers:
@@ -272,15 +299,14 @@ def _process_point(args: dict):
 
 
 def _prefetch_block(tasks: list, workers: int) -> bool:
-    """Look up every mukey (one WCS request each), then batch the SDA tables.
+    """Look up every mukey, then batch the SDA tables.
 
     A single point keeps the plain per-point queries. Returns True when no point
     needs the network any more.
     """
     if len(tasks) < 2:
         return False
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        lookups = list(pool.map(lambda t: _gnatsgo_mukey(t["lat"], t["lon"]), tasks))
+    lookups = _gnatsgo_mukeys([(t["lat"], t["lon"]) for t in tasks], workers)
     mukeys = {r["mukey"] for r in lookups if r["ok"] and r["mukey"]}
     tables = mapunit_tables(mukeys, _sda_query_result)
     for task, lookup in zip(tasks, lookups):

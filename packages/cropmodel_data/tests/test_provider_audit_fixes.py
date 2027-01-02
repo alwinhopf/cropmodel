@@ -77,7 +77,7 @@ def test_wosis_midpoints_and_distance_limit(tmp_path, monkeypatch):
     source=tmp_path/"profiles.csv"
     pd.DataFrame({"profile_id":["S","S"],"latitude":40.,"longitude":-90.,"depth_bottom":[60,30],"sand":40.,"clay":20.,"silt":40.,"bdod":1.4,"soc_pct":2.}).to_csv(source,index=False)
     captured=[]
-    monkeypatch.setattr(w,"write_profiles",lambda df,*a:captured.append(df))
+    monkeypatch.setattr("cropmodel_data.soil_raster_common._format_dssat_sol_file",lambda df,*a,**k:captured.append(df))
     points=pd.DataFrame({"ID":["P"],"LAT":[40.],"LONG":[-90.]})
     w.process_soils_wosis(points,str(source),str(tmp_path/"mapping.csv"),str(tmp_path/"sol"))
     assert captured[0].depth_center.tolist()==[15,45]
@@ -91,7 +91,7 @@ def test_openlandmap_provider_units(tmp_path,monkeypatch):
     monkeypatch.setattr(olm,"_resolve_assets",lambda collection:[(15,collection)])
     values=iter([20,40,40,140,4]*len(olm._LAYERS))
     monkeypatch.setattr(olm,"_sample_cog",lambda url,lats,lons:np.full(len(lats),next(values)))
-    captured=[];monkeypatch.setattr(olm,"write_profiles",lambda frame,*args:captured.append(frame))
+    captured=[];monkeypatch.setattr("cropmodel_data.soil_raster_common._format_dssat_sol_file",lambda frame,*a,**k:captured.append(frame))
     olm.process_soils_openlandmap(pd.DataFrame({"ID":["P"],"LAT":[40.],"LONG":[-90.]}),str(tmp_path/"map.csv"),str(tmp_path/"sol"))
     np.testing.assert_allclose(captured[0].soc_pct,2)
     np.testing.assert_allclose(captured[0].bdod,1.4)
@@ -182,7 +182,7 @@ def test_hihydrosoil_hydraulic_repair_order(tmp_path, monkeypatch):
         "pf42": .30, "pf25": .20, "thetas": .30, "ksat": 24.,
         "organic": 1.724, "texture": 1, "sand": 40, "clay": 20, "silt": 40}[path]]))
     captured=[]
-    monkeypatch.setattr(h, "write_profiles", lambda df,*a: captured.append(df.copy()))
+    monkeypatch.setattr("cropmodel_data.soil_raster_common._format_dssat_sol_file", lambda df,*a,**k: captured.append(df.copy()))
     points=pd.DataFrame({"ID":["P"],"LAT":[40.],"LONG":[-90.]})
     h.process_soils_hihydrosoil(points,str(tmp_path),str(tmp_path/"map.csv"),str(tmp_path/"sol"))
     result=captured[0]

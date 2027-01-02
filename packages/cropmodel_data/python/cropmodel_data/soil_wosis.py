@@ -4,7 +4,7 @@ import os
 import numpy as np
 import pandas as pd
 
-from .soil_raster_common import add_physics_texture, write_mapping, write_profiles
+from .soil_raster_common import add_physics_texture, publish_profiles
 
 
 def _nearest(gp_lats, gp_lons, soil_lats, soil_lons):
@@ -35,6 +35,7 @@ def process_soils_wosis(
     schema before calling the backend.
     """
     from .provider_cache import prepare_provider_output
+    from .spatial_fallback import record_provider_outcome
     prepare_provider_output(output_sol_dir, "process_soils_wosis")
     if not os.path.exists(wosis_profile_csv):
         raise FileNotFoundError(wosis_profile_csv)
@@ -58,21 +59,27 @@ def process_soils_wosis(
     distances = 6371 * 2 * np.arcsin(np.sqrt(np.clip(a, 0, 1)))
     if not np.isfinite(max_distance_km) or max_distance_km <= 0:
         raise ValueError("max_distance_km must be finite and positive")
-    if not np.isfinite(distances).all() or (distances > max_distance_km).any():
-        raise ValueError("Nearest WoSIS profile exceeds max_distance_km")
+    near = np.isfinite(distances) & (distances <= max_distance_km)
+    if not near.all():
+        print(f"{(~near).sum()} of {len(ids)} points have no source profile within {max_distance_km:g} km and get no soil.")
+        for pid in ids[~near]:
+            record_provider_outcome(output_sol_dir, pid, "no_data", "Nearest WoSIS profile exceeds max_distance_km")
+    if not near.any():
+        raise ValueError("Nearest WoSIS profile exceeds max_distance_km for every point; no soil written")
+    layers = dict(tuple(src.groupby(src["profile_id"].astype(str), sort=False)))
     rows = []
-    for pid, src_id in zip(ids, heads.iloc[ni]["profile_id"].astype(str).values):
-        sub = src[src["profile_id"].astype(str) == src_id].copy()
+    for pid, src_id in zip(ids[near], selected["profile_id"].astype(str).values[near]):
+        sub = layers[src_id].copy()
         sub["ID"] = pid
         sub = sub.sort_values("depth_bottom")
         if "depth_center" not in sub:
             tops = sub.get("depth_top", sub["depth_bottom"].shift(1, fill_value=0))
-            if (sub["depth_bottom"] <= tops).any():
-                raise ValueError("Invalid WoSIS horizon depths")
-            sub["depth_center"] = (tops + sub["depth_bottom"]) / 2
+            # Overlapping horizons give no centre, and the .SOL writer then skips the point.
+            ordered = (sub["depth_bottom"] > tops).all()
+            sub["depth_center"] = (tops + sub["depth_bottom"]) / 2 if ordered else np.nan
         sub["cfvo"] = sub.get("cfvo", 0.0)
         rows.append(sub)
-    out = add_physics_texture(pd.concat(rows, ignore_index=True))
-    pd.DataFrame({"ID": ids, "profile_id": selected["profile_id"].values, "distance_km": distances}).to_csv(output_csv_path + ".provenance.csv", index=False)
-    write_profiles(out, output_sol_dir, "WoSIS processed point profiles", "nearest processed profile")
-    write_mapping(ids, output_csv_path)
+    written = publish_profiles(pd.concat(rows, ignore_index=True), add_physics_texture, output_sol_dir, output_csv_path,
+                               "WoSIS", "WoSIS processed point profiles", "nearest processed profile")
+    matches = pd.DataFrame({"ID": ids, "profile_id": selected["profile_id"].values, "distance_km": distances})
+    matches[matches["ID"].isin(written)].to_csv(output_csv_path + ".provenance.csv", index=False)

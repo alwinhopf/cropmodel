@@ -175,9 +175,11 @@ def _fetch_soilgrids_rest(lat: float, lon: float,
                            ) -> Optional[pd.DataFrame]:
     """
     Fetch SoilGrids mean values for one point via the REST API.
-    Returns a tidy DataFrame: prop, depth_label, depth_bottom, depth_center, value.
+    Returns a tidy DataFrame: prop, depth_label, depth_bottom, depth_center, value, or
+    None when the service has no soil there. Raises when it gives no answer.
     Mirrors ``fetch_soilgrids_rest`` in R.
     """
+    from .provider_retry import ProviderConnectivityError, provider_transient
     params: List[Tuple] = [
         ("lat", lat), ("lon", lon), ("value", "mean"),
     ]
@@ -196,14 +198,22 @@ def _fetch_soilgrids_rest(lat: float, lon: float,
         "soil.soilgrids_online.rest_polite_delay_seconds", 1
     )
 
+    problem = "no attempt made"
     for attempt in range(max_retries):
+        if attempt:
+            wait = min(base_wait * 2 ** (attempt - 1), 60)
+            print(f"SoilGrids REST: {problem}. Retrying in {wait:.0f}s…")
+            time.sleep(wait)
+        if polite_delay > 0:
+            time.sleep(polite_delay)
         try:
-            if polite_delay > 0:
-                time.sleep(polite_delay)
             r = requests.get(_ISRIC_REST_URL, params=params, timeout=90)
             status = r.status_code
-
-            if status == 200:
+            if status in (408, 429) or status >= 500:
+                problem = f"HTTP {status}"
+            elif status != 200:
+                raise RuntimeError(f"SoilGrids REST refused the request: HTTP {status}")
+            else:
                 data = r.json()
                 layers = data.get("properties", {}).get("layers", [])
                 if not layers:
@@ -223,20 +233,11 @@ def _fetch_soilgrids_rest(lat: float, lon: float,
                             "value": val,
                         })
                 return pd.DataFrame(records)
-
-            elif status in (429, 503, 504):
-                wait = base_wait * (2 ** attempt)
-                print(f"Rate limit (HTTP {status}). Retrying in {wait:.0f}s…")
-                time.sleep(wait)
-            else:
-                warnings.warn(f"SoilGrids REST fatal error: HTTP {status}")
-                return None
-
-        except Exception as exc:
-            warnings.warn(f"REST fetch failed: {exc}")
-            time.sleep(2)
-
-    return None
+        except (requests.RequestException, ValueError) as exc:
+            if not isinstance(exc, ValueError) and not provider_transient(exc):
+                raise
+            problem = str(exc)
+    raise ProviderConnectivityError(f"SoilGrids REST service unavailable after {max_retries} attempts (connection): {problem}")
 
 
 # ---------------------------------------------------------------------------
@@ -383,6 +384,7 @@ def process_soils_soilgrids_online(
     ``cache_dir`` or SOILGRIDS_CACHE_DIR selects strictly local raster reads.
     """
     from .provider_cache import prepare_provider_output
+    from .spatial_fallback import record_provider_outcome
     prepare_provider_output(output_sol_dir, "process_soils_soilgrids_online")
     use_rest = (
         USE_REST_API
@@ -412,16 +414,32 @@ def process_soils_soilgrids_online(
 
     # --- Branch: REST API ---
     if use_rest:
-        results = []
+        results, failed = [], {}
         n = len(grid_wgs84)
         for i, (_, row) in enumerate(grid_wgs84.iterrows()):
             if i % 10 == 0:
                 print(f"  Processed {i} / {n} points...")
             pid = row[id_col]
-            res = _fetch_soilgrids_rest(float(row["lat_wgs84"]), float(row["lon_wgs84"]))
+            if len(failed) >= 3 and not results:
+                failed[pid] = last_error     # the service is down; do not wait for every point
+                continue
+            try:
+                res = _fetch_soilgrids_rest(float(row["lat_wgs84"]), float(row["lon_wgs84"]))
+            except Exception as exc:  # noqa: BLE001
+                failed[pid] = last_error = exc
+                warnings.warn(f"SoilGrids point {pid} failed: {exc}")
+                continue
             if res is not None:
                 res["ID"] = pid
                 results.append(res)
+            else:
+                record_provider_outcome(output_sol_dir, pid, "no_data", "SoilGrids returned no soil layers")
+        for pid, exc in failed.items():
+            record_provider_outcome(output_sol_dir, pid, "retryable", exc)
+        if failed:
+            print(f"  [warn] {len(failed)} of {n} points got no answer; run again to fetch them.")
+            if not results:
+                raise last_error
         if results:
             full_df = pd.concat(results, ignore_index=True)
 
@@ -431,9 +449,7 @@ def process_soils_soilgrids_online(
                    if cache_dir else _fetch_soilgrids_vrt(gridfile, id_col))
 
     if full_df is None or full_df.empty:
-        raise RuntimeError(
-            "No soil data extracted! Check internet connection or coordinates."
-        )
+        raise RuntimeError("No soil data at any of these coordinates.")
 
     # -----------------------------------------------------------------------
     # Restructure to wide format and compute physics
@@ -478,6 +494,8 @@ def process_soils_soilgrids_online(
     _kept_ids    = set(wide_df["ID"].unique()) if not wide_df.empty else set()
     _skipped_ids = sorted(_input_ids - _kept_ids)
     if _skipped_ids:
+        for pid in _skipped_ids:
+            record_provider_outcome(output_sol_dir, pid, "no_data", "SoilGrids has no texture at this location")
         print(f"  [warn] {len(_skipped_ids)} point(s) had no SoilGrids data "
               f"and were skipped: {', '.join(map(str, _skipped_ids[:10]))}"
               + (" ..." if len(_skipped_ids) > 10 else ""))
@@ -521,14 +539,19 @@ def process_soils_soilgrids_online(
     unique_ids = final_df["ID"].unique()
     print(f"Writing {len(unique_ids)} potential .SOL files to: {output_sol_dir}")
 
-    success = errors = 0
+    success = errors = incomplete = 0
     written_ids = []
     for uid in unique_ids:
         subset = final_df[final_df["ID"] == uid].copy()
         try:
             from .soil_hydraulics import resolve_frame
-            if sorted(subset.depth_bottom.tolist()) != [5, 15, 30, 60, 100, 200]:
-                raise ValueError("Incomplete SoilGrids profile; no missing horizons are invented")
+            if (sorted(subset.depth_bottom.tolist()) != [5, 15, 30, 60, 100, 200] or
+                    not np.isfinite(subset[["sand", "clay", "bdod", "soc_pct"]].to_numpy(dtype=float)).all()):
+                incomplete += 1
+                missing = [f"{col} at {row.depth_bottom:g} cm" for col in ("sand", "clay", "bdod", "soc_pct")
+                           for row in subset[subset[col].isna()].itertuples()]
+                raise ValueError("Incomplete SoilGrids profile; no missing horizons are invented. "
+                                 f"Missing: {', '.join(missing) or 'whole layers'}")
             subset = resolve_frame(subset)
             _format_dssat_sol_file(subset, output_sol_dir, source_tag=mode)
             written_ids.append(uid)
@@ -538,8 +561,11 @@ def process_soils_soilgrids_online(
             print(f"SKIPPED: {msg}")
             with open(log_path, "a", encoding="utf-8") as lf:
                 lf.write(msg + "\n")
+            record_provider_outcome(output_sol_dir, uid, "no_data", exc)
             errors += 1
 
+    if not written_ids and errors == incomplete:
+        raise ValueError("No complete SoilGrids profiles: no data in required layers; see soil_processing_errors.log")
     if not written_ids:
         raise ValueError("No complete SoilGrids profiles were published; see soil_processing_errors.log")
     from .weather_gridded_common import atomic_write_weather

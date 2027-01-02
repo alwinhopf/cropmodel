@@ -317,8 +317,8 @@ def _process_point(args: dict):
         brd = pd.to_numeric(bed_df["brockdepmin"], errors="coerce").dropna()
         if not brd.empty:
             bedrock_depth = float(brd.min())
-    if not math.isfinite(bedrock_depth):
-        bedrock_depth = 200.0
+    if not math.isfinite(bedrock_depth) or bedrock_depth <= 0:
+        bedrock_depth = 200.0  # 0 cm is a rock outcrop beside the soil, not the soil's own depth
 
     # 3. Determine valid layers up to bedrock
     valid_layers = [(t, min(b, bedrock_depth))

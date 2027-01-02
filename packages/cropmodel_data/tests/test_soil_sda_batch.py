@@ -83,8 +83,8 @@ def sda(monkeypatch):
     fake = FakeSda()
     monkeypatch.setattr("requests.post", fake.post)
     monkeypatch.setattr("time.sleep", lambda seconds: None)
-    monkeypatch.setattr(soil_gnatsgo, "_gnatsgo_mukey",
-                        lambda lat, lon, **kwargs: {"ok": True, "mukey": UNITS[round(lon)], "error": None})
+    monkeypatch.setattr(soil_gnatsgo, "_gnatsgo_mukeys", lambda points, workers=1: [
+        {"ok": True, "mukey": UNITS[round(lon)], "error": None} for _, lon in points])
     return fake
 
 

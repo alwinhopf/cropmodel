@@ -22,6 +22,7 @@ from .soil_sda_batch import (
     BEDROCK_SQL,
     HORIZON_SQL,
     POINTS_PER_BLOCK,
+    point_mukey_sql,
     point_mukeys,
     rows_by_key,
     rows_for,
@@ -63,12 +64,11 @@ def _sda_query(sql: str, max_retries: int = 3, delay: float = 5.0) -> Optional[p
 
 def _sda_spatial_mukeys(lat: float, lon: float, max_retries: int = 3, delay: float = 5.0, STATSGO: bool = False) -> Optional[list]:
     """Return list of mukeys intersecting the given WGS84 point."""
-    wkt = f"POINT({lon} {lat})"
     source_condition = "AND lgd.areaname = 'United States'" if STATSGO else "AND lgd.areaname != 'United States'"
     sql = f"""
     SELECT DISTINCT mu.mukey FROM mapunit mu
     INNER JOIN legend lgd ON mu.lkey = lgd.lkey
-    WHERE mu.mukey IN (SELECT * FROM SDA_Get_Mukey_from_intersection_with_WktWgs84('{wkt}'))
+    WHERE mu.mukey IN ({point_mukey_sql(lat, lon, ssurgo=not STATSGO, statsgo=STATSGO)})
     {source_condition}
     """
     df = _sda_query(sql, max_retries=max_retries, delay=delay)
@@ -1446,8 +1446,6 @@ def pull_profile_by_coords_alderman(
     )
     _soil_helper_log(log_file, "INFO", "PULL_BY_COORDS", f"Pulling profile by coords: {lat}, {lon}")
 
-    wkt = f"POINT({lon} {lat})"
-
     source_condition = ""
     if not SSURGO:
         source_condition = " AND lgd.areaname = 'United States'"
@@ -1459,9 +1457,7 @@ def pull_profile_by_coords_alderman(
     FROM component co
     INNER JOIN mapunit mu ON co.mukey = mu.mukey
     INNER JOIN legend lgd ON mu.lkey = lgd.lkey
-    WHERE mu.mukey IN (
-      SELECT * FROM SDA_Get_Mukey_from_intersection_with_WktWgs84('{wkt}')
-    ){source_condition}
+    WHERE mu.mukey IN ({point_mukey_sql(lat, lon, ssurgo=SSURGO, statsgo=STATSGO or not SSURGO)}){source_condition}
     AND cokey IN (SELECT cokey FROM chorizon)
     """
 
