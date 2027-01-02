@@ -148,8 +148,10 @@ def _download_eobs_cds(token: str, year_start: int, year_end: int, area,
                 for path in (stage, unpacked):
                     if os.path.exists(path): os.unlink(path)
     except Exception as exc:  # noqa: BLE001
-        print(f"  E-OBS CDS download failed ({token}): {exc}")
-        return None
+        # Stop: a skipped variable would be written as -99 in every file.
+        from .provider_retry import ProviderConnectivityError, provider_transient
+        failure = ProviderConnectivityError if provider_transient(exc) else RuntimeError
+        raise failure(f"E-OBS CDS download failed ({token}): {exc}") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -187,6 +189,8 @@ def _assemble_and_write(per_var, ids, lats, lons, output_dir, log_file, start=No
                 cols[dssat_var] = pd.Series(series, dtype="float64")
             tmax = cols["TMAX"]
             if tmax.empty:
+                from .spatial_fallback import record_provider_outcome
+                record_provider_outcome(output_dir, pid, "no_data", "No E-OBS values at this point")
                 raise ValueError("No E-OBS data extracted for this point (outside grid / land mask).")
             frame = pd.DataFrame(cols)
             frame.index.name = "DATE"
@@ -282,6 +286,7 @@ def process_weather_eobs(
     if not var_paths.get("TMAX") or not var_paths.get("TMIN"):
         raise FileNotFoundError("E-OBS requires at least tx (TMAX) and tn (TMIN) NetCDF files.")
 
+    from .weather_gridded_common import last_local_day
     per_var = {}
     for dssat_var, path in var_paths.items():
         if not path:
@@ -290,5 +295,6 @@ def process_weather_eobs(
             continue
         per_var[dssat_var] = _extract_points(path, dssat_var, ids, lats, lons, start_year, end_year)
 
-    written = _assemble_and_write(per_var, ids, lats, lons, output_dir, log_file, f"{start_year}-01-01", min(pd.Timestamp(end_year, 12, 31), pd.Timestamp(date.today())))
+    written = _assemble_and_write(per_var, ids, lats, lons, output_dir, log_file, f"{start_year}-01-01",
+                                  last_local_day(per_var, end_year, [v for v in ("TMAX", "TMIN", "RAIN", "SRAD") if v in per_var]))
     print(f"\nE-OBS processing complete: {written}/{len(ids)} points written to '{output_dir}'.\n")

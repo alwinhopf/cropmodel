@@ -96,6 +96,8 @@ def _download_daymet(lat: float, lon: float, start_year: int, end_year: int,
                 for year in range(start_year, end_year + 1):
                     try:
                         frames.append(_download_daymet(lat, lon, year, year, retries, backoff))
+                    except ProviderConnectivityError:
+                        raise
                     except Exception:
                         # ORNL Tile 11392 returns HTTP 500 on 2025 srad while returning 200 without srad.
                         if frames or year >= 2025:
@@ -114,7 +116,9 @@ def _download_daymet(lat: float, lon: float, start_year: int, end_year: int,
             if attempt < retries - 1:
                 time.sleep(backoff * (attempt + 1))
             else:
-                if start_year == end_year and start_year >= 2025:
+                # Only for the server's own failure: an outage must not replace
+                # Daymet radiation with an estimate.
+                if start_year == end_year and start_year >= 2025 and not provider_transient(exc):
                     fb = _download_daymet_no_srad(lat, lon, start_year)
                     if fb is not None:
                         logger.warning("Daymet single-year %s failed; downloaded without srad at (%s, %s) for Bristow-Campbell estimation", start_year, lat, lon)
@@ -142,11 +146,21 @@ def _process_single_point(args: dict) -> None:
     log_file = args["log_file"]
 
     out_path = os.path.join(output_dir, f"{pid}.WTH")
-    if os.path.exists(out_path):
+    from .weather_gridded_common import weather_file_current
+    if weather_file_current(out_path, f"{start_year}-01-01", f"{end_year}-12-31"):
         return dict(point_id=pid, status="success", reason="")
 
     try:
         raw = _download_daymet(lat, lon, start_year, end_year)
+        # Daymet is published by year. For a year it does not have yet, the server
+        # returns its whole record instead.
+        newest = int(raw["year"].max())
+        if newest < end_year and end_year >= date.today().year - 1:
+            if newest < start_year:
+                raise ValueError(f"Daymet has not published {start_year} yet")
+            print(f"NOTICE: Daymet is published up to {newest}; the file for point {pid} ends there.")
+            end_year = newest
+        raw = raw[raw["year"].between(start_year, end_year)].reset_index(drop=True)
 
         # Rename to standard names
         col_map = {

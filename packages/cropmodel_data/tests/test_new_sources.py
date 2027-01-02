@@ -97,7 +97,7 @@ def test_chirps_v3_path_builder_for_rnl_sat_and_prelim():
     assert "/daily/final/sat/netcdf/byYear/" in url
     fname, url = _chirps_v3_file_info(2026, product="sat", stream="prelim",
                                       fetch_mode="yearly_netcdf")
-    assert fname == "chirps-v3.0.sat.2026.days_p05.nc"
+    assert fname == "chirps-v3.0_prelim.sat.2026.days_p05.nc"
     assert "/daily/prelim/sat/netcdf/byYear/" in url
     assert _months_for_range(2010, 2010, months=[3]) == [(2010, 3)]
 

@@ -137,11 +137,15 @@ def process_weather_xavier(
             continue
         per_var[v] = _extract_points(paths, v, ids, lats, lons, start_year, end_year)
 
+    from .spatial_fallback import record_provider_outcome
+    from .weather_gridded_common import last_local_day
+    expected_end = last_local_day(per_var, end_year, [v for v in ("TMAX", "TMIN", "RAIN", "SRAD") if v in per_var])
     written = 0
     for pid, lat, lon in zip(ids, lats, lons):
         try:
             cols = {v: pd.Series(per_var.get(v, {}).get(pid, {}), dtype="float64") for v in _XAVIER_VARS}
             if cols["TMAX"].empty:
+                record_provider_outcome(output_dir, pid, "no_data", "No Xavier values at this point")
                 raise ValueError("No Xavier data extracted (point outside the Brazil grid).")
             frame = pd.DataFrame(cols)
             frame.index.name = "DATE"
@@ -157,7 +161,7 @@ def process_weather_xavier(
             frame = frame[frame["TMAX"].notna() & frame["TMIN"].notna()].reset_index(drop=True)
             frame = frame.fillna(-99)
             from .weather_gridded_common import validate_daily_forcing
-            validate_daily_forcing(frame, f"{start_year}-01-01", min(pd.Timestamp(end_year, 12, 31), pd.Timestamp.today().normalize()), allow_temperature_inversion=True)
+            validate_daily_forcing(frame, f"{start_year}-01-01", expected_end, allow_temperature_inversion=True)
             _write_wth(frame, pid, lat, lon, output_dir, allow_temperature_inversion=True)
             written += 1
         except Exception as exc:  # noqa: BLE001

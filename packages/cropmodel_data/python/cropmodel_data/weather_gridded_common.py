@@ -8,7 +8,7 @@ import os
 import re
 import tempfile
 import warnings
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
@@ -172,6 +172,10 @@ def convert_units(values, units: str, kind: str, wind_height_m=None):
 
 def extract_netcdf_series(path, aliases, ids, lats, lons,
                           start_year: int, end_year: int, kind: str, wind_height_m=None) -> dict:
+    """Daily values per point as ``{point_id: {YYYYDOY: value}}``.
+
+    A point outside the grid gets no values; it is an error only when no point is inside.
+    """
     import xarray as xr
 
     out = {pid: {} for pid in ids}
@@ -232,18 +236,19 @@ def extract_netcdf_series(path, aliases, ids, lats, lons,
 
         min_lat, max_lat = float(np.nanmin(grid_lats)), float(np.nanmax(grid_lats))
         min_lon, max_lon = float(np.nanmin(grid_lons)), float(np.nanmax(grid_lons))
-        lat_res = 0.0
-        lon_res = 0.0
-        for lat_val, lon_val, pid in zip(lats, qlons, ids):
-            if not (min_lat - lat_res <= lat_val <= max_lat + lat_res) or \
-               not (min_lon - lon_res <= lon_val <= max_lon + lon_res):
-                raise ValueError(
-                    f"Point {pid} ({lat_val:.4f}, {lon_val:.4f}) is outside grid domain: "
-                    f"lat [{min_lat:.4f}, {max_lat:.4f}], lon [{min_lon:.4f}, {max_lon:.4f}]"
-                )
+        qlats = np.asarray(lats, dtype=float)
+        inside = ((qlats >= min_lat) & (qlats <= max_lat)
+                  & (qlons >= min_lon) & (qlons <= max_lon))
+        if not inside.all():
+            first = int(np.argmin(inside))
+            message = (f"Point {ids[first]} ({qlats[first]:.4f}, {qlons[first]:.4f}) is outside grid "
+                       f"domain: lat [{min_lat:.4f}, {max_lat:.4f}], lon [{min_lon:.4f}, {max_lon:.4f}]")
+            if not inside.any():
+                raise ValueError(message)
+            print(f"  {int((~inside).sum())} of {len(ids)} points get no values. {message}")
 
-        pts_lat = xr.DataArray(np.asarray(lats, dtype=float), dims="points")
-        pts_lon = xr.DataArray(qlons, dims="points")
+        pts_lat = xr.DataArray(qlats[inside], dims="points")
+        pts_lon = xr.DataArray(qlons[inside], dims="points")
         sel = da.sel({latname: pts_lat, lonname: pts_lon}, method="nearest")
         # Dimension lengths cannot identify axes when point and day counts match.
         # Reject unresolved ensemble/height axes instead of silently mixing them.
@@ -253,7 +258,7 @@ def extract_netcdf_series(path, aliases, ids, lats, lons,
         height = wind_height_m if wind_height_m is not None else da.attrs.get("height_m", da.attrs.get("height"))
         vals = convert_units(vals, units, kind, wind_height_m=height)
         date_codes = [f"{t.year}{t.day_of_year:03d}" for t in times]
-        for j, pid in enumerate(ids):
+        for j, pid in enumerate(np.asarray(ids, dtype=object)[inside]):
             col = vals[:, j]
             good = np.isfinite(col)
             out[pid].update({dc: float(v) for dc, v, g in zip(date_codes, col, good) if g})
@@ -307,15 +312,17 @@ def process_local_netcdf_weather(shapefile, start_year, end_year, output_dir,
                 f"{source_label} requires {required}; refusing to write a WTH with missing forcing"
             )
 
+    from .spatial_fallback import record_provider_outcome
+    expected_end = last_local_day(per_var, end_year)
     written = 0
     for pid, lat, lon in zip(ids, lats, lons):
         try:
+            if not any(per_var[v].get(pid) for v in ("TMAX", "TMIN", "RAIN")):
+                record_provider_outcome(output_dir, pid, "no_data",
+                                        f"{source_label} has no values at this point")
             cols = {}
             for dssat_var in set(var_specs) | {"SRAD"}:
                 cols[dssat_var] = pd.Series(per_var.get(dssat_var, {}).get(pid, {}), dtype="float64")
-            expected_end = pd.Timestamp(end_year, 12, 31)
-            if end_year == date.today().year:
-                expected_end = pd.Timestamp(date.today())
             expected = {f"{d.year}{d.day_of_year:03d}" for d in
                         pd.date_range(pd.Timestamp(start_year, 1, 1), expected_end, freq="D")}
             for required in ("TMAX", "TMIN", "RAIN", "SRAD"):
@@ -352,6 +359,25 @@ def process_local_netcdf_weather(shapefile, start_year, end_year, output_dir,
     return written
 
 
+def last_local_day(per_var, end_year, variables=("TMAX", "TMIN", "RAIN", "SRAD")) -> pd.Timestamp:
+    """Last day required from local files: 31 December, or earlier if not published yet.
+
+    Trailing days may be missing from every point only within ``LATENCY_WINDOW_DAYS`` of
+    today; anything older is a gap in the local files and rejects the point.
+    """
+    end = min(pd.Timestamp(end_year, 12, 31), pd.Timestamp(date.today()))
+    newest = [max((max(series) for series in per_var.get(v, {}).values() if series), default=None)
+              for v in variables]
+    if None in newest:
+        return end
+    last = pd.to_datetime(min(newest), format="%Y%j")
+    recent = pd.Timestamp(date.today()) - pd.Timedelta(days=LATENCY_WINDOW_DAYS)
+    if recent <= last < end:
+        print(f"NOTICE: the local files end on {last.date()}; later days are not published yet.")
+        return last
+    return end
+
+
 def validate_daily_forcing(df, start=None, end=None, allow_missing_srad=False,
                            allow_temperature_inversion: bool = False):
     """Return a numeric copy with ordered, gap-free, physical core forcing."""
@@ -381,6 +407,17 @@ def validate_daily_forcing(df, start=None, end=None, allow_missing_srad=False,
     return df
 
 
+def published_period(start_year, end_year, latency_days):
+    """First and last day to request, capped at the newest day a provider can have."""
+    start, requested = date(int(start_year), 1, 1), date(int(end_year), 12, 31)
+    end = min(requested, date.today() - timedelta(days=latency_days))
+    if end < start:
+        raise ValueError(f"No daily weather is published yet for {start_year}")
+    if end < requested:
+        print(f"NOTICE: requesting data up to {end}; later days are not published yet.")
+    return start, end
+
+
 # Satellite products reach NASA POWER with a delay (solar radiation the longest).
 LATENCY_WINDOW_DAYS = 60
 
@@ -389,8 +426,8 @@ def trim_latency_days(df, end):
     """Drop the trailing days a provider has not published yet.
 
     Returns ``(frame, last_date)``. Only days missing a core forcing at the very end
-    of the record *and* within ``LATENCY_WINDOW_DAYS`` of today are dropped; gaps
-    anywhere else stay in place so that ``validate_daily_forcing`` rejects them.
+    of the record *and* within ``LATENCY_WINDOW_DAYS`` of today are dropped (or may be
+    absent); gaps anywhere else stay in place so that ``validate_daily_forcing`` rejects them.
     """
     end = pd.Timestamp(end)
     recent = pd.Timestamp(date.today()) - pd.Timedelta(days=LATENCY_WINDOW_DAYS)
@@ -404,13 +441,12 @@ def trim_latency_days(df, end):
         if complete[i] or times.iloc[i] <= recent:
             break
         keep[i] = False
-    if keep.all() or not keep.any():
+    if not keep.any() or not recent <= times[keep].iloc[-1] < end:
         return df, end
-    out = df.loc[keep].reset_index(drop=True)
     last = times[keep].iloc[-1]
     print(f"NOTICE: provider data end at {last.date()}; "
-          f"{int((~keep).sum())} later day(s) are not published yet.")
-    return out, last
+          f"{(end - last).days} later day(s) are not published yet.")
+    return df.loc[keep].reset_index(drop=True), last
 
 
 def weather_file_current(path, start, end) -> bool:

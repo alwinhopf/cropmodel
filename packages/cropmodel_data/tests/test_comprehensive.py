@@ -81,9 +81,8 @@ class TestComprehensive(unittest.TestCase):
     # ===================================================================
 
     @patch("cropmodel_data.weather_openmeteo._fetch_open_meteo")
-    @patch("cropmodel_data.weather_openmeteo.ProcessPoolExecutor")
-    def test_weather_openmeteo(self, mock_pool_cls, mock_fetch):
-        """Open-Meteo: mock the fetch function and bypass ProcessPoolExecutor."""
+    def test_weather_openmeteo(self, mock_fetch):
+        """Open-Meteo: mock the fetch function."""
         from cropmodel_data import process_weather_openmeteo
 
         # Build a synthetic DataFrame mimicking _fetch_open_meteo output
@@ -105,12 +104,6 @@ class TestComprehensive(unittest.TestCase):
         mock_df["DATE"] = mock_df["YEAR"].astype(str) + mock_df["DOY"].astype(str).str.zfill(3)
         mock_fetch.return_value = mock_df
 
-        # Make ProcessPoolExecutor run synchronously in the main process
-        mock_pool = MagicMock()
-        mock_pool_cls.return_value.__enter__ = MagicMock(return_value=mock_pool)
-        mock_pool_cls.return_value.__exit__ = MagicMock(return_value=False)
-
-        # Instead of mocking the pool, just directly call _process_single_point
         from cropmodel_data.weather_openmeteo import _process_single_point
         out_dir = os.path.join(self.work, "openmeteo")
         os.makedirs(out_dir, exist_ok=True)
@@ -294,9 +287,8 @@ class TestComprehensive(unittest.TestCase):
 
         self._assert_wth_valid(os.path.join(out_dir, "TEST_1.WTH"))
 
-    @patch("cropmodel_data.weather_gridmet._download_nc")
-    def test_weather_gridmet(self, mock_download_nc):
-        """GridMET: mock NetCDF downloads and create synthetic xarray datasets."""
+    def test_weather_gridmet(self):
+        """GridMET: complete cached files are used without any download."""
         import xarray as xr
         from cropmodel_data import process_weather_gridmet
 
@@ -328,9 +320,6 @@ class TestComprehensive(unittest.TestCase):
             )
             ds.to_netcdf(fpath)
             ds.close()
-
-        # Mock _download_nc to just return True (files already created)
-        mock_download_nc.return_value = True
 
         out_dir = os.path.join(self.work, "gridmet")
         process_weather_gridmet(

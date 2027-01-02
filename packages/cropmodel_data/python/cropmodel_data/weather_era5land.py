@@ -17,9 +17,12 @@ import datetime
 from datetime import date, timedelta
 import numpy as np
 import pandas as pd
-from concurrent.futures import ThreadPoolExecutor
 
 from .credentials import make_cds_client
+from .provider_retry import ProviderConnectivityError, bounded_map, provider_retry, shared_fetch
+from .weather_nasapower import cell_index
+
+_CDS_REQUEST_CAP = 4
 
 # ---------------------------------------------------------------------------
 # Internal helpers
@@ -349,17 +352,32 @@ def process_weather_era5_land(
         print("All ERA5-Land weather files already exist. Processing skipped.")
         return
 
+    request_start, request_end = start_date_str, end_date_str
+    if utc_offset_hours is not None and float(utc_offset_hours) != 0:
+        if not -12 <= float(utc_offset_hours) <= 14:
+            raise ValueError("utc_offset_hours must be between -12 and 14")
+        request_start = str((pd.Timestamp(start_date_str) - pd.Timedelta(days=1)).date())
+        request_end = str((pd.Timestamp(end_date_str) + pd.Timedelta(days=1)).date())
+
+    def _cell(lat, lon):
+        # CDS returns the nearest 0.1 degree grid point, so points in a cell are identical.
+        key = (cell_index(lat, .1, .05), cell_index(lon, .1, .05)) if np.isfinite([lat, lon]).all() else (None,)
+        return (lat, lon) if None in key else key
+
+    def _fetch_cell(lat, lon, raw_csv):
+        provider_retry(lambda: _download_era5_land_point_csv(
+            lat, lon, request_start, request_end, raw_csv, cds_user))
+        hourly = _read_era5_land_hourly_csv(raw_csv)
+        if not keep_raw_downloads:
+            os.remove(raw_csv)
+        return hourly
+
+    fetch = shared_fetch(_fetch_cell, lambda lat, lon, _: _cell(lat, lon), keep=8)
+
     def _process_one(job):
         point_id, lat, lon, out_file, raw_csv = job
         try:
-            request_start, request_end = start_date_str, end_date_str
-            if utc_offset_hours is not None and float(utc_offset_hours) != 0:
-                if not -12 <= float(utc_offset_hours) <= 14:
-                    raise ValueError("utc_offset_hours must be between -12 and 14")
-                request_start = str((pd.Timestamp(start_date_str) - pd.Timedelta(days=1)).date())
-                request_end = str((pd.Timestamp(end_date_str) + pd.Timedelta(days=1)).date())
-            _download_era5_land_point_csv(lat, lon, request_start, request_end, raw_csv, cds_user)
-            hourly = _read_era5_land_hourly_csv(raw_csv)
+            hourly = fetch(lat, lon, raw_csv)
             daily, missing_before, missing_after = _aggregate_era5_land_to_daily(
                 hourly, start_date_str, date_str := end_date_str, utc_offset_hours
             )
@@ -371,22 +389,16 @@ def process_weather_era5_land(
 
             _write_dssat_weather_file(daily, lat, lon, out_file, point_id)
 
-            if not keep_raw_downloads and os.path.exists(raw_csv):
-                os.remove(raw_csv)
             _log_worker_message(log_file, "INFO", point_id, f"Successfully created ERA5-Land weather file: {os.path.basename(out_file)}")
+        except ProviderConnectivityError:
+            raise
         except Exception as e:
-            from .provider_retry import ProviderConnectivityError
-            if isinstance(e, ProviderConnectivityError):
-                raise
             _log_worker_message(log_file, "ERROR", point_id, str(e))
             print(f"Point {point_id} failed: {e}")
 
-    requested_cores = max(1, int(n_cores))
-    if requested_cores == 1 or len(jobs) == 1:
-        for job in jobs:
-            _process_one(job)
-    else:
-        with ThreadPoolExecutor(max_workers=min(requested_cores, len(jobs))) as executor:
-            list(executor.map(_process_one, jobs))
+    jobs.sort(key=lambda job: str(_cell(job[1], job[2])))
+    # CDS queues requests per user; more than a few at once only wait longer.
+    for _ in bounded_map(_process_one, jobs, max(1, min(int(n_cores), _CDS_REQUEST_CAP))):
+        pass
 
     print(f"ERA5-Land weather processing complete. Output: {output_dir}")

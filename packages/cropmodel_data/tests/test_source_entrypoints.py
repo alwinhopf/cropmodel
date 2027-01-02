@@ -419,8 +419,7 @@ def test_hybrid_rain_weather_entrypoints(module_name, func_name, dir_arg, fname,
     nc_dir = tmp_path / "nc"
     _write_weather_set(nc_dir, {fname: (var, 7.0, "mm")})
     out_dir = tmp_path / "wth"
-    with patch(f"{module_name}._fetch_nasa_power", return_value=_native_nasa_frame()), \
-            patch(f"{module_name}.ProcessPoolExecutor", InlineExecutor):
+    with patch(f"{module_name}._fetch_nasa_power", return_value=_native_nasa_frame()):
         getattr(module, func_name)(
             POINTS, YEAR, YEAR, str(out_dir), "ID", "LAT", "LONG", 1,
             str(tmp_path / "hybrid.log"), **{dir_arg: str(nc_dir)},
@@ -432,8 +431,7 @@ def test_hybrid_rain_weather_entrypoints(module_name, func_name, dir_arg, fname,
 def test_process_weather_openmeteo_entrypoint(tmp_path):
     from cropmodel_data import process_weather_openmeteo
 
-    with patch("cropmodel_data.weather_openmeteo._fetch_open_meteo", return_value=_openmeteo_frame()), \
-            patch("cropmodel_data.weather_openmeteo.ProcessPoolExecutor", InlineExecutor):
+    with patch("cropmodel_data.weather_openmeteo._fetch_open_meteo", return_value=_openmeteo_frame()):
         out_dir = tmp_path / "wth"
         process_weather_openmeteo(
             POINTS, YEAR, YEAR, str(out_dir), "ID", "LAT", "LONG", 1,

@@ -1,7 +1,8 @@
 from .weather_format import tav_amp_from_frame
 from .weather_format import format_wth_station, format_wth_value, wind_run
 
-from .provider_retry import ProviderConnectivityError, provider_transient, bounded_map, provider_retry
+from .provider_retry import (ProviderConnectivityError, provider_transient, bounded_map,
+                             provider_retry, shared_fetch)
 # File: weather_nasapower.py
 # Python port of weather_nasapower.R
 #
@@ -10,10 +11,10 @@ from .provider_retry import ProviderConnectivityError, provider_transient, bound
 #
 # API docs: https://power.larc.nasa.gov/docs/services/api/temporal/daily/
 
+import math
 import os
 import time
 import logging
-from datetime import date
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import numpy as np
@@ -92,8 +93,35 @@ def _fetch_nasa_power(lat: float, lon: float, start: str, end: str,
     return provider_retry(operation, attempts=retries, delay_seconds=backoff, sleep=time.sleep)
 
 
+def cell_index(value: float, width: float, edge: float):
+    """Index of the grid cell holding *value*; None within 0.0005 degrees of a cell edge."""
+    position = (value - edge) / width
+    index = math.floor(position)
+    return None if min(position - index, index + 1 - position) * width < 5e-4 else index
+
+
+def power_cell(lat: float, lon: float) -> tuple:
+    """Key shared by points that receive identical NASA POWER data.
+
+    POWER serves the value of the grid cell holding the point: 0.5 x 0.625 degrees for
+    meteorology (centred on multiples) and 1 x 1 degree for solar radiation. A point
+    within 0.0005 degrees of a cell edge keeps its own key, so the server alone decides
+    which side it belongs to.
+    """
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        return (lat, lon)
+    key = (cell_index(lat, .5, .25), cell_index(lon, .625, .3125),
+           cell_index(lat, 1, 0), cell_index(lon, 1, 0))
+    return (lat, lon) if None in key else key
+
+
+def shared_power_cells(fetch):
+    """Wrap *fetch* so that points in the same POWER cell share one download."""
+    return shared_fetch(fetch, lambda lat, lon, start, end: (power_cell(lat, lon), start, end))
+
+
 def _process_single_point(args: dict) -> None:
-    """Worker function executed in a subprocess."""
+    """Write one point's file; points in one POWER cell share ``args["fetch"]``."""
     lat = args["latitude"]
     lon = args["longitude"]
     pid = args["point_id"]
@@ -109,7 +137,7 @@ def _process_single_point(args: dict) -> None:
         return
 
     try:
-        df = _fetch_nasa_power(lat, lon, start_date, end_date)
+        df = args.get("fetch", _fetch_nasa_power)(lat, lon, start_date, end_date)
 
         if df.empty:
             raise ValueError("No data returned from NASA POWER.")
@@ -192,22 +220,17 @@ def process_weather_nasapower(
     """
     from .provider_cache import prepare_provider_output
     prepare_provider_output(output_dir, "process_weather_nasapower")
-    today = date.today()
-    current_year = today.year
-    start_date = f"{start_year}0101"
-    if end_year == current_year:
-        # NASA POWER data typically lags by a day or two
-        safe_end = today - __import__("datetime").timedelta(days=2)
-        end_date = safe_end.strftime("%Y%m%d")
-        print(f"End year is current year. Fetching data up to: {safe_end.isoformat()}")
-    else:
-        end_date = f"{end_year}1231"
+    from .weather_gridded_common import published_period
+    # NASA POWER data typically lags by a day or two.
+    start_date, end_date = (day.strftime("%Y%m%d")
+                            for day in published_period(start_year, end_year, 2))
 
     print(f"--- Starting NASA-POWER Download (Years: {start_year}–{end_year}) ---")
     print(f"Registered {n_cores} cores for parallel NASA-POWER download.")
 
     os.makedirs(output_dir, exist_ok=True)
 
+    fetch = shared_power_cells(_fetch_nasa_power)
     tasks = []
     for _, row in shapefile.iterrows():
         tasks.append(
@@ -219,8 +242,10 @@ def process_weather_nasapower(
                 start_date=start_date,
                 end_date=end_date,
                 log_file=log_file,
+                fetch=fetch,
             )
         )
+    tasks.sort(key=lambda task: power_cell(task["latitude"], task["longitude"]))
 
     for _ in bounded_map(_process_single_point, tasks, max(1, n_cores)):
         pass

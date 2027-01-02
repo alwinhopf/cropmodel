@@ -22,18 +22,15 @@ from .weather_format import format_wth_station, format_wth_value, wind_run
 
 from .weather_validation import is_wth_valid
 import os
-import math
+import re
 import time
 import logging
-from datetime import date, timedelta
-# HTTP-bound work is better served by threads; the legacy local name remains a
-# stable monkeypatch seam for downstream offline tests.
-from concurrent.futures import ThreadPoolExecutor as ProcessPoolExecutor, as_completed
 
 import pandas as pd
 import requests
 
 from .config import get_config_number, get_config_value
+from .provider_retry import ProviderConnectivityError, provider_transient
 
 logger = logging.getLogger(__name__)
 
@@ -95,31 +92,54 @@ def _fetch_open_meteo(lat: float, lon: float, start: str, end: str,
         # (notably radiation and wind). This produces a complete DSSAT record.
         "models": _OPEN_METEO_MODEL,
     }
-    for attempt in range(retries):
+    max_waits = int(get_config_number("weather.openmeteo.max_attempts", 12))
+    failures = waits = 0
+    while True:
         try:
             r = requests.get(_ARCHIVE_URL, params=params, timeout=180)
-            # Open-Meteo returns 429 when rate-limited — back off and retry.
             if r.status_code == 429:
-                raise requests.HTTPError("429 rate-limited")
+                seconds = _limit_wait_seconds(r)
+                waits += 1
+                if waits >= max_waits:
+                    raise ProviderConnectivityError("Open-Meteo request limit still exceeded")
+                print(f"Open-Meteo request limit reached; waiting {seconds:g} s")
+                time.sleep(seconds)
+                continue
             r.raise_for_status()
-            daily = r.json()["daily"]
-            df = pd.DataFrame(daily)
+            df = pd.DataFrame(r.json()["daily"])
             df["time"] = pd.to_datetime(df["time"])
             df["YEAR"] = df["time"].dt.year
             df["MM"] = df["time"].dt.month
             df["DOY"] = df["time"].dt.day_of_year
             df["DATE"] = df["YEAR"].astype(str) + df["DOY"].astype(str).str.zfill(3)
             return df
+        except ProviderConnectivityError:
+            raise
         except Exception as exc:  # noqa: BLE001
-            from .provider_retry import ProviderConnectivityError
-            if isinstance(exc, ProviderConnectivityError):
-                raise
-            if attempt < retries - 1:
-                time.sleep(backoff * (attempt + 1))
-            else:
-                from .provider_retry import provider_transient
-                error_type = ProviderConnectivityError if provider_transient(exc) else RuntimeError
-                raise error_type(f"Open-Meteo fetch failed: {exc}") from exc
+            failures += 1
+            if failures < retries:
+                time.sleep(backoff * failures)
+                continue
+            error_type = ProviderConnectivityError if provider_transient(exc) else RuntimeError
+            raise error_type(f"Open-Meteo fetch failed: {exc}") from exc
+
+
+def _limit_wait_seconds(response) -> float:
+    """Seconds until a request limit ends. A daily or monthly limit stops the run.
+
+    A long period counts as many requests (36 years of daily data as several hundred),
+    so the free service reaches its daily limit after a few points.
+    """
+    try:
+        reason = str(response.json().get("reason", ""))
+    except Exception:  # noqa: BLE001
+        reason = ""
+    if re.search(r"daily|monthly", reason, re.I):
+        raise ProviderConnectivityError(
+            f"Open-Meteo: {reason} Finished files are kept; run again later to continue.")
+    if re.search(r"hour", reason, re.I):
+        return float(get_config_number("weather.openmeteo.hourly_limit_sleep_seconds", 3700))
+    return float(get_config_number("weather.openmeteo.minutely_limit_sleep_seconds", 75))
 
 
 def _day_boundary() -> str:
@@ -135,6 +155,13 @@ def _same_day_boundary(path: str) -> bool:
         return f"days: {_day_boundary()})" in handle.readline()
 
 
+def _is_current(path: str, start_date: str, end_date: str) -> bool:
+    """Whether an existing file covers the period with the configured day boundary."""
+    return _same_day_boundary(path) and is_wth_valid(
+        path, start_date=start_date, end_date=end_date,
+        required_columns=("SRAD", "TMAX", "TMIN", "RAIN"))
+
+
 def _process_single_point(args: dict) -> None:
     lat = args["latitude"]
     lon = args["longitude"]
@@ -145,7 +172,7 @@ def _process_single_point(args: dict) -> None:
     log_file = args["log_file"]
 
     out_path = os.path.join(output_dir, f"{pid}.WTH")
-    if _same_day_boundary(out_path) and is_wth_valid(out_path, start_date=start_date, end_date=end_date, required_columns=("SRAD","TMAX","TMIN","RAIN")):
+    if _is_current(out_path, start_date, end_date):
         return
 
     try:
@@ -204,13 +231,9 @@ def _process_single_point(args: dict) -> None:
         from .weather_gridded_common import atomic_write_weather
         atomic_write_weather(out_path, header + "\n" + "\n".join(lines) + "\n")
 
+    except ProviderConnectivityError:
+        raise
     except Exception as exc:  # noqa: BLE001
-
-        from .provider_retry import ProviderConnectivityError
-
-        if isinstance(exc, ProviderConnectivityError):
-
-            raise
         msg = (f"\n--- ERROR ---\nFailed: Point ID {pid} | "
                f"Lat {lat:.3f}, Lon {lon:.3f}\nError: {exc}\n")
         print(msg)
@@ -228,18 +251,14 @@ def process_weather_openmeteo(shapefile, start_year, end_year, output_dir,
     """
     from .provider_cache import prepare_provider_output
     prepare_provider_output(output_dir, "process_weather_openmeteo")
-    today = date.today()
-    start_date = f"{start_year}-01-01"
-    if end_year >= today.year:
-        archive_lag_days = int(get_config_number("weather.openmeteo.archive_lag_days", 6))
-        safe_end = today - timedelta(days=archive_lag_days)
-        end_date = safe_end.isoformat()
-        print(f"End year is current/future. Fetching up to: {end_date}")
-    else:
-        end_date = f"{end_year}-12-31"
+    from .weather_gridded_common import published_period
+    first_day, last_day = published_period(
+        start_year, end_year, int(get_config_number("weather.openmeteo.archive_lag_days", 6)))
+    start_date, end_date = first_day.isoformat(), last_day.isoformat()
 
     print(f"--- Starting Open-Meteo ({_OPEN_METEO_MODEL}) Download (Years: {start_year}-{end_year}) ---")
-    print(f"Registered {n_cores} cores for parallel Open-Meteo download.")
+    if n_cores > 1:
+        print(f"Open-Meteo limits requests; using 1 download stream instead of {n_cores}.")
     os.makedirs(output_dir, exist_ok=True)
 
     tasks = [
@@ -249,16 +268,15 @@ def process_weather_openmeteo(shapefile, start_year, end_year, output_dir,
         for _, row in shapefile.iterrows()
     ]
 
-    with ProcessPoolExecutor(max_workers=n_cores) as pool:
-        futures = {pool.submit(_process_single_point, t): t["point_id"] for t in tasks}
-        for fut in as_completed(futures):
-            pid = futures[fut]
-            try:
-                fut.result()
-            except Exception as exc:  # noqa: BLE001
-                from .provider_retry import ProviderConnectivityError
-                if isinstance(exc, ProviderConnectivityError):
-                    raise
-                print(f"ERROR (point {pid}): {exc}")
+    delay = float(get_config_number("weather.openmeteo.request_delay_seconds", 20))
+    last_request = None
+    for task in tasks:
+        path = os.path.join(output_dir, f"{task['point_id']}.WTH")
+        if _is_current(path, start_date, end_date):
+            continue
+        if last_request is not None:
+            time.sleep(max(0.0, last_request + delay - time.monotonic()))
+        last_request = time.monotonic()
+        _process_single_point(task)
 
     print(f"\nOpen-Meteo processing complete. Check the '{output_dir}' directory.\n")

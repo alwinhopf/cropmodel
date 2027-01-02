@@ -27,12 +27,16 @@ _LOG = logging.getLogger(__name__)
 ProcessPoolExecutor = ThreadPoolExecutor
 from datetime import date, timedelta
 from typing import Literal
-from urllib.parse import urlparse
 
 import numpy as np
 import pandas as pd
 
-from .weather_nasapower import _fetch_nasa_power, _calc_tav, _calc_amp
+from .provider_retry import ProviderConnectivityError, bounded_map, provider_retry
+from .weather_nasapower import (_fetch_nasa_power, _calc_tav, _calc_amp, power_cell,
+                                shared_power_cells)
+from .weather_nasapower_chirps import _chirps_last_day
+from .provider_cache import checked_today
+from .weather_gridded_common import LATENCY_WINDOW_DAYS
 from .weather_rainfall_merge import merge_rainfall_into_weather
 from .config import get_config_number, get_config_value
 
@@ -49,6 +53,8 @@ _CHIRPS_V3_BASE_URL = get_config_value(
 )
 _CHIRPS_V3_LAT_LIMIT = get_config_number("weather.chirps_v3.latitude_limit", 60.0)
 _CHIRPS_V3_NODATA = get_config_number("weather.chirps_v3.nodata", -9999.0)
+# The satellite product (sat) starts in June 1998 (yearly files) or June 2000 (monthly).
+_CHIRPS_V3_SAT_FIRST_YEAR = 2000
 
 
 def _normalize_chirps_v3_options(
@@ -94,7 +100,8 @@ def _chirps_v3_file_info(
         fname = f"chirps-v3.0.{int(year)}.{int(month):02d}.days_{resolution}.nc"
         url = f"{_CHIRPS_V3_BASE_URL}/{stream}/{product}/netcdf/byMonth/{fname}"
     else:
-        fname = f"chirps-v3.0.{product}.{int(year)}.days_{resolution}.nc"
+        version = "v3.0_prelim" if stream == "prelim" else "v3.0"
+        fname = f"chirps-{version}.{product}.{int(year)}.days_{resolution}.nc"
         url = f"{_CHIRPS_V3_BASE_URL}/{stream}/{product}/netcdf/byYear/{fname}"
     return fname, url
 
@@ -108,23 +115,7 @@ def _chirps_v3_cache_path(cache_dir: str, fname: str, product: str,
 
 def _validate_chirps_v3_nc(path: str) -> bool:
     """Return True only if a CHIRPS v3 NetCDF opens and has daily precip data."""
-    if not os.path.exists(path) or os.path.getsize(path) == 0:
-        return False
-    try:
-        import xarray as xr
-        with xr.open_dataset(path) as ds:
-            var = "precip" if "precip" in ds else (list(ds.data_vars)[0] if ds.data_vars else None)
-            if var is None or "time" not in ds[var].dims:
-                return False
-            if ds.sizes.get("time", 0) < 1:
-                return False
-            sample = ds[var].isel(time=0).load()
-            if sample.size == 0:
-                return False
-        return True
-    except Exception as exc:  # noqa: BLE001
-        print(f"  Invalid/corrupt CHIRPS v3 NetCDF {os.path.basename(path)}: {exc}")
-        return False
+    return _chirps_last_day(path) is not None
 
 
 def _download_chirps_v3_file(
@@ -137,53 +128,36 @@ def _download_chirps_v3_file(
     resolution: str,
     timeout: int | None = None,
 ) -> str | None:
-    """Download one CHIRPS v3 daily NetCDF into a product-specific cache dir."""
+    """Local path of one CHIRPS v3 daily NetCDF, downloaded or refreshed when needed.
+
+    Returns None only for a period CHIRPS has not published yet, or one before the
+    satellite product starts; an outage raises, so it never looks like missing rain.
+    """
+    from .provider_cache import ProviderFileMissing, period_file
     timeout = int(timeout if timeout is not None else get_config_number(
         "weather.chirps_v3.download_timeout_seconds", 14400
     ))
-    import requests
-
     fname, url = _chirps_v3_file_info(year, month, product, stream, fetch_mode, resolution)
     dest = _chirps_v3_cache_path(cache_dir, fname, product, stream, fetch_mode)
-    if os.path.exists(dest) and _validate_chirps_v3_nc(dest):
-        return dest
-    if os.path.exists(dest):
-        print(f"  Removing corrupt cached CHIRPS v3 file: {fname}")
-        try:
-            os.remove(dest)
-        except OSError:
-            pass
-
-    tmp = dest + ".part"
-    if os.path.exists(tmp):
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
     label = f"{year}-{month:02d}" if month else str(year)
-    try:
+    if not os.path.exists(dest):
         print(f"  Downloading CHIRPS v3 {stream}/{product} {label} ({resolution})...")
-        with requests.get(url, stream=True, timeout=timeout) as r:
-            if r.status_code == 404:
-                print(f"  CHIRPS v3 file unavailable: {os.path.basename(urlparse(url).path)}")
-                return None
-            r.raise_for_status()
-            with open(tmp, "wb") as fh:
-                for chunk in r.iter_content(chunk_size=1 << 20):
-                    if chunk:
-                        fh.write(chunk)
-        if not _validate_chirps_v3_nc(tmp):
-            raise RuntimeError("downloaded file failed NetCDF validation")
-        os.replace(tmp, dest)
-        return dest
-    except Exception as exc:  # noqa: BLE001
-        print(f"  CHIRPS v3 {label} download failed: {exc}")
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-        return None
+    first = date(year, month or 1, 1)
+    last = (pd.Timestamp(first) + pd.offsets.MonthEnd(1)).date() if month else date(year, 12, 31)
+    try:
+        path = period_file([url], dest, _chirps_last_day, first, last, total_seconds=timeout)
+    except ProviderFileMissing as exc:
+        if stream == "prelim":
+            raise ProviderFileMissing(f"CHIRPS v3 keeps preliminary data only until the final "
+                                      f"product replaces it; use stream 'final' for {label} ({exc})") from exc
+        if product != "sat" or year > _CHIRPS_V3_SAT_FIRST_YEAR:
+            raise
+        path = None
+    if path is None:
+        print(f"  CHIRPS v3 {stream}/{product} has no data for {label}"
+              + (" yet" if year > _CHIRPS_V3_SAT_FIRST_YEAR else "")
+              + "; the base source's rain is kept for it.")
+    return path
 
 
 def _point_arrays(shapefile, id_col: str, lat_col: str, lon_col: str):
@@ -323,6 +297,7 @@ def _recover_cog_failures(series, pid, lat, lon, year, product, stream, cache_di
             raise RuntimeError("CHIRPS COG failures have no date diagnostics")
         return series
     result = series.copy()
+    unpublished = []
     failure_dates = pd.to_datetime(failed, format="%Y%j")
     for month in sorted(set(failure_dates.month)):
         codes = [code for code, d in zip(failed, failure_dates) if d.month == month]
@@ -332,6 +307,9 @@ def _recover_cog_failures(series, pid, lat, lon, year, product, stream, cache_di
             year, month, cache_dir, product, stream, "monthly_netcdf", "p05"
         )
         if path is None:
+            if _unpublished(year, month):
+                unpublished.extend(codes)
+                continue
             raise RuntimeError(f"CHIRPS COG recovery unavailable for {pid}: {', '.join(codes)}")
         recovered = _extract_chirps_v3_rain(
             [path], [pid], np.array([lat]), np.array([lon]), include_nodata=True
@@ -344,7 +322,13 @@ def _recover_cog_failures(series, pid, lat, lon, year, product, stream, cache_di
         result.loc[codes] = values
     result.attrs["fetch_failures"] = 0
     result.attrs["failed_dates"] = []
+    result.attrs["unpublished"] = unpublished
     return result
+
+
+def _unpublished(year: int, month: int) -> bool:
+    """Whether CHIRPS may still have to publish this month."""
+    return (date.today() - date(year, month, 1)).days <= 31 + LATENCY_WINDOW_DAYS
 
 
 def _cog_dates_for_year(year: int, months: list[int] | None) -> list[date]:
@@ -415,8 +399,12 @@ def _extract_chirps_v3_rain_remote_cog(
             )
             all_series.append(s_yr.dropna())
 
-            df_cache = pd.DataFrame({'DATE': s_yr.index, 'RAIN': s_yr.values})
-            df_cache.to_csv(cache_path, index=False)
+            # A year with unpublished days is fetched again next time.
+            if not s_yr.attrs.get("unpublished"):
+                df_cache = pd.DataFrame({'DATE': s_yr.index, 'RAIN': s_yr.values})
+                stage = cache_path + ".part"
+                df_cache.to_csv(stage, index=False)
+                os.replace(stage, cache_path)
 
         if all_series:
             s_combined = pd.concat(all_series)
@@ -492,23 +480,23 @@ def _extract_chirps_v3_rain_gee(
                     df_cache = pd.read_csv(cache_path)
                     df_cache['DATE'] = df_cache['DATE'].astype(str)
                     s_yr = pd.Series(df_cache['RAIN'].values, index=df_cache['DATE'].values, dtype=float)
-                    _validate_gee_year(s_yr, yr)
-                    all_series.append(s_yr)
-                    continue
+                    if _validate_gee_year(s_yr, yr) or checked_today(cache_path):
+                        all_series.append(s_yr)
+                        continue
                 except Exception as e:
                     print(f"  Warning: Failed to read GEE cache for point {pid} year {yr}: {e}. Re-fetching.")
 
-            try:
-                s_yr = _extract_point_gee(pid, lat, lon, yr, product, stream)
-                _validate_gee_year(s_yr, yr)
-                all_series.append(s_yr)
-                if not s_yr.empty:
-                    df_cache = pd.DataFrame({'DATE': s_yr.index, 'RAIN': s_yr.values})
-                    stage = cache_path + ".part"
-                    df_cache.to_csv(stage, index=False)
-                    os.replace(stage, cache_path)
-            except Exception as e:
-                print(f"  Error: Failed to fetch GEE data for point {pid} year {yr}: {e}")
+            # An error stops the run: a skipped year would silently keep POWER rain.
+            s_yr = provider_retry(
+                lambda: _extract_point_gee(pid, lat, lon, yr, product, stream))
+            if s_yr.empty:
+                continue                      # no CHIRPS at this point (sea) or year
+            _validate_gee_year(s_yr, yr)
+            all_series.append(s_yr)
+            df_cache = pd.DataFrame({'DATE': s_yr.index, 'RAIN': s_yr.values})
+            stage = cache_path + ".part"
+            df_cache.to_csv(stage, index=False)
+            os.replace(stage, cache_path)
 
         if all_series:
             s_combined = pd.concat(all_series)
@@ -667,7 +655,7 @@ def _process_single_nasapower_chirps_v3(args: dict) -> None:
         return
 
     try:
-        df = _fetch_nasa_power(lat, lon, start_date, end_date)
+        df = args.get("fetch", _fetch_nasa_power)(lat, lon, start_date, end_date)
         if df.empty:
             raise ValueError("No data returned from NASA POWER.")
         df = df.rename(columns={
@@ -705,6 +693,8 @@ def _process_single_nasapower_chirps_v3(args: dict) -> None:
             lines.append(line.replace(" -99.0", "   -99"))
         from .weather_gridded_common import atomic_write_weather
         atomic_write_weather(out_path, header + "\n" + "\n".join(lines) + "\n")
+    except ProviderConnectivityError:
+        raise
     except Exception as exc:  # noqa: BLE001
         msg = (f"\n--- ERROR ---\nFailed: Point ID {pid} | "
                f"Lat {lat:.3f}, Lon {lon:.3f}\nError: {exc}\n")
@@ -734,32 +724,33 @@ def process_weather_nasapower_chirps_v3(
     """Write DSSAT .WTH files using NASA POWER with CHIRPS v3 rainfall.
 
     NASA POWER supplies all non-rain variables. CHIRPS v3 replaces ``RAIN``
-    where daily values are available; dates outside CHIRPS v3 coverage fall back
-    to NASA POWER rainfall.
+    where daily values are available; places outside CHIRPS v3 coverage and days it
+    has not published yet keep NASA POWER rainfall. The run stops when CHIRPS cannot
+    be reached.
     """
     from .provider_cache import prepare_provider_output
     prepare_provider_output(output_dir, "process_weather_nasapower_chirps_v3")
     product, stream, fetch_mode, resolution = _normalize_chirps_v3_options(
         chirps_product, chirps_stream, chirps_fetch_mode, chirps_resolution
     )
-    today = date.today()
-    current_year = today.year
-    start_date = f"{int(start_year)}0101"
-    if int(end_year) == current_year:
-        safe_end = today - timedelta(days=2)
-        end_date = safe_end.strftime("%Y%m%d")
-        print(f"End year is current year. Fetching NASA POWER up to: {safe_end.isoformat()}")
-    else:
-        end_date = f"{int(end_year)}1231"
+    from .weather_gridded_common import published_period, weather_file_current
+    first_day, last_day = published_period(start_year, end_year, 2)
+    start_date, end_date = first_day.strftime("%Y%m%d"), last_day.strftime("%Y%m%d")
 
     print(f"--- Starting NASA-POWER + CHIRPS-v3 {stream}/{product} "
           f"({fetch_mode}, Years: {start_year}-{end_year}) ---")
     os.makedirs(output_dir, exist_ok=True)
 
+    pending = [not weather_file_current(os.path.join(output_dir, f"{pid}.WTH"), start_date, end_date)
+               for pid in shapefile[id_col].astype(str)]
+    shapefile = shapefile[pending]
+    if shapefile.empty:
+        print("All weather files already exist. Skipping CHIRPS-v3 processing.")
+        return
     chirps_by_point = extract_chirps_v3_rainfall(
         shapefile=shapefile,
-        start_year=start_year,
-        end_year=end_year,
+        start_year=first_day.year,
+        end_year=last_day.year,
         id_col=id_col,
         lat_col=lat_col,
         lon_col=lon_col,
@@ -772,30 +763,35 @@ def process_weather_nasapower_chirps_v3(
         gee_project=chirps_gee_project,
     )
     ids, lats, lons = _point_arrays(shapefile, id_col, lat_col, lon_col)
+    fetch = shared_power_cells(_fetch_nasa_power)
     tasks = []
     for pid, lat, lon in zip(ids, lats, lons):
         tasks.append(dict(
             latitude=float(lat), longitude=float(lon), point_id=pid,
             output_dir=output_dir, start_date=start_date, end_date=end_date,
             log_file=log_file, chirps_rain=chirps_by_point.get(pid, {}),
-            chirps_product=product, chirps_stream=stream,
+            chirps_product=product, chirps_stream=stream, fetch=fetch,
         ))
+    tasks.sort(key=lambda task: power_cell(task["latitude"], task["longitude"]))
 
     print(f"Registered {n_cores} cores for parallel NASA-POWER download.")
-    with ProcessPoolExecutor(max_workers=n_cores) as pool:
-        futures = {pool.submit(_process_single_nasapower_chirps_v3, t): t["point_id"] for t in tasks}
-        for fut in as_completed(futures):
-            pid = futures[fut]
-            try:
-                fut.result()
-            except Exception as exc:  # noqa: BLE001
-                print(f"ERROR (point {pid}): {exc}")
+    for _ in bounded_map(_process_single_nasapower_chirps_v3, tasks, max(1, int(n_cores))):
+        pass
 
     print(f"\nNASA-POWER + CHIRPS-v3 processing complete. Check '{output_dir}'.\n")
 
 
-def _validate_gee_year(series, year):
-    end = min(pd.Timestamp(year, 12, 31), pd.Timestamp(date.today() - timedelta(days=2)))
-    expected = pd.date_range(pd.Timestamp(year, 1, 1), end).strftime("%Y%j").tolist()
-    if list(series.index.astype(str)) != expected or not np.isfinite(series.values).all() or (series.values < 0).any():
+def _validate_gee_year(series, year) -> bool:
+    """Reject gaps and invalid rain; return whether the whole year is published.
+
+    Only days within CHIRPS's publication delay may be missing, and only at the end.
+    """
+    days = pd.to_datetime(pd.Series(series.index.astype(str)), format="%Y%j")
+    last = days.iloc[-1] if len(days) else pd.Timestamp(year, 1, 1) - pd.Timedelta(days=1)
+    expected = pd.date_range(pd.Timestamp(year, 1, 1), last).strftime("%Y%j").tolist()
+    year_end = pd.Timestamp(year, 12, 31)
+    recent = pd.Timestamp(date.today() - timedelta(days=31 + LATENCY_WINDOW_DAYS))
+    if (list(series.index.astype(str)) != expected or last < min(year_end, recent)
+            or not np.isfinite(series.values).all() or (series.values < 0).any()):
         raise ValueError("Incomplete or invalid CHIRPS v3 Earth Engine year")
+    return last == year_end

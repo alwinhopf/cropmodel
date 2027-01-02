@@ -14,15 +14,16 @@ from .weather_format import tav_amp
 from .weather_format import format_wth_value, wind_run
 
 import gc
+import glob
 import math
 import os
+import re
 import warnings
 import threading
-from datetime import date, timedelta
+from datetime import date
 
 import numpy as np
 import pandas as pd
-import requests
 import xarray as xr
 
 # netCDF4's Python 3.13/NumPy 2 wheels (and locally rebuilt extension) can emit
@@ -62,6 +63,19 @@ _GRIDMET_URL_TEMPLATE = (
 )
 
 
+# THREDDS cuts an area out of the same files. A subset is not compressed, so it is only
+# quicker than the full file (about 55 MB) up to roughly this many 1/24 degree cells.
+_GRIDMET_SUBSET_URL = ("https://thredds.northwestknowledge.net/thredds/ncss/grid/MET/"
+                       "{variable}/{variable}_{year}.nc")
+_GRIDMET_MAX_SUBSET_CELLS = 20000
+_GRIDMET_EXTENT = (25.0667, 49.4, -124.7667, -67.0583)   # S, N, W, E cell centres
+_GRIDMET_NC_NAMES = {
+    "tmmn": "air_temperature", "tmmx": "air_temperature", "pr": "precipitation_amount",
+    "vs": "wind_speed", "rmin": "relative_humidity", "rmax": "relative_humidity",
+    "srad": "surface_downwelling_shortwave_flux_in_air",
+}
+
+
 def _gridmet_url(variable: str, year) -> str:
     template = str(get_config_value("weather.gridmet.url_template", _GRIDMET_URL_TEMPLATE))
     return template.replace("{variable}", variable).replace("{year}", str(year))
@@ -89,63 +103,85 @@ def _calc_amp(tmax_arr: np.ndarray, tmin_arr: np.ndarray,
     return tav_amp(dates.year, dates.month, (np.asarray(tmax_arr) + np.asarray(tmin_arr)) / 2.0)[1]
 
 
-def _validate_gridmet_nc(path: str, abbrev: str) -> bool:
-    """Return True only if *path* opens as a readable GridMET NetCDF.
+def _gridmet_last_day(path: str, abbrev: str):
+    """Newest day in a gridMET NetCDF, or None when the file cannot be read.
 
-    A partial/truncated NetCDF can have the right filename and non-zero size but
-    fail only later during extraction. We open metadata and force-read a small
-    data slice so corrupt HDF/NetCDF internals are caught before the file enters
-    the cache.
+    Reads the first and the last day, so a truncated file never enters the cache.
     """
     if not os.path.exists(path) or os.path.getsize(path) == 0:
-        return False
+        return None
     try:
         with _GRIDMET_NETCDF_LOCK:
             with xr.open_dataset(path) as ds:
                 var_key = abbrev if abbrev in ds else (list(ds.data_vars)[0] if ds.data_vars else None)
                 if var_key is None or not ds[var_key].dims:
-                    return False
+                    return None
                 time_dim = ds[var_key].dims[0]
-                if time_dim not in ("time", "day"):
-                    return False
-                if ds.sizes.get(time_dim, 0) < 1:
-                    return False
-                sample = ds[var_key].isel({time_dim: 0}).load()
-                if sample.size == 0:
-                    return False
-        return True
+                if time_dim not in ("time", "day") or ds.sizes.get(time_dim, 0) < 1:
+                    return None
+                for index in (0, -1):
+                    if ds[var_key].isel({time_dim: index}).load().size == 0:
+                        return None
+                return _gridmet_calendar(ds, time_dim).max().date()
     except Exception as exc:  # noqa: BLE001
         print(f"  Invalid/corrupt NetCDF cache file {os.path.basename(path)}: {exc}")
-        return False
+        return None
 
 
-def _download_nc(url: str, dest: str, abbrev: str, timeout: int = 3600) -> bool:
-    """Stream-download a NetCDF file, validate it, then atomically promote it."""
-    tmp_dest = dest + ".tmp"
-    if os.path.exists(tmp_dest):
-        try:
-            os.remove(tmp_dest)
-        except OSError:
-            pass
-    try:
-        with requests.get(url, stream=True, timeout=timeout) as r:
-            r.raise_for_status()
-            with open(tmp_dest, "wb") as fh:
-                for chunk in r.iter_content(chunk_size=1 << 20):
-                    if chunk:
-                        fh.write(chunk)
-        if not _validate_gridmet_nc(tmp_dest, abbrev):
-            raise RuntimeError("downloaded file failed NetCDF validation")
-        os.replace(tmp_dest, dest)
-        return True
-    except Exception as exc:
-        print(f"Download error ({url}): {exc}")
-        if os.path.exists(tmp_dest):
-            try:
-                os.remove(tmp_dest)
-            except OSError:
-                pass
-        return False
+def _validate_gridmet_nc(path: str, abbrev: str) -> bool:
+    """Whether *path* opens as a readable GridMET NetCDF."""
+    return _gridmet_last_day(path, abbrev) is not None
+
+
+def _gridmet_box(lats, lons):
+    """Whole-degree N, S, W, E around the points, or None to use the full file.
+
+    Whole degrees let later runs on the same area reuse the cached subset. None means
+    that the area is too large for a subset to be quicker, that no point is on the
+    grid, or that another server is configured.
+    """
+    lats, lons = np.asarray(lats, dtype=float), np.asarray(lons, dtype=float)
+    south, north, west, east = _GRIDMET_EXTENT
+    on_grid = (lats >= south) & (lats <= north) & (lons >= west) & (lons <= east)
+    template = str(get_config_value("weather.gridmet.url_template", _GRIDMET_URL_TEMPLATE))
+    if template != _GRIDMET_URL_TEMPLATE or not on_grid.any():
+        return None
+    pad = 0.05                                       # more than half a 1/24 degree cell
+    box = (math.ceil(lats[on_grid].max() + pad), math.floor(lats[on_grid].min() - pad),
+           math.floor(lons[on_grid].min() - pad), math.ceil(lons[on_grid].max() + pad))
+    cells = (box[0] - box[1]) * (box[3] - box[2]) * 24 ** 2
+    return box if cells <= _GRIDMET_MAX_SUBSET_CELLS else None
+
+
+def _gridmet_cached_subset(cache_dir: str, abbrev: str, year: int, box) -> str:
+    """Cache path for *box*: an existing subset that covers it, or its own name."""
+    for path in sorted(glob.glob(os.path.join(glob.escape(cache_dir), f"{abbrev}_{year}_box_*.nc"))):
+        found = re.fullmatch(r".*_box_(-?\d+)_(-?\d+)_(-?\d+)_(-?\d+)\.nc", os.path.basename(path))
+        if found:
+            north, south, west, east = map(int, found.groups())
+            if north >= box[0] and south <= box[1] and west <= box[2] and east >= box[3]:
+                return path
+    return os.path.join(cache_dir, f"{abbrev}_{year}_box_" + "_".join(map(str, box)) + ".nc")
+
+
+def _download_gridmet(abbrev: str, year: int, cache_dir: str, box, last_day):
+    """Local path of one variable and year up to *last_day*; None when not published yet.
+
+    A small area is fetched as a subset. An outage raises.
+    """
+    from .provider_cache import period_file
+    dest = os.path.join(cache_dir, f"{abbrev}_{year}.nc")
+    url, params = _gridmet_url(abbrev, year), None
+    if box is not None and not os.path.exists(dest):
+        dest = _gridmet_cached_subset(cache_dir, abbrev, year, box)
+        north, south, west, east = map(int, re.findall(r"-?\d+", dest.rsplit("_box_", 1)[1])[:4])
+        url = _GRIDMET_SUBSET_URL.format(variable=abbrev, year=year)
+        params = dict(var=_GRIDMET_NC_NAMES[abbrev], north=north, south=south, west=west,
+                      east=east, temporal="all", accept="netcdf")
+    if not os.path.exists(dest):
+        print(f"  Downloading {os.path.basename(dest)}...")
+    return period_file([url], dest, lambda path: _gridmet_last_day(path, abbrev),
+                       date(year, 1, 1), last_day, params=params)
 
 
 def _find_nearest_indices(ds: xr.Dataset, lons: np.ndarray,
@@ -160,16 +196,12 @@ def _find_nearest_indices(ds: xr.Dataset, lons: np.ndarray,
     lat_min, lat_max = grid_lats.min(), grid_lats.max()
     lon_min, lon_max = grid_lons.min(), grid_lons.max()
 
+    lats, lons = np.asarray(lats, dtype=float), np.asarray(lons, dtype=float)
+    inside = (lats >= lat_min) & (lats <= lat_max) & (lons >= lon_min) & (lons <= lon_max)
     lat_idxs = np.full(len(lats), -1, dtype=int)
     lon_idxs = np.full(len(lons), -1, dtype=int)
-
-    for i, (la, lo) in enumerate(zip(lats, lons)):
-        if not (lat_min <= la <= lat_max and lon_min <= lo <= lon_max):
-            lat_idxs[i] = -1
-            lon_idxs[i] = -1
-        else:
-            lat_idxs[i] = int(np.argmin(np.abs(grid_lats - la)))
-            lon_idxs[i] = int(np.argmin(np.abs(grid_lons - lo)))
+    lat_idxs[inside] = np.abs(grid_lats[:, None] - lats[inside]).argmin(axis=0)
+    lon_idxs[inside] = np.abs(grid_lons[:, None] - lons[inside]).argmin(axis=0)
 
     return lat_idxs, lon_idxs
 
@@ -232,80 +264,74 @@ def process_weather_gridmet(
     print(f"--- Starting GridMET Serial Download (Years: {start_year}–{end_year}) ---")
 
     # -----------------------------------------------------------------------
-    # 1. Date logic (clip to data availability)
+    # 1. Period and points still to do
     # -----------------------------------------------------------------------
-    start_date = pd.Timestamp(f"{start_year}-01-01")
-    latest_safe = pd.Timestamp(date.today() - timedelta(days=2))
-    requested_end = pd.Timestamp(f"{end_year}-12-31")
-    end_date = min(requested_end, latest_safe)
-    if end_date < requested_end:
-        print(f"NOTICE: Adjusting end date to {end_date.date()} (data availability limit).")
-
-    full_date_seq = pd.date_range(start_date, end_date, freq="D")
-    years_needed = sorted(full_date_seq.year.unique().tolist())
+    from .weather_gridded_common import (LATENCY_WINDOW_DAYS, published_period,
+                                         weather_file_current)
+    first_day, last_day = published_period(start_year, end_year, 2)
+    os.makedirs(output_dir, exist_ok=True)
+    os.makedirs(gridmet_cache_dir, exist_ok=True)
+    pending = [not weather_file_current(os.path.join(output_dir, f"{pid}.WTH"), first_day, last_day)
+               for pid in shapefile[id_col].astype(str)]
+    shapefile = shapefile[pending]
+    if shapefile.empty:
+        print("All GridMET weather files already exist.")
+        return
+    point_lats = shapefile[lat_col].values.astype(float)
+    point_lons = shapefile[lon_col].values.astype(float)
 
     # -----------------------------------------------------------------------
     # 2. Download NetCDF files
     # -----------------------------------------------------------------------
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-
-    os.makedirs(gridmet_cache_dir, exist_ok=True)
-    downloaded: Dict[str, Dict[int, str]] = {v: {} for v in _GRIDMET_VARS}
-
-    tasks = []
-    for var_name, abbrev in _GRIDMET_VARS.items():
-        for yr in years_needed:
-            fname = f"{abbrev}_{yr}.nc"
-            dest = os.path.join(gridmet_cache_dir, fname)
-            url = _gridmet_url(abbrev, yr)
-            tasks.append((var_name, yr, url, dest))
-
-    def _download_task(task):
-        var_name, yr, url, dest = task
-        abbrev = _GRIDMET_VARS[var_name]
-        if os.path.exists(dest) and not _validate_gridmet_nc(dest, abbrev):
-            print(f"  Removing corrupt cached GridMET file: {os.path.basename(dest)}")
-            try:
-                os.remove(dest)
-            except OSError:
-                pass
-        if not os.path.exists(dest):
-            print(f"  Downloading {os.path.basename(dest)}...")
-            success = _download_nc(url, dest, abbrev)
-            if not success:
-                print(f"  Failed to download {os.path.basename(dest)}")
-        return var_name, yr, dest
-
+    from .provider_retry import bounded_map
+    box = _gridmet_box(point_lats, point_lons)
+    years = range(first_day.year, last_day.year + 1)
+    tasks = [(var_name, yr) for var_name in _GRIDMET_VARS for yr in years]
     try:
         download_workers = int(n_cores)
     except (TypeError, ValueError):
         download_workers = 8
     download_workers = max(1, min(download_workers, 8))
 
-    print(f"Starting parallel download of {len(tasks)} GridMET NetCDF weather files using {download_workers} threads...")
-    with ThreadPoolExecutor(max_workers=download_workers) as executor:
-        futures = {executor.submit(_download_task, t): t for t in tasks}
-        for future in as_completed(futures):
-            var_name, yr, dest = future.result()
-            if os.path.exists(dest) and _validate_gridmet_nc(dest, _GRIDMET_VARS[var_name]):
-                downloaded[var_name][yr] = dest
+    def _download_task(task):
+        var_name, yr = task
+        path = _download_gridmet(_GRIDMET_VARS[var_name], yr, gridmet_cache_dir, box,
+                                 min(last_day, date(yr, 12, 31)))
+        return var_name, yr, path
+
+    print(f"Fetching {len(tasks)} GridMET files with {download_workers} threads"
+          + (" (only the area of the points)..." if box else "..."))
+    downloaded: Dict[str, Dict[int, str]] = {v: {} for v in _GRIDMET_VARS}
+    published = last_day
+    for var_name, yr, path in bounded_map(_download_task, tasks, download_workers):
+        if path is None:                             # the new year is not published yet
+            published = min(published, date(yr - 1, 12, 31))
+            continue
+        downloaded[var_name][yr] = path
+        if yr == last_day.year:
+            published = min(published, _gridmet_last_day(path, _GRIDMET_VARS[var_name]))
+    if published < last_day:
+        if (date.today() - published).days > LATENCY_WINDOW_DAYS:
+            raise RuntimeError(f"GridMET ends on {published}; {last_day} was requested")
+        if published < first_day:
+            raise ValueError(f"GridMET has not published any day of {first_day.year} yet")
+        print(f"NOTICE: GridMET is published up to {published}; the files end there.")
+    full_date_seq = pd.date_range(first_day, published, freq="D")
 
     # -----------------------------------------------------------------------
-    # 3. Pre-compute cell indices using the first TMIN file as spatial reference
+    # 3. Cell indices. Files can cover different areas (full file or a cached subset).
     # -----------------------------------------------------------------------
     print("\n--- Calculating Grid Indices ---")
-    first_yr = years_needed[0]
-    ref_path = downloaded.get("TMIN", {}).get(first_yr)
-    if ref_path is None:
-        raise FileNotFoundError(
-            "Cannot find base TMIN NetCDF for spatial reference: "
-            f"{_gridmet_url(_GRIDMET_VARS['TMIN'], first_yr)} could not be downloaded. If the "
-            "server moved, set weather.gridmet.url_template in config.yml.")
+    cell_cache: Dict[tuple, Tuple[np.ndarray, np.ndarray]] = {}
 
-    with xr.open_dataset(ref_path) as ref_ds:
-        point_lats = shapefile[lat_col].values.astype(float)
-        point_lons = shapefile[lon_col].values.astype(float)
-        lat_idxs, lon_idxs = _find_nearest_indices(ref_ds, point_lons, point_lats)
+    def _cells(ds):
+        grid = (ds["lat"].values.tobytes(), ds["lon"].values.tobytes())
+        if grid not in cell_cache:
+            cell_cache[grid] = _find_nearest_indices(ds, point_lons, point_lats)
+        return cell_cache[grid]
+
+    with xr.open_dataset(downloaded["TMIN"][first_day.year]) as ref_ds:
+        lat_idxs, _ = _cells(ref_ds)
 
     invalid = lat_idxs == -1
     from .spatial_fallback import record_provider_outcome
@@ -323,8 +349,6 @@ def process_weather_gridmet(
     print(f"\n--- Processing {total_points} points in {num_chunks} chunks "
           f"(chunk size: {chunk_size}) ---")
 
-    os.makedirs(output_dir, exist_ok=True)
-
     for k in range(num_chunks):
         start_idx = k * chunk_size
         end_idx = min((k + 1) * chunk_size, total_points)
@@ -333,7 +357,6 @@ def process_weather_gridmet(
               f"(Points {start_idx+1} to {end_idx})...")
 
         chunk_lat_idxs = lat_idxs[chunk_indices]
-        chunk_lon_idxs = lon_idxs[chunk_indices]
 
         if (chunk_lat_idxs == -1).all():
             print("  Skipping chunk (all points outside GridMET grid).")
@@ -344,9 +367,7 @@ def process_weather_gridmet(
 
         for var_name in _GRIDMET_VARS:
             year_arrays = []
-            sorted_years = sorted(downloaded[var_name].keys())
-
-            for yr in sorted_years:
+            for yr in sorted(full_date_seq.year.unique()):
                 fpath = downloaded[var_name][yr]
                 with xr.open_dataset(fpath) as ds:
                     # Variable name in file is the abbrev (tmmn, tmmx, pr, srad)
@@ -361,7 +382,9 @@ def process_weather_gridmet(
                     selected = actual_dates.get_indexer(target_dates)
                     # Paired indices avoid an outer product and load only requested
                     # dates/cells. Never pass -1 (outside coverage) to xarray.
-                    pt_vals = _gridmet_extract_requested(ds, var_key, selected, chunk_lat_idxs, chunk_lon_idxs)
+                    file_lat_idxs, file_lon_idxs = _cells(ds)
+                    pt_vals = _gridmet_extract_requested(
+                        ds, var_key, selected, file_lat_idxs[chunk_indices], file_lon_idxs[chunk_indices])
 
                     year_arrays.append(pt_vals)
                 gc.collect()
@@ -382,8 +405,7 @@ def process_weather_gridmet(
             lat = float(row[lat_col])
             lon = float(row[lon_col])
 
-            out_f = os.path.join(output_dir, f"{pid}.WTH")
-            if os.path.exists(out_f) or chunk_lat_idxs[ci] == -1:
+            if chunk_lat_idxs[ci] == -1:
                 continue
 
             try:

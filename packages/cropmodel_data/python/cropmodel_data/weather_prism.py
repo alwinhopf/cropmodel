@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import hashlib
 import os
+import shutil
 import time
 import tempfile
+import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
@@ -16,6 +18,8 @@ import numpy as np
 import pandas as pd
 import requests
 
+from .provider_cache import ProviderFileMissing, download_file
+from .weather_format import dssat_station_fields
 from .weather_gridded_common import write_wth, validate_daily_forcing
 from .weather_solar import estimate_srad_bristow_campbell
 from .weather_validation import is_wth_valid
@@ -36,34 +40,54 @@ _ACIS_PRISM_GRID = "21"
 def _download_grid(var: str, day: pd.Timestamp, cache_dir: str) -> str | None:
     ymd = day.strftime("%Y%m%d")
     out_dir = os.path.join(cache_dir, var, ymd)
-    os.makedirs(out_dir, exist_ok=True)
-    existing = [os.path.join(out_dir, f) for f in os.listdir(out_dir)
-                if f.lower().endswith((".bil", ".tif", ".tiff"))]
+    existing = _grid_files(out_dir)
     if existing:
         return existing[0]
+    os.makedirs(os.path.join(cache_dir, var), exist_ok=True)
     url = _PRISM_URL.format(var=var, yyyymmdd=ymd)
-    zpath = os.path.join(out_dir, f"{var}_{ymd}.zip")
+    zpath = os.path.join(cache_dir, var, f"{var}_{ymd}.zip")
     try:
-        # The NACSE PRISM service throttles rapid requests; a small polite delay
-        # avoids being served a non-zip throttle page in place of the data.
+        # The NACSE PRISM service throttles rapid requests and then answers with a
+        # text page; a small polite delay avoids that.
         time.sleep(_PRISM_REQUEST_DELAY)
-        with requests.get(url, stream=True, timeout=300) as r:
-            r.raise_for_status()
-            with open(zpath, "wb") as fh:
-                for chunk in r.iter_content(chunk_size=1 << 20):
-                    fh.write(chunk)
-        if not zipfile.is_zipfile(zpath):
-            print(f"  PRISM {var} {ymd}: response was not a valid zip "
-                  "(likely throttled); skipping this day.")
-            return None
-        with zipfile.ZipFile(zpath) as zf:
-            zf.extractall(out_dir)
-        existing = [os.path.join(out_dir, f) for f in os.listdir(out_dir)
-                    if f.lower().endswith((".bil", ".tif", ".tiff"))]
-        return existing[0] if existing else None
-    except Exception as exc:  # noqa: BLE001
-        print(f"  PRISM download failed for {var} {ymd}: {exc}")
+        download_file(url, zpath, valid=zipfile.is_zipfile)
+    except ProviderFileMissing as exc:
+        print(f"  PRISM has no {var} grid for {ymd}: {exc}")
         return None
+    # Unpack aside, so that an interrupted run leaves no partial grid in the cache.
+    stage = os.path.join(cache_dir, var, f".{ymd}-{uuid.uuid4().hex}")
+    try:
+        with zipfile.ZipFile(zpath) as zf:
+            zf.extractall(stage)
+        if not _grid_files(stage):
+            return None
+        shutil.rmtree(out_dir, ignore_errors=True)          # holds no grid (checked above)
+        os.replace(stage, out_dir)
+        return _grid_files(out_dir)[0]
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+        os.unlink(zpath)
+
+
+def _grid_files(directory: str) -> list:
+    if not os.path.isdir(directory):
+        return []
+    return [os.path.join(directory, f) for f in sorted(os.listdir(directory))
+            if f.lower().endswith((".bil", ".tif", ".tiff"))]
+
+
+def _grid_values(var: str, day: pd.Timestamp, cache_dir: str, lats, lons):
+    """Values of one daily grid at the points, or None when PRISM has no such grid."""
+    path = _download_grid(var, day, cache_dir)
+    if not path:
+        return None
+    try:
+        return _sample_raster(path, lats, lons)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  Replacing unreadable PRISM grid {os.path.basename(path)}: {exc}")
+        shutil.rmtree(os.path.join(cache_dir, var, day.strftime("%Y%m%d")))
+        path = _download_grid(var, day, cache_dir)
+        return _sample_raster(path, lats, lons) if path else None
 
 
 def _sample_raster(path: str, lats, lons):
@@ -351,6 +375,29 @@ def process_weather_prism(
         else "PRISM 4km (SRAD: native soltotal)" if srad_method == "prism" else "PRISM 4km (SRAD unavailable)"
     )
 
+    def _finished(pid, lat, lon, sdate, edate):
+        """Whether a file for this place, with the same settings, already covers the period."""
+        path = os.path.join(output_dir, f"{pid}.WTH")
+        required = ["TMAX", "TMIN", "RAIN"] + ([] if srad_method == "none" else ["SRAD"])
+        if not is_wth_valid(path, start_date=sdate, end_date=edate, required_columns=required,
+                            allow_temperature_inversion=True):
+            return False
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            title, text = fh.readline(), fh.read(2000).splitlines()
+        header = next((i for i, line in enumerate(text[:-1]) if line.startswith("@ INSI")), None)
+        if header is None or source_label not in title:
+            return False
+        station = dssat_station_fields(text[header], text[header + 1])
+        return all(station.get(name) is not None and abs(station[name] - value) < 1e-4
+                   for name, value in (("LAT", lat), ("LONG", lon)))
+
+    def _keep(pending):
+        nonlocal ids, lats, lons
+        if not all(pending):
+            print(f"  {pending.count(False)} of {len(ids)} points already have a complete file.")
+        ids = [pid for pid, todo in zip(ids, pending) if todo]
+        lats, lons = lats[np.array(pending, dtype=bool)], lons[np.array(pending, dtype=bool)]
+
     if backend_norm in ("acis", "point"):
         print(f"--- Starting PRISM ACIS Point Processing (Years: {start_year}-{end_year}) ---")
         if srad_method == "bristow_campbell":
@@ -365,6 +412,7 @@ def process_weather_prism(
         edate = min(pd.Timestamp(f"{int(end_year):04d}-12-31"), latest_safe).strftime("%Y-%m-%d")
         if sdate > edate:
             raise ValueError("PRISM start date is after the available end date")
+        _keep([not _finished(pid, lat, lon, sdate, edate) for pid, lat, lon in zip(ids, lats, lons)])
 
         cache_dir = os.path.join(prism_cache_dir, "acis") if prism_cache_dir else None
         if cache_dir:
@@ -384,8 +432,8 @@ def process_weather_prism(
             if srad_method == "prism":
                 vals = []
                 for day in pd.date_range(sdate, edate):
-                    path = _download_grid("soltotal", day, prism_cache_dir)
-                    vals.append(_sample_raster(path, [lat], [lon])[0] if path else np.nan)
+                    values = _grid_values("soltotal", day, prism_cache_dir, [lat], [lon])
+                    vals.append(np.nan if values is None else values[0])
                 df["SRAD"] = vals  # PRISM solar is already MJ/m2/day.
             return pid, lat, lon, df
 
@@ -428,6 +476,7 @@ def process_weather_prism(
     # Legacy NACSE CONUS grid download / raster extraction backend
     latest_safe = pd.Timestamp(date.today() - timedelta(days=2))
     dates = pd.date_range(f"{start_year}-01-01", min(pd.Timestamp(f"{end_year}-12-31"), latest_safe), freq="D")
+    _keep([not _finished(pid, lat, lon, dates[0], dates[-1]) for pid, lat, lon in zip(ids, lats, lons)])
     written = 0
     variables = dict(_VARS)
     if srad_method == "prism":
@@ -458,9 +507,9 @@ def process_weather_prism(
             arrays = {v: np.full((len(dates), len(chunk_ids)), np.nan) for v in variables.values()}
             for di, day in enumerate(dates):
                 for var, target in variables.items():
-                    path = _download_grid(var, day, prism_cache_dir)
-                    if path:
-                        arrays[target][di, :] = _sample_raster(path, chunk_lats, chunk_lons)
+                    values = _grid_values(var, day, prism_cache_dir, chunk_lats, chunk_lons)
+                    if values is not None:
+                        arrays[target][di, :] = values
             if all(np.isfinite(arrays[v]).all() for v in required):
                 handle, stage = tempfile.mkstemp(prefix=".extract-", suffix=".npz", dir=extraction_dir)
                 os.close(handle)

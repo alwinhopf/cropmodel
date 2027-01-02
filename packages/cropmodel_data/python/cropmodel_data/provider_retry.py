@@ -1,8 +1,10 @@
 """Bounded network backoff and bounded submission for large provider queues."""
 import re
+import threading
 import time
 import math
-from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor, wait, FIRST_COMPLETED
 
 class ProviderConnectivityError(RuntimeError):
     """Stop a provider stream without classifying points as no coverage."""
@@ -29,6 +31,34 @@ def provider_retry(operation, attempts=5, delay_seconds=5, sleep=time.sleep,
             delay = min(delay_seconds * 2**attempt, max_delay_seconds)
             print(f"Provider connection failed; retry {attempt + 2}/{attempts} in {delay} seconds")
             sleep(delay)
+
+def shared_fetch(fetch, key, keep=32):
+    """Wrap *fetch* so that calls with the same ``key(*args)`` share one download.
+
+    Concurrent calls wait for the first one. The *keep* newest results stay in memory;
+    a failure is not kept.
+    """
+    results, guard = OrderedDict(), threading.Lock()
+
+    def shared(*args):
+        name = key(*args)
+        with guard:
+            future = results.get(name)
+            first = future is None
+            if first:
+                future = results[name] = Future()
+                if len(results) > keep:
+                    results.popitem(last=False)
+        if first:
+            try:
+                future.set_result(fetch(*args))
+            except BaseException as exc:
+                with guard:
+                    results.pop(name, None)
+                future.set_exception(exc)
+        return future.result().copy()
+
+    return shared
 
 def bounded_map(function, jobs, workers):
     """Submit only one job per worker ahead; cancel pending jobs on failure."""

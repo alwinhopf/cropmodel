@@ -12,14 +12,16 @@
 #   per-stn:   https://www.ncei.noaa.gov/access/services/data/v1  (server-side
 #              filtered by station/period/element; returns metric units directly)
 
-import io
 import os
+import re
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
-import requests
 
-from .weather_gridded_common import write_wth, validate_daily_forcing
+from .provider_retry import ProviderConnectivityError, bounded_map, shared_fetch
+from .weather_gridded_common import (LATENCY_WINDOW_DAYS, published_period, trim_latency_days,
+                                     validate_daily_forcing, weather_file_current, write_wth)
 from .weather_solar import estimate_srad_bristow_campbell
 
 _STATIONS_URL = "https://www.ncei.noaa.gov/pub/data/ghcn/daily/ghcnd-stations.txt"
@@ -44,13 +46,17 @@ def _inventory_eligible(lines, start_year, end_year):
 
 
 def _load_stations(cache_dir: str, start_year=None, end_year=None) -> pd.DataFrame:
+    """Stations with TMAX, TMIN and PRCP over the years, from NOAA's refreshed lists."""
+    from .provider_cache import refreshed_file
     os.makedirs(cache_dir, exist_ok=True)
-    path = os.path.join(cache_dir, "ghcnd-stations.txt")
-    if not os.path.exists(path):
-        r = requests.get(_STATIONS_URL, headers=_HEADERS, timeout=300)
-        r.raise_for_status()
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(r.text)
+
+    def first_line(path):
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.readline()
+
+    path = refreshed_file(_STATIONS_URL, os.path.join(cache_dir, "ghcnd-stations.txt"),
+                          lambda p: bool(re.match(r"\S{11} +-?\d+\.\d+ +-?\d+\.\d+ ", first_line(p))),
+                          headers=_HEADERS)
     ids, lats, lons = [], [], []
     with open(path, encoding="utf-8") as fh:
         for line in fh:
@@ -63,15 +69,11 @@ def _load_stations(cache_dir: str, start_year=None, end_year=None) -> pd.DataFra
             ids.append(line[0:11].strip()); lats.append(lat); lons.append(lon)
     stations = pd.DataFrame({"sid": ids, "lat": lats, "lon": lons})
     if start_year is not None and end_year is not None:
-        inventory = os.path.join(cache_dir, 'ghcnd-inventory.txt')
-        if not os.path.exists(inventory):
-            r = requests.get(_STATIONS_URL.replace('stations', 'inventory'), headers=_HEADERS, timeout=120)
-            r.raise_for_status()
-            # Do not cache an HTML error response as an empty inventory.
-            if not _inventory_eligible(r.text.splitlines(), 2000, 2000):
-                raise ValueError('Invalid GHCN element/year inventory response')
-            with open(inventory + '.part', 'w', encoding="utf-8") as fh: fh.write(r.text)
-            os.replace(inventory + '.part', inventory)
+        # Do not cache an HTML error response as an empty inventory.
+        inventory = refreshed_file(
+            _STATIONS_URL.replace('stations', 'inventory'), os.path.join(cache_dir, 'ghcnd-inventory.txt'),
+            lambda p: bool(re.match(r"\S{11} .{19}[A-Z]{3}[A-Z0-9] \d{4} \d{4}", first_line(p))),
+            headers=_HEADERS)
         with open(inventory, encoding="utf-8") as fh:
             eligible = _inventory_eligible(fh, int(start_year), int(end_year))
         stations = stations[stations.sid.isin(eligible)].reset_index(drop=True)
@@ -86,29 +88,35 @@ def _haversine(lat0, lon0, lats, lons):
     return 2 * R * np.arcsin(np.sqrt(a))
 
 
-def _fetch_station(sid: str, start_year: int, end_year: int) -> pd.DataFrame:
-    """Return a daily frame (DATE, TMAX, TMIN, RAIN) for one station, or empty.
+def _fetch_station(sid: str, start_year: int, end_year: int, cache_dir: str) -> pd.DataFrame:
+    """Daily frame (DATE, TMAX, TMIN, RAIN) of one station; empty when it has no such days.
 
     Uses the NCEI data service with server-side station/period/element filtering
-    and ``units=metric`` (Tmax/Tmin already in degC, precip in mm — no /10).
+    and ``units=metric`` (Tmax/Tmin already in degC, precip in mm — no /10). The answer
+    is cached; one fetched before the period was settled is renewed once a day. An
+    outage raises, so that a point never moves on to a farther station because of it.
     """
-    params = {
-        "dataset": "daily-summaries", "stations": sid,
-        "startDate": f"{start_year}-01-01", "endDate": f"{end_year}-12-31",
-        "dataTypes": "TMAX,TMIN,PRCP", "units": "metric", "format": "csv",
-    }
-    try:
-        r = requests.get(_DATA_SERVICE, params=params, headers=_HEADERS, timeout=120)
-        if r.status_code != 200 or not r.text.strip():
-            return pd.DataFrame()
-        df = pd.read_csv(io.StringIO(r.text))
-    except Exception:
-        return pd.DataFrame()
-    if "DATE" not in df or "TMAX" not in df or "TMIN" not in df:
+    from .provider_cache import checked_today, download_file
+    path = os.path.join(cache_dir, f"{sid}_{start_year}_{end_year}.csv")
+    settled = date(end_year, 12, 31) + timedelta(days=LATENCY_WINDOW_DAYS)
+
+    def valid(file):
+        with open(file, encoding="utf-8", errors="replace") as fh:
+            return "STATION" in fh.readline()
+
+    if not (os.path.exists(path) and valid(path)
+            and (checked_today(path) or date.fromtimestamp(os.path.getmtime(path)) > settled)):
+        download_file(_DATA_SERVICE, path, valid=valid, headers=_HEADERS, params={
+            "dataset": "daily-summaries", "stations": sid,
+            "startDate": f"{start_year}-01-01", "endDate": f"{end_year}-12-31",
+            "dataTypes": "TMAX,TMIN,PRCP", "units": "metric", "format": "csv",
+        })
+    df = pd.read_csv(path)
+    if df.empty or "DATE" not in df or "TMAX" not in df or "TMIN" not in df:
         return pd.DataFrame()
     dts = pd.to_datetime(df["DATE"], errors="coerce")
     out = pd.DataFrame({
-        "DATE": [f"{d.year}{d.day_of_year:03d}" for d in dts],
+        "DATE": dts.dt.strftime("%Y%j").values,
         "YEAR": dts.dt.year.values, "MM": dts.dt.month.values,
         "SRAD": -99.0,
         "TMAX": pd.to_numeric(df["TMAX"], errors="coerce").values,
@@ -117,7 +125,7 @@ def _fetch_station(sid: str, start_year: int, end_year: int) -> pd.DataFrame:
                  if "PRCP" in df else -99.0),
         "TDEW": -99.0, "RH2M": -99.0, "WIND": -99.0,
     })
-    return out[out["TMAX"].notna() & out["TMIN"].notna()]
+    return out[out["TMAX"].notna() & out["TMIN"].notna()].reset_index(drop=True)
 
 
 def process_weather_ghcn(
@@ -129,13 +137,20 @@ def process_weather_ghcn(
 ) -> None:
     """Write DSSAT .WTH from the nearest GHCN-Daily station with valid Tmax/Tmin.
 
-    For each grid point the nearest stations are tried in order until one returns
-    Tmax/Tmin for the requested years. *ghcn_cache_dir* caches the station list.
+    For each grid point the nearest stations are tried in order until one has complete
+    Tmax/Tmin/rain for the requested years; its distance is written to the file header.
+    The run stops when NOAA cannot be reached. *ghcn_cache_dir* caches the station list
+    and the station data, which nearby points share.
     """
     from .provider_cache import prepare_provider_output
+    from .spatial_fallback import record_provider_outcome
+    if srad_method not in ("bristow_campbell", "none"):
+        raise ValueError("srad_method must be bristow_campbell or none")
     prepare_provider_output(output_dir, "process_weather_ghcn")
-    os.makedirs(output_dir, exist_ok=True)
-    stations = _load_stations(ghcn_cache_dir, start_year, end_year)
+    first_day, last_day = published_period(start_year, end_year, 1)
+    # A station has to report until the newest day that every provider has published.
+    settled = min(last_day, date.today() - timedelta(days=LATENCY_WINDOW_DAYS))
+    stations = _load_stations(ghcn_cache_dir, first_day.year, max(first_day.year, settled.year))
     pts = shapefile.copy()
     if hasattr(pts, "geometry"):
         pts = pts.to_crs("EPSG:4326")
@@ -145,34 +160,48 @@ def process_weather_ghcn(
     ids = [str(r[id_col]) for _, r in pts.iterrows()]
 
     print(f"--- Starting GHCN-Daily Processing (Years: {start_year}-{end_year}) ---")
-    written = 0
-    for pid, lat, lon in zip(ids, lats, lons):
+    fetch = shared_fetch(_fetch_station, lambda sid, *_: sid)
+
+    def nearest(point):
+        km = _haversine(point[1], point[2], stations["lat"].values, stations["lon"].values)
+        order = np.argsort(km, kind="stable")[:max_candidates]
+        return point, order, km[order]
+
+    def write_point(job):
+        (pid, lat, lon), order, km = job
+        if weather_file_current(os.path.join(output_dir, f"{pid}.WTH"), first_day, last_day):
+            return True
         try:
-            order = np.argsort(_haversine(lat, lon, stations["lat"].values, stations["lon"].values))
-            frame = pd.DataFrame()
-            chosen = None
-            for k in order[:max_candidates]:
+            for k, distance in zip(order, km):
                 sid = stations["sid"].iloc[int(k)]
-                frame = _fetch_station(sid, int(start_year), int(end_year))
-                if not frame.empty:
-                    try:
-                        validate_daily_forcing(frame, f"{start_year}-01-01", min(pd.Timestamp(end_year, 12, 31), pd.Timestamp.today().normalize()), allow_missing_srad=True, allow_temperature_inversion=True)
-                    except ValueError:
-                        frame = pd.DataFrame()
-                        continue
-                    if srad_method == "bristow_campbell":
-                        frame["SRAD"] = estimate_srad_bristow_campbell(frame["DATE"], frame["TMAX"], frame["TMIN"], stations["lat"].iloc[int(k)])
-                    elif srad_method != "none":
-                        raise ValueError("srad_method must be bristow_campbell or none")
-                    chosen = sid
-                    break
-            if frame.empty:
-                raise ValueError(f"no GHCN station with Tmax/Tmin near ({lat:.3f},{lon:.3f}) in {start_year}-{end_year}")
-            write_wth(frame, pid, lat, lon, output_dir, f"GHCN-Daily {chosen} (SRAD: {srad_method})", "GHCN", allow_missing_srad=srad_method == "none", allow_temperature_inversion=True)
-            written += 1
+                frame = fetch(sid, first_day.year, last_day.year, ghcn_cache_dir)
+                if frame.empty:
+                    continue
+                frame, end = trim_latency_days(frame.assign(SRAD=0.0), last_day)
+                frame["SRAD"] = -99.0
+                try:
+                    validate_daily_forcing(frame, first_day, end, allow_missing_srad=True, allow_temperature_inversion=True)
+                except ValueError:
+                    continue
+                if srad_method == "bristow_campbell":
+                    frame["SRAD"] = estimate_srad_bristow_campbell(frame["DATE"], frame["TMAX"], frame["TMIN"], stations["lat"].iloc[int(k)])
+                if distance > 100:
+                    print(f"WARNING: nearest complete GHCN station for point {pid} is {distance:.0f} km away ({sid}).")
+                write_wth(frame, pid, lat, lon, output_dir, f"GHCN-Daily {sid} at {distance:.0f} km (SRAD: {srad_method})", "GHCN", allow_missing_srad=srad_method == "none", allow_temperature_inversion=True)
+                return True
+            reason = f"no GHCN station with Tmax/Tmin near ({lat:.3f},{lon:.3f}) in {start_year}-{end_year}"
+            record_provider_outcome(output_dir, pid, "no_data", reason)
+            raise ValueError(reason)
+        except ProviderConnectivityError:
+            raise
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\nGHCN point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"
             print(msg)
             with open(log_file, "a", encoding="utf-8") as lf:
                 lf.write(msg)
+            return False
+
+    jobs = sorted(map(nearest, zip(ids, lats, lons)), key=lambda job: int(job[1][0]) if len(job[1]) else -1)
+    # Few parallel requests: NCEI limits the rate per address.
+    written = sum(bounded_map(write_point, jobs, max(1, min(int(n_cores), 4))))
     print(f"\nGHCN-Daily processing complete: {written}/{len(ids)} point(s) written.\n")

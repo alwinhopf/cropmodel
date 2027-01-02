@@ -32,15 +32,17 @@ from .weather_format import tav_amp_from_frame
 from .weather_format import format_wth_station, format_wth_value, wind_run
 
 import os
+from .provider_cache import checked_today
 from .provider_retry import provider_retry, ProviderConnectivityError, bounded_map
 import glob
+import re
 import shutil
 import time
 import tempfile
 import threading
 import zipfile
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
@@ -133,10 +135,16 @@ def _download_agera5_var(cds_var: str, sel_kind, sel_value, year: int,
     import cdsapi  # imported lazily so the module loads without the key/pkg
 
     area_tag = "_".join(_slug_float(v) for v in area)
-    tag = f"{cds_var}_{sel_value or 'na'}_{year}_{area_tag}"
+    prefix = f"{cds_var}_{sel_value or 'na'}_{year}_"
+    tag = prefix + area_tag
     dest = os.path.join(cache_dir, f"agera5_{tag}.zip")
-    if _valid_agera5_download(dest):
-        return dest
+    bounds = _date_bounds_for_year(year)
+    expected_end = date.fromisoformat(bounds[1]) if bounds else None
+    for cached in [dest, *_agera5_covering_files(cache_dir, prefix, area)]:
+        if _valid_agera5_download(cached):
+            last = _agera5_zip_last_day(cached)
+            if last is None or expected_end is None or last >= expected_end or checked_today(cached):
+                return cached
 
     req = {
         "variable": cds_var,
@@ -153,14 +161,40 @@ def _download_agera5_var(cds_var: str, sel_kind, sel_value, year: int,
         partial = dest + ".partial"
         if os.path.exists(partial):
             os.remove(partial)
-        _make_cds_client(cdsapi).retrieve(_CDS_DATASET, req, partial)
+        provider_retry(lambda: _make_cds_client(cdsapi).retrieve(_CDS_DATASET, req, partial))
         if not _valid_agera5_download(partial):
             raise ValueError("CDS response is not a valid, non-empty AgERA5 archive")
         os.replace(partial, dest)
         return dest
+    except ProviderConnectivityError:
+        raise
     except Exception as exc:  # noqa: BLE001
         print(f"  AgERA5 download failed ({tag}): {exc}")
         return None
+
+
+def _agera5_covering_files(cache_dir: str, prefix: str, area):
+    """Cached downloads of the same variable and year whose area contains *area*.
+
+    A resumed run has fewer points and so a smaller area; it must not download again.
+    """
+    found = []
+    for path in sorted(glob.glob(os.path.join(glob.escape(cache_dir), f"agera5_{prefix}*.zip"))):
+        parts = os.path.basename(path)[len(f"agera5_{prefix}"):-4].split("_")
+        try:
+            north, west, south, east = (float(p.replace("m", "-").replace("p", ".")) for p in parts)
+        except ValueError:
+            continue
+        if north >= area[0] - 1e-4 and west <= area[1] + 1e-4 and south <= area[2] + 1e-4 and east >= area[3] - 1e-4:
+            found.append(path)
+    return found
+
+
+def _agera5_zip_last_day(path: str):
+    """Newest day among the daily files of a download; None when the names have no date."""
+    with zipfile.ZipFile(path) as archive:
+        days = re.findall(r"_((?:19|20)\d{6})_", " ".join(archive.namelist()))
+    return max(datetime.strptime(day, "%Y%m%d").date() for day in days) if days else None
 
 
 def _valid_agera5_download(path: str) -> bool:
@@ -607,8 +641,10 @@ def _process_weather_agera5_timeseries(
         point_series = {ids[i]: {v: {} for v in _AGERA5_TIMESERIES_VARS}
                         for i in tile["idx"]}
         tile_jobs = [(year, tile) for year in years]
+        failed_years = []
         for year, chunk, path in bounded_map(_dl, tile_jobs, workers):
             if not path:
+                failed_years.append(year)
                 msg = f"  AgERA5 time-series missing ({year}, area={chunk['area']})"
                 print(msg)
                 if log_file:
@@ -618,6 +654,7 @@ def _process_weather_agera5_timeseries(
             try:
                 _add_timeseries_chunk_to_points(path, chunk["idx"], ids, lats, lons, point_series)
             except Exception as exc:  # noqa: BLE001
+                failed_years.append(year)
                 msg = f"  AgERA5 time-series parse failed ({path}): {exc}"
                 print(msg)
                 if log_file:
@@ -640,8 +677,12 @@ def _process_weather_agera5_timeseries(
             final_path = os.path.join(output_dir, f"{pid}.WTH")
             try:
                 ps = point_series[pid]
+                from .spatial_fallback import record_provider_outcome
+                if failed_years:
+                    reason = f"AgERA5 download failed for {', '.join(map(str, sorted(failed_years)))}"
+                    record_provider_outcome(output_dir, pid, "retryable", reason)
+                    raise ValueError(reason)
                 if not ps["TMAX"]:
-                    from .spatial_fallback import record_provider_outcome
                     record_provider_outcome(output_dir, pid, "no_data", "No AgERA5 time-series data extracted for this point.")
                     raise ValueError("No AgERA5 time-series data extracted for this point.")
                 missing_codes = [c for c in all_expected_codes if c not in ps["TMAX"]]
@@ -748,9 +789,8 @@ def _write_wth(df: pd.DataFrame, pid: str, lat: float, lon: float,
     if filename is None:
         filename = f"{pid}.WTH"
     out_path = os.path.join(output_dir, filename)
-    with open(out_path, "w", encoding="utf-8") as fh:
-        fh.write(header + "\n")
-        fh.write("\n".join(lines) + "\n")
+    from .weather_gridded_common import atomic_write_weather
+    atomic_write_weather(out_path, header + "\n" + "\n".join(lines) + "\n")
     return out_path
 
 
@@ -812,8 +852,9 @@ def process_weather_agera5(
 
     # Bounding box (pad by ~0.2° so nearest-cell sampling always has coverage).
     pad = 0.2
-    today = date.today()
-    end_year = min(end_year, today.year)
+    from .weather_gridded_common import published_period
+    first_day, last_day = published_period(start_year, end_year, 10)
+    end_year = last_day.year
     area = [float(lats.max() + pad), float(lons.min() - pad),
             float(lats.min() - pad), float(lons.max() + pad)]  # N, W, S, E
 
@@ -822,7 +863,6 @@ def process_weather_agera5(
           "queues requests server-side; first run can be slow.")
 
     import xarray as xr  # noqa: F401  (fail early with a clear message if absent)
-    from concurrent.futures import ThreadPoolExecutor
 
     # 1. Download every (variable, year) CONCURRENTLY. The CDS processes requests
     #    server-side, so submitting them in parallel overlaps the queue waits
@@ -851,11 +891,12 @@ def process_weather_agera5(
         f"using {workers} concurrent CDS request(s) (cap={_AGERA5_CDS_REQUEST_CAP})."
     )
 
-    paths = {}
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for dssat_var, year, path in pool.map(_dl, jobs):
-            if path:
-                paths[(dssat_var, year)] = path
+    paths, failed = {}, []
+    for dssat_var, year, path in bounded_map(_dl, jobs, workers):
+        if path:
+            paths[(dssat_var, year)] = path
+        else:
+            failed.append(f"{dssat_var} {year}")
 
     # 2. Extract per-point daily series from each downloaded file (local + fast).
     for (dssat_var, year), path in paths.items():
@@ -891,25 +932,33 @@ def process_weather_agera5(
         finally:
             ds.close()
 
-    # 2. Assemble per-point frames and write .WTH.
+    # 3. Assemble per-point frames and write .WTH.
+    expected_codes = list(pd.date_range(first_day, last_day).strftime("%Y%j"))
     written = 0
     for pid, lat, lon in zip(ids, lats, lons):
         try:
             series = {v: pd.Series(point_series[pid][v], dtype="float64")
                       for v in _AGERA5_VARS}
+            from .spatial_fallback import record_provider_outcome
+            if failed:
+                reason = f"AgERA5 download failed for {', '.join(sorted(failed)[:5])}" + (
+                    f" and {len(failed) - 5} more" if len(failed) > 5 else "")
+                record_provider_outcome(output_dir, pid, "retryable", reason)
+                raise ValueError(reason)
             if series["TMAX"].empty:
-                from .spatial_fallback import record_provider_outcome
                 record_provider_outcome(output_dir, pid, "no_data", "No AgERA5 data extracted for this point.")
                 raise ValueError("No AgERA5 data extracted for this point.")
             frame = pd.DataFrame(series)
             frame.index.name = "DATE"
-            frame = frame.reset_index()
+            frame = frame.reset_index().sort_values("DATE")
             dts = pd.to_datetime(frame["DATE"], format="%Y%j")
             frame["YEAR"] = dts.dt.year
             frame["MM"] = dts.dt.month
             forcing = frame[list(_AGERA5_TIMESERIES_VARS)].to_numpy(dtype=float)
             if (~np.isfinite(forcing) | (forcing == -99)).any():
                 raise ValueError("Incomplete required AgERA5 forcing")
+            if list(frame["DATE"]) != expected_codes:
+                raise ValueError(f"AgERA5 has {len(frame)} of the {len(expected_codes)} requested days")
             _write_wth(frame, pid, lat, lon, output_dir)
             written += 1
         except Exception as exc:  # noqa: BLE001

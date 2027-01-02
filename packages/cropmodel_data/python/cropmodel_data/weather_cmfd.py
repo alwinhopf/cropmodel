@@ -75,11 +75,9 @@ def _extract_daily(paths, token, ids, lats, lons):
     """Return {pid: DataFrame(date-indexed daily reductions)} for one variable."""
     import xarray as xr
     parts = {pid: [] for pid in ids}
-    pts_lat = xr.DataArray(np.asarray(lats), dims="points")
-    pts_lon = xr.DataArray(np.asarray(lons), dims="points")
+    lats, lons = np.asarray(lats, dtype=float), np.asarray(lons, dtype=float)
     for path in paths:
         with xr.open_dataset(path) as ds:
-            ds = ds.load()
             from .weather_gridded_common import _pick_var
             dv = _pick_var(ds, [token])
             if dv is None or "time" not in ds.coords:
@@ -89,14 +87,16 @@ def _extract_daily(paths, token, ids, lats, lons):
             if latname is None or lonname is None:
                 continue
             times = pd.to_datetime(ds["time"].values)
-            if not (np.isfinite(lats).all() and np.isfinite(lons).all() and
-                    np.all((np.asarray(lats) >= ds[latname].min().item()) & (np.asarray(lats) <= ds[latname].max().item())) and
-                    np.all((np.asarray(lons) >= ds[lonname].min().item()) & (np.asarray(lons) <= ds[lonname].max().item()))):
+            inside = ((lats >= ds[latname].min().item()) & (lats <= ds[latname].max().item())
+                      & (lons >= ds[lonname].min().item()) & (lons <= ds[lonname].max().item()))
+            if not inside.any():
                 raise ValueError("CMFD point outside grid domain")
-            sel = ds[dv].sel({latname: pts_lat, lonname: pts_lon}, method="nearest")
+            # Points outside the grid get no values; the writer logs and skips them.
+            sel = ds[dv].sel({latname: xr.DataArray(lats[inside], dims="points"),
+                              lonname: xr.DataArray(lons[inside], dims="points")}, method="nearest")
             vals = np.asarray(sel.transpose("time", "points").values, dtype=float)
             vals[~np.isfinite(vals) | np.isin(vals, [-99, -999, -9999])] = np.nan
-            for j, pid in enumerate(ids):
+            for j, pid in enumerate(np.asarray(ids, dtype=object)[inside]):
                 s = pd.Series(vals[:, j], index=times)
                 parts[pid].append(s)
     out = {}

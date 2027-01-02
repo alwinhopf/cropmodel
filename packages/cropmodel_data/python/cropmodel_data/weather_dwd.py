@@ -32,12 +32,12 @@ from .weather_solar import extraterrestrial_radiation
 import io
 import math
 import os
+import re
 import zipfile
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
-import requests
 
 _DWD_KL = ("https://opendata.dwd.de/climate_environment/CDC/"
            "observations_germany/climate/daily/kl/")
@@ -100,13 +100,11 @@ def _tdew_from_vapour_pressure(vpm_hpa):
 
 def _dwd_stations(cache_dir: str) -> pd.DataFrame:
     """Download + parse the DWD kl station description (id, lat, lon, elev, dates)."""
+    from .provider_cache import refreshed_file
     os.makedirs(cache_dir, exist_ok=True)
-    local = os.path.join(cache_dir, _STATION_DESC)
-    if not (os.path.exists(local) and os.path.getsize(local) > 0):
-        r = requests.get(_DWD_KL + "historical/" + _STATION_DESC, timeout=120)
-        r.raise_for_status()
-        with open(local, "wb") as fh:
-            fh.write(r.content)
+    local = refreshed_file(
+        _DWD_KL + "historical/" + _STATION_DESC, os.path.join(cache_dir, _STATION_DESC),
+        lambda path: pathlib.Path(path).read_bytes().startswith(b"Stations_id"))
     with open(local, "r", encoding="latin-1") as fh:
         lines = fh.read().splitlines()
     rows = []
@@ -134,16 +132,15 @@ def _dwd_stations(cache_dir: str) -> pd.DataFrame:
 
 def _historical_index(cache_dir: str) -> dict:
     """Map station_id -> historical zip filename by listing the historical dir."""
-    local = os.path.join(cache_dir, "_hist_index.txt")
-    if os.path.exists(local) and os.path.getsize(local) > 0:
-        names = pathlib.Path(local).read_text(encoding="utf-8").splitlines()
-    else:
-        import re
-        r = requests.get(_DWD_KL + "historical/", timeout=120)
-        r.raise_for_status()
-        names = re.findall(r'href="(tageswerte_KL_[^"]+_hist\.zip)"', r.text)
-        with open(local, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(names))
+    from .provider_cache import refreshed_file
+
+    def zip_names(path):
+        return re.findall(r'href="(tageswerte_KL_[^"]+_hist\.zip)"',
+                          pathlib.Path(path).read_text(encoding="utf-8", errors="replace"))
+
+    # The names contain the last day, so they change when DWD extends the files.
+    names = zip_names(refreshed_file(_DWD_KL + "historical/",
+                                     os.path.join(cache_dir, "_hist_index.html"), zip_names))
     idx = {}
     for n in names:
         parts = n.split("_")
@@ -169,32 +166,38 @@ def _parse_product_zip(content: bytes) -> pd.DataFrame:
     return df
 
 
-def _fetch_station(station_id: str, hist_name, cache_dir: str) -> pd.DataFrame:
-    """Download (historical + recent) and parse one station's daily series."""
+def _zip_last_day(path: str):
+    """Newest day in a DWD product zip, or None when it cannot be read."""
+    try:
+        daily = _parse_product_zip(pathlib.Path(path).read_bytes())
+    except Exception:  # noqa: BLE001
+        return None
+    return None if daily.empty else daily["DATE"].max().date()
+
+
+def _fetch_station(station_id: str, hist_name, cache_dir: str, last_day: date) -> pd.DataFrame:
+    """Download (historical + recent) and parse one station's series up to *last_day*.
+
+    An outage raises, so that a point never moves on to a farther station because of it.
+    """
+    from .provider_cache import ProviderFileMissing, download_file, period_file
     frames = []
     if hist_name:
         local = os.path.join(cache_dir, hist_name)
-        if not (os.path.exists(local) and os.path.getsize(local) > 0):
-            try:
-                rr = requests.get(_DWD_KL + "historical/" + hist_name, timeout=180)
-                if rr.ok:
-                    open(local, "wb").write(rr.content)
-            except Exception:  # noqa: BLE001
-                pass
-        if os.path.exists(local) and os.path.getsize(local) > 0:
-            frames.append(_parse_product_zip(pathlib.Path(local).read_bytes()))
+        if not (os.path.exists(local) and _zip_last_day(local)):
+            download_file(_DWD_KL + "historical/" + hist_name, local,
+                          valid=lambda path: _zip_last_day(path) is not None)
+        frames.append(_parse_product_zip(pathlib.Path(local).read_bytes()))
     # Recent (last ~1.5 yr) — predictable name, may not exist for closed stations.
-    akt = f"tageswerte_KL_{station_id}_akt.zip"
-    local_akt = os.path.join(cache_dir, akt)
-    if not (os.path.exists(local_akt) and os.path.getsize(local_akt) > 0):
+    if not frames or frames[0]["DATE"].max().date() < last_day:
+        akt = f"tageswerte_KL_{station_id}_akt.zip"
         try:
-            rr = requests.get(_DWD_KL + "recent/" + akt, timeout=120)
-            if rr.ok and rr.content[:2] == b"PK":
-                open(local_akt, "wb").write(rr.content)
-        except Exception:  # noqa: BLE001
-            pass
-    if os.path.exists(local_akt) and os.path.getsize(local_akt) > 0:
-        frames.append(_parse_product_zip(pathlib.Path(local_akt).read_bytes()))
+            local = period_file([_DWD_KL + "recent/" + akt], os.path.join(cache_dir, akt),
+                                _zip_last_day, last_day, last_day)
+        except ProviderFileMissing:
+            local = None
+        if local:
+            frames.append(_parse_product_zip(pathlib.Path(local).read_bytes()))
 
     frames = [f for f in frames if not f.empty]
     if not frames:
@@ -277,29 +280,35 @@ def process_weather_dwd(
     id_col: str,
     lat_col: str,
     lon_col: str,
-    n_cores: int,        # kept for API compatibility (fetch is shared/cached)
+    n_cores: int,        # parallel points, at most 4; stations are shared
     log_file: str,
     dwd_cache_dir: str,
     max_station_km: float = 70.0,
 ) -> None:
     """Build DSSAT .WTH files from the nearest DWD station for each grid point.
 
-    For each point the nearest station whose record overlaps [start_year,end_year]
+    For each point the nearest station with a complete record for [start_year,end_year]
     (within *max_station_km*) is used. Station downloads are cached and shared, so
     many nearby points reuse one fetch. SRAD is estimated from sunshine duration.
+    The run stops when DWD cannot be reached.
     """
     from .provider_cache import prepare_provider_output
     prepare_provider_output(output_dir, "process_weather_dwd")
     os.makedirs(output_dir, exist_ok=True)
     os.makedirs(dwd_cache_dir, exist_ok=True)
-    end_year = min(end_year, date.today().year)
+    from .provider_retry import ProviderConnectivityError, bounded_map, shared_fetch
+    from .spatial_fallback import record_provider_outcome
+    from .weather_gridded_common import (LATENCY_WINDOW_DAYS, published_period, trim_latency_days,
+                                         validate_daily_forcing, weather_file_current)
+    first_day, last_day = published_period(start_year, end_year, 1)
 
     print(f"--- Starting DWD Download (Years: {start_year}–{end_year}) ---")
     stations = _dwd_stations(dwd_cache_dir)
     hist_idx = _historical_index(dwd_cache_dir)
-    # Keep only stations whose record overlaps the requested window.
-    stations = stations[(stations["von"] // 10000 <= end_year)
-                        & (stations["bis"] // 10000 >= start_year)].reset_index(drop=True)
+    # Keep only stations whose record spans the requested window.
+    settled = min(last_day, date.today() - timedelta(days=LATENCY_WINDOW_DAYS))
+    stations = stations[(stations["von"] <= int(first_day.strftime("%Y%m%d")))
+                        & (stations["bis"] >= int(settled.strftime("%Y%m%d")))].reset_index(drop=True)
     if stations.empty:
         print("DWD: no stations cover the requested period."); return
     print(f"DWD: {len(stations)} candidate stations cover {start_year}-{end_year}.")
@@ -323,51 +332,55 @@ def process_weather_dwd(
         order = np.argsort(dist)
         return order, dist
 
-    station_cache = {}   # station_id -> parsed daily DataFrame (shared across points)
+    def _station_daily(sid):
+        daily = _fetch_station(sid, hist_idx.get(sid), dwd_cache_dir, last_day)
+        return daily if daily.empty else daily[daily["DATE"] >= pd.Timestamp(first_day)]
 
-    def _get_station_daily(sid):
-        if sid not in station_cache:
-            station_cache[sid] = _fetch_station(sid, hist_idx.get(sid), dwd_cache_dir)
-        return station_cache[sid]
+    # Shared across points; only the requested period stays in memory.
+    fetch = shared_fetch(_station_daily, lambda sid: sid, keep=256)
 
-    written = 0
-    for _, prow in pts.iterrows():
-        pid = str(prow[id_col])
-        lat = float(prow[lat_col]); lon = float(prow[lon_col])
-        out_path = os.path.join(output_dir, f"{pid}.WTH")
-        if os.path.exists(out_path):
-            written += 1
-            continue
+    def write_point(point):
+        pid, lat, lon = point
+        if weather_file_current(os.path.join(output_dir, f"{pid}.WTH"), first_day, last_day):
+            return True
         try:
             order, dist = _nearest_station(lat, lon)
             frame = None
             used = None
-            for k in order[:8]:                       # try up to 8 nearest stations
-                if dist[k] > max_station_km:
-                    break
-                sid = stations.iloc[k]["station_id"]
-                daily = _get_station_daily(sid)
+            for k in order[dist[order] <= max_station_km]:
+                daily = fetch(stations.iloc[k]["station_id"])
                 if daily.empty:
                     continue
                 f = _build_point_frame(daily, stations.iloc[k]["lat"], start_year, end_year)
-                from .weather_gridded_common import validate_daily_forcing
+                # Many stations measure no sunshine or no rain at all.
+                if f.empty or f[["SRAD", "RAIN"]].isna().all().any():
+                    continue
+                f, end = trim_latency_days(f, last_day)
                 try:
-                    validate_daily_forcing(f, f"{start_year}-01-01", min(pd.Timestamp(end_year, 12, 31), pd.Timestamp.today().normalize()), allow_temperature_inversion=True)
+                    validate_daily_forcing(f, first_day, end, allow_temperature_inversion=True)
                 except ValueError:
                     continue
                 frame = f; used = stations.iloc[k]; break
             if frame is None:
-                raise ValueError(f"no DWD station within {max_station_km:.0f} km with data for {start_year}-{end_year}")
+                reason = f"no DWD station within {max_station_km:.0f} km with data for {start_year}-{end_year}"
+                record_provider_outcome(output_dir, pid, "no_data", reason)
+                raise ValueError(reason)
             optional = ["SRAD", "RAIN", "TDEW", "RH2M", "WIND"]
             frame[optional] = frame[optional].fillna(-99)
             elev = used["elev"] if "elev" in used else np.nan
             # Write at the STATION coordinates (where the obs actually are).
             _write_wth(frame, pid, float(used["lat"]), float(used["lon"]), elev, output_dir, allow_temperature_inversion=True)
-            written += 1
+            return True
+        except ProviderConnectivityError:
+            raise
         except Exception as exc:  # noqa: BLE001
             msg = f"\n--- ERROR ---\nDWD point {pid} ({lat:.3f},{lon:.3f}): {exc}\n"
             print(msg)
             with open(log_file, "a", encoding="utf-8") as lf:
                 lf.write(msg)
+            return False
+
+    points = [(str(row[id_col]), float(row[lat_col]), float(row[lon_col])) for _, row in pts.iterrows()]
+    written = sum(bounded_map(write_point, points, max(1, min(int(n_cores), 4))))
 
     print(f"\nDWD processing complete: {written}/{len(pts)} points written to '{output_dir}'.\n")
