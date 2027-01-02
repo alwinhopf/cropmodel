@@ -82,7 +82,9 @@
                       col = floor((xy[, 1] - .GNATSGO_ORIGIN[["x"]]) / 30))
   # The server refuses requests beyond its grid; such points have no map unit either.
   results <- rep(list(list(ok = TRUE, mukey = NA_character_, error = NA_character_)), length(lats))
-  cells <- cells[is.finite(cells$row) & is.finite(cells$col) & cells$row >= 0 & cells$col >= 0 &
+  lost <- !is.finite(cells$row) | !is.finite(cells$col)          # not a statement about the soil
+  results[lost] <- list(list(ok = FALSE, mukey = NA_character_, error = "coordinate transformation failed"))
+  cells <- cells[!lost & cells$row >= 0 & cells$col >= 0 &
                    cells$row < .GNATSGO_SHAPE[["rows"]] & cells$col < .GNATSGO_SHAPE[["cols"]], ]
   if (!nrow(cells)) return(results)
   tiles <- unname(split(cells, paste(cells$row %/% .GNATSGO_TILE_CELLS, cells$col %/% .GNATSGO_TILE_CELLS)))
@@ -332,7 +334,8 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
     chunk_results <- list()
     for (block in .sda_blocks(chunk_list, .sda_points_per_block)) {
       block <- .gnatsgo_prefetch(block, lat_col, long_col, cl)
-      chunk_results <- c(chunk_results, pbapply::pblapply(block, process_point_wrapper, cl = cl))
+      chunk_results <- c(chunk_results, .soil_each_point(block, process_point_wrapper, cl, function(row)
+        .soil_point_failure(simpleError(.soil_worker_ended), row[[id_col]], row[[lat_col]], row[[long_col]])))
     }
 
     is_fail <- function(x) is.list(x) && isTRUE(x[[".fail"]])

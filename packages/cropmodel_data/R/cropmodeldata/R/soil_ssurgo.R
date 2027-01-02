@@ -392,7 +392,8 @@ process_soils_ssurgo <- function(grid_points, output_dir_csv, output_dir_individ
     chunk_results <- list()
     for (block in .sda_blocks(chunk_list, .sda_points_per_block)) {
       block <- .ssurgo_prefetch(block, lat_col, long_col, cl)
-      chunk_results <- c(chunk_results, pbapply::pblapply(block, process_point_wrapper, cl = cl))
+      chunk_results <- c(chunk_results, .soil_each_point(block, process_point_wrapper, cl, function(row)
+        .soil_point_failure(simpleError(.soil_worker_ended), row[[id_col]], row[[lat_col]], row[[long_col]])))
     }
 
     # Separate tagged failure records from successful per-layer data frames.

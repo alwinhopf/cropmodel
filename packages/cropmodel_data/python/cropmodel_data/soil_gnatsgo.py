@@ -92,7 +92,8 @@ def _gnatsgo_mukeys(points: list, workers: int = 1) -> list:
     results = [{"ok": True, "mukey": None, "error": None} for _ in points]
     tiles = {}
     for i, (x, y) in enumerate(zip(xs, ys)):
-        if not (math.isfinite(x) and math.isfinite(y)):
+        if not (math.isfinite(x) and math.isfinite(y)):       # not a statement about the soil
+            results[i] = {"ok": False, "mukey": None, "error": "coordinate transformation failed"}
             continue
         col = math.floor((x - _WCS_ORIGIN[0]) / _WCS_RES)
         row = math.floor((_WCS_ORIGIN[1] - y) / _WCS_RES)

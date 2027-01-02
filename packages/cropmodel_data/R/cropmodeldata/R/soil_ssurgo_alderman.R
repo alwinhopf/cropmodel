@@ -1157,6 +1157,13 @@ process_soils_ssurgo_alderman <- function(grid_points, output_dir_csv, output_di
     return(TRUE)
   }
 
+  point_failed <- function(row_df, error) {
+    point_id <- as.character(row_df[[id_col]][1])
+    cropmodeldata::record_provider_outcome(output_dir_individual, point_id, "retryable", conditionMessage(error))
+    message(sprintf("SSURGO point %s failed: %s", point_id, conditionMessage(error)))
+    soil_helper_log(log_file, "ERROR", "SSURGO_POINT", conditionMessage(error), point_id = point_id)
+    NULL
+  }
   process_point_wrapper <- function(row_df) {
     idx <- row_df$.row_idx[1]
     soil_name <- if (!is.null(soil_names)) soil_names[idx] else NULL
@@ -1166,13 +1173,7 @@ process_soils_ssurgo_alderman <- function(grid_points, output_dir_csv, output_di
         log_file = log_file, soil_name = soil_name, STATSGO = STATSGO,
         standardize_layers = standardize_layers
       ),
-      error = function(e) {
-        point_id <- as.character(row_df[[id_col]][1])
-        cropmodeldata::record_provider_outcome(output_dir_individual, point_id, "retryable", conditionMessage(e))
-        message(sprintf("SSURGO point %s failed: %s", point_id, e$message))
-        soil_helper_log(log_file, "ERROR", "SSURGO_POINT", conditionMessage(e), point_id = point_id)
-        NULL
-      }
+      error = function(e) point_failed(row_df, e)
     )
   }
 
@@ -1204,7 +1205,7 @@ process_soils_ssurgo_alderman <- function(grid_points, output_dir_csv, output_di
                     "calc_sbdm", "is_coarse_texture", "calc_sdul_measured", "calc_ssat_measured",
                     "calculate_soil_properties_fallback", "build_simple_fallback_profile",
                     "build_dssat_profile_from_component", "format_dssat_decimal", "format_dssat_numeric",
-                    "write_dssat_soil_file", "append_log_line", "soil_helper_log", "process_one_ssurgo_point", "process_point_wrapper",
+                    "write_dssat_soil_file", "append_log_line", "soil_helper_log", "process_one_ssurgo_point", "process_point_wrapper", "point_failed",
                     "id_col", "lat_col", "long_col", "output_dir_individual", "log_file",
                     "filter_mukey_by_coord_alderman", "aggregate_horizons_to_standard_layers",
                     "pull_profile_by_name_alderman", "pull_profile_by_coords_alderman",
@@ -1232,7 +1233,8 @@ process_soils_ssurgo_alderman <- function(grid_points, output_dir_csv, output_di
     by_name <- if (is.null(soil_names)) rep(FALSE, nrow(chunk_data)) else
       !is.na(soil_names[chunk_data$.row_idx]) & soil_names[chunk_data$.row_idx] != ""
     if (!STATSGO) chunk_list[!by_name] <- .alderman_prefetch(chunk_list[!by_name], lat_col, long_col, cl)
-    chunk_results <- pbapply::pblapply(chunk_list, process_point_wrapper, cl = cl)
+    chunk_results <- .soil_each_point(chunk_list, process_point_wrapper, cl, function(row_df)
+      point_failed(row_df, simpleError(.soil_worker_ended)))
     valid_results <- chunk_results[!vapply(chunk_results, is.null, logical(1))]
     if (length(valid_results) > 0) all_metadata[[length(all_metadata) + 1]] <- dplyr::bind_rows(valid_results)
     soil_helper_log(log_file, "INFO", "SSURGO_CHUNK", sprintf("Chunk %d produced %d valid profiles.", i, length(valid_results)))

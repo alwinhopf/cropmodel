@@ -56,13 +56,14 @@ provider_prepare_output <- function(output_dir, provider) {
 .download_file <- function(url, dest, ..., valid = NULL, cached_ok = FALSE) {
   name <- basename(dest)
   dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
-  old <- Sys.glob(paste0(dest, ".*.part"))                # left by an interrupted run
+  # A hidden name, and the extension is kept: GDAL does not open a NetCDF-4 file without it.
+  old <- Sys.glob(file.path(dirname(dest), paste0(".part-*-", name)))    # left by an interrupted run
   unlink(old[as.numeric(Sys.time()) - as.numeric(file.mtime(old)) > 86400])
   if (cached_ok && .same_as_server(url, dest)) {
     Sys.setFileTime(dest, Sys.time())
     return(invisible(FALSE))
   }
-  stage <- tempfile(paste0(name, "."), dirname(dest), ".part")
+  stage <- tempfile(".part-", dirname(dest), paste0("-", name))
   on.exit(unlink(stage), add = TRUE)
   .provider_get(url, httr::write_disk(stage, overwrite = TRUE), ..., read = function(response) {
     size <- as.numeric(httr::headers(response)[["content-length"]])
