@@ -49,6 +49,7 @@ CHIRPS_RESOLUTION: str = "p25"
 # CHIRPS covers 50°S–50°N only; outside this band fall back to NASA POWER rain.
 _CHIRPS_LAT_LIMIT = 50.0
 _CHIRPS_NODATA = -9999.0
+_CHIRPS_LAST_YEAR = 2026    # production of version 2 ended with December 2026
 _CHIRPS_NC_URL = (
     "https://data.chc.ucsb.edu/products/CHIRPS/v2.0/global_daily/netcdf/"
     "{res}/chirps-v2.0.{year}.days_{res}.nc"
@@ -64,10 +65,9 @@ _CHIRPS_NC_URL_FALLBACK = (
 # ---------------------------------------------------------------------------
 
 def _download_chirps_year(year: int, res: str, cache_dir: str,
-                          timeout: Union[int, None] = None) -> Union[str, None]:
-    """Local path of one CHIRPS yearly netCDF; None when CHIRPS has not published it.
+                          timeout: Union[int, None] = None) -> str:
+    """Local path of one CHIRPS yearly netCDF; an outage or a missing file raises.
 
-    An outage raises instead, so that it never looks like a year without CHIRPS.
     *timeout* limits one whole transfer, in seconds.
     """
     from .provider_cache import period_file
@@ -75,13 +75,10 @@ def _download_chirps_year(year: int, res: str, cache_dir: str,
     dest = os.path.join(cache_dir, fname)
     if not os.path.exists(dest):
         print(f"  Downloading CHIRPS {year} ({res})... (large file; cached after first run)")
-    path = period_file([url.format(res=res, year=year)
+    return period_file([url.format(res=res, year=year)
                         for url in (_CHIRPS_NC_URL, _CHIRPS_NC_URL_FALLBACK)],
                        dest, _chirps_last_day, date(year, 1, 1), date(year, 12, 31),
                        total_seconds=timeout)
-    if path is None:
-        print(f"  CHIRPS has not published {year} yet; NASA POWER rain is kept for it.")
-    return path
 
 
 def _chirps_last_day(path: str) -> Union[date, None]:
@@ -294,10 +291,13 @@ def process_weather_nasapower_chirps(
     fetch = shared_power_cells(_fetch_nasa_power)
     nc_paths = []
     if any(abs(lats[i]) <= _CHIRPS_LAT_LIMIT for i in pending):
+        if last_day.year > _CHIRPS_LAST_YEAR:
+            raise ValueError(
+                f"CHIRPS v2 ended with December 2026, so there is no CHIRPS v2 rain for {last_day.year}. "
+                "Use CHIRPS v3 (NASA_POWER_CHIRPS_V3) or end the period in 2026.")
         for yr in range(first_day.year, last_day.year + 1):
-            p = _download_chirps_year(yr, res, chirps_cache_dir, **({"timeout": timeout} if timeout is not None else {}))
-            if p:
-                nc_paths.append(p)
+            nc_paths.append(_download_chirps_year(
+                yr, res, chirps_cache_dir, **({"timeout": timeout} if timeout is not None else {})))
     for offset in range(0, len(pending), chunk_size):
         batch = pending[offset:offset + chunk_size]
         in_band = [i for i in batch if abs(lats[i]) <= _CHIRPS_LAT_LIMIT]

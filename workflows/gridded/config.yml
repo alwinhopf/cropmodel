@@ -95,7 +95,7 @@ sampling_mask_year: 2024             # provenance label; must match your supplie
 
 # --- Weather ---
 # DAYMET (N.Am) | NASA_POWER (global) | GRIDMET (US) | OPEN_METEO (global ERA5, keyless)
-# | NASA_POWER_CHIRPS (global, NASA POWER + CHIRPS v2 rainfall, 50S-50N)
+# | NASA_POWER_CHIRPS (global, NASA POWER + CHIRPS v2 rainfall, 50S-50N, up to 2026)
 # | NASA_POWER_CHIRPS_V3 (global, NASA POWER + CHIRPS v3 rainfall, 60S-60N)
 # | AGERA5 (global 0.1deg, ag-tuned; needs a free Copernicus CDS API key)
 # | DWD (Germany; quality-controlled stations, keyless; SRAD from sunshine duration)

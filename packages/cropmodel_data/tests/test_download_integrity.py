@@ -15,7 +15,8 @@ import requests
 
 from cropmodel_data import (soil_gnatsgo, soil_isdasoil, soil_polaris, soil_raster_common,
                             soil_soilgrids_online, weather_agera5, weather_cmfd, weather_era5land, weather_eobs,
-                            weather_nasapower, weather_openmeteo, weather_prism)
+                            weather_gridded_common,
+                            weather_nasapower, weather_nasapower_chirps, weather_openmeteo, weather_prism)
 from cropmodel_data.provider_cache import ProviderFileMissing, download_file, period_file, refreshed_file
 from cropmodel_data.provider_retry import ProviderConnectivityError
 from cropmodel_data.spatial_fallback import provider_outcomes
@@ -153,6 +154,17 @@ def test_nasa_power_asks_once_per_grid_cell(monkeypatch, tmp_path):
                                                 str(tmp_path / "err.log"))
     assert sorted(p.name for p in tmp_path.glob("*.WTH")) == ["A.WTH", "B.WTH", "C.WTH"]
     assert len(calls) == 2
+
+
+def test_chirps_v2_has_no_rain_after_2026(monkeypatch, tmp_path):
+    monkeypatch.setattr(weather_gridded_common, "published_period",
+                        lambda *args: (dt.date(2026, 1, 1), dt.date(2027, 6, 1)))
+    calls = serve(monkeypatch, Reply(404))
+    with pytest.raises(ValueError, match="CHIRPS v3"):
+        weather_nasapower_chirps.process_weather_nasapower_chirps(
+            points(["A"], [1.0], [36.0]), 2026, 2027, str(tmp_path / "w"), "ID", "LAT", "LONG", 1, str(tmp_path / "e.log"),
+            str(tmp_path / "cache"))
+    assert not calls
 
 
 def test_era5_land_points_in_a_cell_share_one_request(monkeypatch, tmp_path):

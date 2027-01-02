@@ -19,6 +19,7 @@
 
 .chirps_lat_limit <- 50.0
 .chirps_nodata <- -9999
+.chirps_last_year <- 2026L    # production of version 2 ended with December 2026
 .chirps_base_urls <- c(
   "https://data.chc.ucsb.edu/products/CHIRPS/v2.0/global_daily/netcdf",
   "https://data.chc.ucsb.edu/products/CHIRPS-2.0/global_daily/netcdf"
@@ -26,20 +27,16 @@
 
 .chirps_valid_netcdf <- function(path) !is.na(.netcdf_last_day(path))
 
-# Local path of one CHIRPS yearly NetCDF; NULL when CHIRPS has not published it. An
-# outage raises instead, so that it never looks like a year without CHIRPS. `timeout`
+# Local path of one CHIRPS yearly NetCDF; an outage or a missing file raises. `timeout`
 # limits one whole transfer, in seconds.
 .chirps_year_file <- function(year, resolution, cache_dir, timeout = NULL) {
   name <- sprintf("chirps-v2.0.%d.days_%s.nc", year, resolution)
   dest <- file.path(cache_dir, name)
   if (!file.exists(dest))
     message(sprintf("  Downloading CHIRPS %d (%s)... (large; cached after first run)", year, resolution))
-  path <- .period_file(sprintf("%s/%s/%s", .chirps_base_urls, resolution, name), dest, .netcdf_last_day,
-                       sprintf("%d-01-01", year), sprintf("%d-12-31", year),
-                       total_seconds = if (is.null(timeout)) 0 else timeout)
-  if (is.null(path))
-    message(sprintf("  CHIRPS has not published %d yet; NASA POWER rain is kept for it.", year))
-  path
+  .period_file(sprintf("%s/%s/%s", .chirps_base_urls, resolution, name), dest, .netcdf_last_day,
+               sprintf("%d-01-01", year), sprintf("%d-12-31", year),
+               total_seconds = if (is.null(timeout)) 0 else timeout)
 }
 
 # Daily rain of each point from CHIRPS NetCDF files: a list by point id of values named
@@ -75,6 +72,9 @@ process_weather_nasapower_chirps <- function(shapefile, start_year, end_year,
   files <- NULL
   if (any(abs(points$lat) <= .chirps_lat_limit)) {
     years <- as.integer(format(period, "%Y"))
+    if (years[2] > .chirps_last_year)
+      stop("CHIRPS v2 ended with December 2026, so there is no CHIRPS v2 rain for ", years[2],
+           ". Use CHIRPS v3 (NASA_POWER_CHIRPS_V3) or end the period in 2026.")
     for (year in years[1]:years[2])
       files <- c(files, .chirps_year_file(year, resolution, chirps_cache_dir, timeout))
   } else if (nrow(points)) {

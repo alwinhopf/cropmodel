@@ -38,7 +38,8 @@ global station obs (live NOAA download, nearest-station). Soil: GSDE = global 1 
 China BNU = China; FEBR/Embrapa = Brazil; SLC = Canada; ESDB = Europe full profile;
 OpenLandMap = global 250 m (live COG sampling, no local data).
 AgERA5, ERA5-Land, and E-OBS require a free Copernicus CDS API key; CHIRPS v2 fuses
-NASA POWER with high-res rainfall (50S-50N). CHIRPS v3 is available via
+NASA POWER with high-res rainfall (50S-50N) up to December 2026, when its production
+ended. CHIRPS v3 is available via
 `extract_chirps_v3_rainfall()` and `process_weather_nasapower_chirps_v3()` with
 `rnl` (ERA5 daily disaggregation, full historical period) and `sat` (IMERG daily
 disaggregation, recent period) options; v3 coverage is 60S-60N and currently uses

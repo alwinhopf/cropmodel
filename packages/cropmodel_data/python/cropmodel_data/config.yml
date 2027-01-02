@@ -18,6 +18,7 @@ weather:
     # UTC = the former behaviour, or an IANA name such as "America/Chicago".
     timezone: "auto"
     archive_lag_days: 6
+    # Pause between points. The free service counts long periods as many requests.
     request_delay_seconds: 20
     minutely_limit_sleep_seconds: 75
     hourly_limit_sleep_seconds: 3700
@@ -36,6 +37,7 @@ weather:
     base_url: "https://data.chc.ucsb.edu/products/CHIRPS/v3.0/daily"
     latitude_limit: 60
     nodata: -9999
+    # Limit for one whole file, including a slow transfer.
     download_timeout_seconds: 14400
     gee_project: ""
 

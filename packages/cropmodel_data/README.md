@@ -573,7 +573,8 @@ days), so future files are not treated as failed downloads.
 Completed futures are consumed promptly and caches retain chronological date
 order. POLARIS streaming uses bounded
 HTTP transfers, and tile downloads have a time budget. Both languages accept
-`POLARIS_TIMEOUT_SEC` (default 45) and `POLARIS_RETRIES` (default 3); completed
+`POLARIS_TIMEOUT_SEC` (default 45), `POLARIS_RETRIES` (default 3) and
+`POLARIS_CONNECTIONS` (layers read at the same time, default 4); completed
 tiles remain reusable. Timeout settings bound individual transfers, not the
 entire multi-point campaign. Whole-tile POLARIS downloads and multi-year daily
 COG reads can legitimately exceed a five-minute campaign limit.
@@ -615,8 +616,8 @@ These rules are the same in R and Python.
 `process_soils_ssurgo`, `process_soils_gnatsgo` and `process_soils_ssurgo_alderman` fetch
 USDA Soil Data Access (SDA) answers for blocks of 1,000 points before building profiles:
 up to 100 points per spatial query, 500 map units or components per table query and four
-connections at a time. gNATSGO still needs one SoilWeb raster request per point. Function
-calls, files and results are unchanged.
+connections at a time. gNATSGO points in the same 60 km tile share one SoilWeb raster
+request. Function calls, files and results are unchanged.
 
 A batch only saves requests. If it fails, or may have been cut off at SDA's 100,000-row
 limit, its points run the former per-point queries, with their retries and failure
@@ -639,6 +640,42 @@ R/Python parity note: `soil_sda_batch.R` and `soil_sda_batch.py` use the same bl
 queries and fallback rules. Python builds fully prefetched profiles in one thread, because
 threads slow that step; R keeps its fork or socket workers, and on macOS sends the batches
 one after another.
+
+## Provider downloads (January 2027)
+
+These rules are the same in R and Python and apply to every weather and soil provider.
+
+**Outages.** A request that fails for a temporary reason is repeated with growing pauses. If
+the service still does not answer, the run stops with a connection error
+(`ProviderConnectivityError`; class `dssat_connectivity_error` in R) or the point is recorded
+as `retryable`. Nothing else takes the place of the missing data, and the spatial fallback does
+not move the point. Finished files stay, so running again fetches only what is missing. `no_data`
+in `download_outcomes.log` always means that the provider answered and has nothing there.
+
+**Cached files.** A download is written beside its target and replaces it only when it is
+complete and readable. Files of a period that is still growing are checked for a newer version
+at most once a day. If that check fails, a copy that ends less than 60 days ago is used, with a
+message.
+
+**Shared requests.** Points in one NASA POWER cell (radiation 1 degree, other variables 0.5 x
+0.625 degrees), one 0.1 degree ERA5-Land cell or one 60 km gNATSGO tile share a request.
+Stations (GHCN, DWD) and raster files are fetched once for all points.
+
+**Limits to know**
+
+- CHIRPS v2 ended with December 2026. Later years raise an error that points to CHIRPS v3.
+  Days that CHIRPS has not published yet keep NASA POWER rain; the header gives the number of
+  CHIRPS days.
+- Open-Meteo's free service counts a long period as many requests, so a few points with
+  decades of data reach its daily limit. The run stops there and continues on another day.
+- POLARIS: a tile with an unreadable layer gives no profiles. After three tiles in a row
+  without an answer the run stops.
+- For a point exactly on the edge between two raster cells, R and Python can pick different
+  cells. Both are equally near.
+
+R/Python parity note: R reads OpenLandMap files one after another, Python up to four at a
+time. R keeps PROJ's network access off, as `pyproj` does by default; set `PROJ_NETWORK=ON`
+before loading the package to keep it on.
 
 ## Optional deterministic input repair
 

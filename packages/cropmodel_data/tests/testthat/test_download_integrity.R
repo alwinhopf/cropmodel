@@ -122,6 +122,14 @@ test_that("NASA POWER is asked once per grid cell", {
   expect_identical(integrity_files(out, "WTH"), c("A.WTH", "B.WTH", "C.WTH")); expect_equal(calls, 2L)
 })
 
+test_that("CHIRPS v2 has no rain after 2026", {
+  out <- integrity_dir(); calls <- integrity_server(list(status = 404))
+  local_mocked_bindings(.published_period = function(...) as.Date(c("2026-01-01", "2027-06-01")), .package = "cropmodeldata")
+  expect_error(suppressMessages(process_weather_nasapower_chirps(integrity_points("A", 1, 36), 2026, 2027, file.path(out, "w"),
+    "ID", "LAT", "LONG", 1, file.path(out, "e.log"), file.path(out, "cache"))), "CHIRPS v3")
+  expect_equal(calls$n, 0L)
+})
+
 test_that("ERA5-Land points in a cell share one request", {
   out <- integrity_dir(); calls <- 0L
   local_mocked_bindings(

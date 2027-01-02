@@ -152,12 +152,55 @@ Changes that can alter results are marked **(results)**. Re-run affected studies
   point to a neighbouring location (Python and R). SSURGO now records failures beside the
   `.SOL` files, as gNATSGO did. In gNATSGO, unexpected errors no longer move a point either.
 - SSURGO, gNATSGO and SSURGO_ALDERMAN fetch Soil Data Access answers in batches: about 15
-  requests per 1,000 points instead of 3,000 (gNATSGO still needs one SoilWeb request per
-  point). The layer averages use arrays instead of data frames. Results do not change.
+  requests per 1,000 points instead of 3,000. The layer averages use arrays instead of data frames. Results do not change.
 - The Python SSURGO_ALDERMAN mapping CSV has one row per point. Runs over 1,000 points appended
   the whole grid once per 1,000 points, and keeping the first row per ID lost the component
   details. Python and R now also keep the details of points finished in an earlier run.
   Re-running repairs an existing file.
+
+### Downloads
+Python and R unless stated. See "Provider downloads" in `packages/cropmodel_data/README.md`.
+
+- **(results)** An outage no longer looks like "no data". These cases stop the run or mark the
+  point `retryable`; before, other data took their place or the point could be moved:
+  - CHIRPS v2 and v3: a failed download left NASA POWER rain in the file. Rebuild hybrids
+    whose header names fewer CHIRPS days than expected or "CHIRPS unavailable here".
+  - CHIRPS v3 `prelim`: the file name was wrong, so every file had NASA POWER rain only.
+    Rebuild them all.
+  - POLARIS: unreadable layers were replaced by defaults or estimates. iSDAsoil (R) did the
+    same for carbon, bulk density and pH. Rebuild profiles from runs with read errors.
+  - GHCN and DWD: a neighbouring station was used when the nearest could not be downloaded.
+  - AgERA5, E-OBS, PRISM, SoilGrids REST and OpenLandMap.
+- **(results)** CHIRPS v2 stops for years after 2026: the provider ended it with December 2026.
+  Use CHIRPS v3 (`NASA_POWER_CHIRPS_V3`), or end the period in 2026.
+- **(results)** `STATSGO = TRUE` finds soils again. It queried the SSURGO polygons and found
+  almost none.
+- **(results)** Python SSURGO and gNATSGO treat a recorded bedrock depth of 0 as unknown
+  (200 cm), as R does. They gave no profile.
+- **(results)** R no longer lets PROJ fetch datum grids from `cdn.proj.org`, as Python never did
+  (`PROJ_NETWORK=ON` keeps it). NAD83 positions (gNATSGO, PRISM grids) shift by up to about
+  1 m; where the server could not be reached, they were lost without an error.
+- Periods that reach into the current year work for gridMET, GHCN, DWD and Daymet. A file that
+  has not been published yet is told apart from a failed download, and cached files of the
+  current year are refreshed, at most once a day.
+- One bad point no longer stops SLGA, OpenLandMap, HiHydroSoil, WoSIS/FEBR, iSDAsoil, LUCAS or
+  CMFD runs. Points of a killed R worker are reported as `worker_error:`.
+- Less is downloaded. Points in one NASA POWER or ERA5-Land cell share a request, gNATSGO
+  points in a 60 km tile share one, and stations are fetched once. gridMET fetches only the
+  area of the points, and CHIRPS v3 `remote_cog` opens each day once for all points. POLARIS
+  reads up to `POLARIS_CONNECTIONS` (4) layers at a time. Examples with identical values:
+  gridMET, 40 points, one year: 60 MB instead of 1 GB; gNATSGO, 65 points: 1 s instead of 20 s.
+- Runs stop soon after a service stops answering (POLARIS after three tiles, PRISM and
+  SoilGrids REST after three points) or Open-Meteo's daily limit is reached. Finished files
+  stay, so a later run continues.
+- A download replaces a cached file only when it is complete and readable.
+- R CHIRPS v3 in Google Earth Engine mode called a package that does not exist (fixed, not
+  tested against Earth Engine).
+- Finished TAMSAT, MSWEP and APHRODITE files are skipped on a rerun. Delete them after
+  replacing the local rain files.
+- R SoilGrids `.SOL` headers name the access mode used. They always said "REST API".
+- Removed from R: `soil_complete_profiles()`, `polaris_progress_every` /
+  `POLARIS_PROGRESS_EVERY`, and the `buffer_m` argument of `gnatsgo_mukey_at_point()`.
 
 ### Runtime
 - Model execution works on python-build-standalone interpreters (what `uv`
