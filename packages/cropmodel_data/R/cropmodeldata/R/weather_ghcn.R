@@ -17,11 +17,14 @@ GHCN_USER_AGENT <- "cropmodeldata/0.4 (DSSAT weather pipeline; research use)"
   Reduce(intersect, lapply(c("TMAX","TMIN","PRCP"), function(v) unique(sid[keep & element == v])))
 }
 
+# Stations with TMAX, TMIN and PRCP over the years, from NOAA's refreshed lists.
 .ghcn_load_stations <- function(cache_dir, start_year=NULL, end_year=NULL) {
-  dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
-  path <- file.path(cache_dir, "ghcnd-stations.txt")
-  if (!file.exists(path))
-    utils::download.file(GHCN_STATIONS_URL, path, mode = "wb", quiet = TRUE)
+  # Do not cache an HTML error response as an empty list.
+  list_file <- function(url, name, pattern) {
+    .refreshed_file(url, file.path(cache_dir, name), function(path)
+      isTRUE(grepl(pattern, readLines(path, n = 1L, warn = FALSE))), httr::user_agent(GHCN_USER_AGENT))
+  }
+  path <- list_file(GHCN_STATIONS_URL, "ghcnd-stations.txt", "^\\S{11} +-?[0-9.]+ +-?[0-9.]+ ")
   ln <- readLines(path, warn = FALSE)
   ln <- ln[nchar(ln) >= 31]
   stations <- data.frame(
@@ -31,15 +34,8 @@ GHCN_USER_AGENT <- "cropmodeldata/0.4 (DSSAT weather pipeline; research use)"
     stringsAsFactors = FALSE)
   stations <- stations[is.finite(stations$lat) & is.finite(stations$lon),]
   if (!is.null(start_year) && !is.null(end_year)) {
-    inventory <- file.path(cache_dir,"ghcnd-inventory.txt")
-    if (!file.exists(inventory)) {
-      stage <- paste0(inventory,".part")
-      on.exit(if (file.exists(stage)) unlink(stage),add=TRUE)
-      utils::download.file(sub("stations","inventory",GHCN_STATIONS_URL),stage,mode="wb",quiet=TRUE)
-      if (!length(.ghcn_inventory_eligible(readLines(stage,warn=FALSE),2000,2000)))
-        stop("Invalid GHCN element/year inventory response")
-      if (!file.rename(stage,inventory)) stop("Cannot publish GHCN inventory cache")
-    }
+    inventory <- list_file(sub("stations", "inventory", GHCN_STATIONS_URL), "ghcnd-inventory.txt",
+                           "^\\S{11} .{19}[A-Z]{3}[A-Z0-9] [0-9]{4} [0-9]{4}")
     eligible <- .ghcn_inventory_eligible(readLines(inventory,warn=FALSE),start_year,end_year)
     stations <- stations[stations$sid %in% eligible,]
   }
@@ -54,65 +50,94 @@ GHCN_USER_AGENT <- "cropmodeldata/0.4 (DSSAT weather pipeline; research use)"
   2 * R * asin(pmin(1, sqrt(a)))
 }
 
-.ghcn_fetch_station <- function(sid, start_year, end_year) {
-  # NCEI data service with metric units: Tmax/Tmin in degC, precip in mm (no /10).
-  url <- sprintf(paste0(GHCN_DATA_SERVICE,
-                        "?dataset=daily-summaries&stations=%s&startDate=%d-01-01",
-                        "&endDate=%d-12-31&dataTypes=TMAX,TMIN,PRCP&units=metric&format=csv"),
-                 sid, start_year, end_year)
-  df <- tryCatch(utils::read.csv(url, stringsAsFactors = FALSE), error = function(e) NULL)
-  if (is.null(df) || !all(c("DATE", "TMAX", "TMIN") %in% names(df)) || !nrow(df)) return(NULL)
+# Daily frame of one station, or NULL when it has no such days. The NCEI data service
+# filters by station, period and element, in metric units: degC and mm (no /10).
+#
+# The answer is cached; one fetched before the period was settled is renewed once a day.
+# An outage raises, so that a point never moves on to a farther station because of it.
+.ghcn_fetch_station <- function(sid, start_year, end_year, cache_dir) {
+  path <- file.path(cache_dir, sprintf("%s_%d_%d.csv", sid, start_year, end_year))
+  settled <- as.Date(sprintf("%d-12-31", end_year)) + .weather_latency_days
+  valid <- function(file) isTRUE(grepl("STATION", readLines(file, n = 1L, warn = FALSE)))
+  if (!(file.exists(path) && valid(path) &&
+        (.checked_today(path) || as.Date(file.mtime(path), tz = "") > settled))) {
+    .download_file(GHCN_DATA_SERVICE, path, valid = valid, httr::user_agent(GHCN_USER_AGENT), query = list(
+      dataset = "daily-summaries", stations = sid, startDate = sprintf("%d-01-01", start_year),
+      endDate = sprintf("%d-12-31", end_year), dataTypes = "TMAX,TMIN,PRCP", units = "metric", format = "csv"))
+  }
+  df <- utils::read.csv(path, stringsAsFactors = FALSE)
+  if (!all(c("DATE", "TMAX", "TMIN") %in% names(df)) || !nrow(df)) return(NULL)
   d <- as.Date(df$DATE)
   out <- data.frame(
-    DATE = sprintf("%d%03d", as.integer(format(d, "%Y")), as.integer(format(d, "%j"))),
-    YEAR = as.integer(format(d, "%Y")), MM = as.integer(format(d, "%m")),
+    DATE = format(d, "%Y%j"), YEAR = as.integer(format(d, "%Y")), MM = as.integer(format(d, "%m")),
     SRAD = -99,
     TMAX = suppressWarnings(as.numeric(df$TMAX)),
     TMIN = suppressWarnings(as.numeric(df$TMIN)),
     RAIN = if ("PRCP" %in% names(df)) suppressWarnings(as.numeric(df$PRCP)) else -99,
     TDEW = -99, RH2M = -99, WIND = -99, stringsAsFactors = FALSE)
-  out[!is.na(out$TMAX) & !is.na(out$TMIN), ]
+  out <- out[!is.na(out$TMAX) & !is.na(out$TMIN), ]
+  if (nrow(out)) out
 }
 
+# For each point the nearest stations are tried in order until one has complete
+# Tmax/Tmin/rain for the requested years; its distance is written to the file header. The
+# run stops when NOAA cannot be reached. Mirrors weather_ghcn.py.
 process_weather_ghcn <- function(shapefile, start_year, end_year, output_dir,
                                  id_col, lat_col, lon_col, n_cores, log_file,
                                  ghcn_cache_dir, max_candidates = 8, srad_method = "bristow_campbell") {
+  if (!srad_method %in% c("bristow_campbell", "none")) stop("srad_method must be bristow_campbell or none")
   provider_prepare_output(output_dir, "process_weather_ghcn")
-  old_ua <- getOption("HTTPUserAgent")
-  options(HTTPUserAgent = GHCN_USER_AGENT)
-  on.exit(options(HTTPUserAgent = old_ua), add = TRUE)
-  dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
-  stations <- .ghcn_load_stations(ghcn_cache_dir, start_year, end_year)
-  pts <- sf::st_transform(shapefile, 4326)
-  ids <- as.character(sf::st_drop_geometry(pts)[[id_col]])
-  xy <- sf::st_coordinates(pts); lats <- xy[, 2]; lons <- xy[, 1]
+  period <- .published_period(start_year, end_year, 1)
+  years <- as.integer(format(period, "%Y"))
+  # A station has to report until the newest day that every provider has published.
+  settled <- min(period[2], Sys.Date() - .weather_latency_days)
+  stations <- .ghcn_load_stations(ghcn_cache_dir, years[1], max(years[1], as.integer(format(settled, "%Y"))))
   message(sprintf("--- Starting GHCN-Daily Processing (Years: %d-%d) ---", start_year, end_year))
-  written <- 0
-  for (k in seq_along(ids)) {
-    pid <- ids[k]; lat <- lats[k]; lon <- lons[k]
+  points <- .pending_points(shapefile, id_col, lat_col, lon_col, output_dir, period[1], period[2])
+
+  write_point <- function(point) {
     tryCatch({
-      ord <- order(.ghcn_haversine(lat, lon, stations$lat, stations$lon))
-      frame <- NULL; chosen <- NA_character_
-      for (j in ord[seq_len(min(max_candidates, length(ord)))]) {
-        frame <- .ghcn_fetch_station(stations$sid[j], start_year, end_year)
-        if (!is.null(frame) && nrow(frame)) {
-          valid <- tryCatch({weather_validate_daily_forcing(frame, sprintf("%d-01-01", start_year), min(as.Date(sprintf("%d-12-31", end_year)), Sys.Date()), allow_missing_srad = TRUE, allow_temperature_inversion = TRUE); TRUE}, error = function(e) FALSE)
-          if (!valid) {frame <- NULL; next}
-          if (srad_method == "bristow_campbell") frame$SRAD <- estimate_srad_bristow_campbell(frame$DATE, frame$TMAX, frame$TMIN, stations$lat[j])
-          else if (srad_method != "none") stop("srad_method must be bristow_campbell or none")
-          chosen <- stations$sid[j]; break
-        }
+      for (k in seq_len(nrow(point$stations))) {
+        station <- point$stations[k, ]
+        frame <- .ghcn_fetch_station(station$sid, years[1], years[2], ghcn_cache_dir)
+        if (is.null(frame)) next
+        frame$SRAD <- 0
+        trimmed <- .weather_trim_latency(frame, period[2])
+        frame <- trimmed$data; frame$SRAD <- -99
+        complete <- tryCatch({
+          weather_validate_daily_forcing(frame, period[1], trimmed$end, allow_missing_srad = TRUE,
+                                         allow_temperature_inversion = TRUE)
+          TRUE
+        }, error = function(e) FALSE)
+        if (!complete) next
+        if (srad_method == "bristow_campbell")
+          frame$SRAD <- estimate_srad_bristow_campbell(frame$DATE, frame$TMAX, frame$TMIN, station$lat)
+        if (station$km > 100)
+          message(sprintf("WARNING: nearest complete GHCN station for point %s is %.0f km away (%s).",
+                          point$id, station$km, station$sid))
+        weather_write_wth(frame, point$id, point$lat, point$lon, output_dir,
+                          sprintf("GHCN-Daily %s at %.0f km (SRAD: %s)", station$sid, station$km, srad_method), "GHCN",
+                          allow_missing_srad = srad_method == "none", allow_temperature_inversion = TRUE)
+        return(TRUE)
       }
-      if (is.null(frame) || !nrow(frame))
-        stop(sprintf("no GHCN station with Tmax/Tmin near (%.3f,%.3f)", lat, lon))
-      weather_write_wth(frame, pid, lat, lon, output_dir,
-                        sprintf("GHCN-Daily %s (SRAD: %s)", chosen, srad_method), "GHCN",
-                        allow_missing_srad = srad_method == "none", allow_temperature_inversion = TRUE)
-      written <- written + 1
+      reason <- sprintf("no GHCN station with Tmax/Tmin near (%.3f,%.3f) in %d-%d",
+                        point$lat, point$lon, start_year, end_year)
+      record_provider_outcome(output_dir, point$id, "no_data", reason)
+      stop(reason)
     }, error = function(e) {
-      msg <- sprintf("\n--- ERROR ---\nGHCN point %s (%.3f,%.3f): %s\n", pid, lat, lon, conditionMessage(e))
-      cat(msg); write(msg, file = log_file, append = TRUE)
+      if (inherits(e, "dssat_connectivity_error")) stop(e)
+      .log_point_failure(log_file, point$id, point$lat, point$lon, e)
+      FALSE
     })
   }
-  message(sprintf("\nGHCN-Daily processing complete: %d/%d point(s) written.\n", written, length(ids)))
+
+  jobs <- lapply(seq_len(nrow(points)), function(k) {
+    km <- .ghcn_haversine(points$lat[k], points$lon[k], stations$lat, stations$lon)
+    nearest <- utils::head(order(km), max_candidates)
+    c(as.list(points[k, ]), list(stations = cbind(stations[nearest, ], km = km[nearest])))
+  })
+  jobs <- jobs[order(vapply(jobs, function(job) c(job$stations$sid, "")[1], character(1)))]
+  # Few parallel requests: NCEI limits the rate per address.
+  written <- sum(unlist(.provider_map(jobs, write_point, min(as.integer(n_cores), 4L))))
+  message(sprintf("\nGHCN-Daily processing complete: %d/%d point(s) written.\n", written, nrow(points)))
 }

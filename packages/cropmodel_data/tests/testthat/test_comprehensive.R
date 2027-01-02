@@ -289,10 +289,10 @@ test_that("process_weather_agera5 runs successfully with mocks", {
       else if (grepl("relative_humidity", r, fixed = TRUE)) 60
       else if (grepl("wind_speed", r, fixed = TRUE)) 3
       else stop("unexpected mocked AgERA5 variable")
-      matrix(rep(value, 2), nrow = 1)
+      matrix(rep(value, 365), nrow = 1)
     },
     rast = function(path) path,
-    time = function(...) as.Date(c("2010-01-01", "2010-01-02")),
+    time = function(...) seq(as.Date("2010-01-01"), as.Date("2010-12-31"), by = "day"),
     .package = "terra"
   )
   

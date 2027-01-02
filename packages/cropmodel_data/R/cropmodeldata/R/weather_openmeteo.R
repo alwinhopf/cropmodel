@@ -64,7 +64,7 @@
     list(message = paste0(...), call = NULL), class = c("dssat_connectivity_error", "error", "condition")))
   repeat {
     response <- tryCatch(
-      httr::GET(options$url, query = list(
+      .http_get(options$url, query = list(
                   latitude = lat, longitude = lon, start_date = as.character(start), end_date = as.character(end),
                   daily = options$variables, windspeed_unit = "ms",
                   # ERA5-Seamless uses ERA5-Land for temperature/humidity and ERA5 for
@@ -72,7 +72,7 @@
                   models = options$model, timezone = options$timezone), httr::timeout(180)),
       error = function(e) e)
     if (inherits(response, "error")) {
-      status <- NA; reason <- paste("connection failed:", conditionMessage(response))
+      status <- NA; reason <- conditionMessage(response)
     } else {
       status <- httr::status_code(response)
       body <- httr::content(response, as = "text", encoding = "UTF-8")
@@ -97,7 +97,7 @@
     } else {
       failures <- failures + 1L
       if (failures >= options$retries) {
-        if (is.na(status) || .provider_transient(simpleError(reason))) give_up("Open-Meteo fetch failed: ", reason)
+        if (.provider_transient(structure(list(message = reason, http_status = if (is.na(status)) NULL else status))))  give_up("Open-Meteo fetch failed: ", reason)
         stop("Open-Meteo fetch failed: ", reason)
       }
       seconds <- options$backoff * failures

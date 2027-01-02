@@ -78,12 +78,9 @@ EOBS_VARS <- c(TMAX = "tx", TMIN = "tn", TMEAN = "tg", RAIN = "rr",
   extract_dir <- tempfile(".eobs-unzip-",tmpdir=cache_dir)
   on.exit({unlink(stage);unlink(extract_dir,recursive=TRUE)},add=TRUE)
   req$target <- basename(stage)
-  err <- NULL
-  tryCatch(
-    ecmwfr::wf_request(request = req, user = cds_user, transfer = TRUE,
-                       path = cache_dir, verbose = FALSE),
-    error = function(e) err <<- conditionMessage(e)
-  )
+  # A failure stops the run: a skipped variable would be written as -99 in every file.
+  .provider_retry(function() ecmwfr::wf_request(
+    request = req, user = cds_user, transfer = TRUE, path = cache_dir, verbose = FALSE))
   candidate <- stage
   if (file.exists(stage) && identical(readBin(stage,"raw",n=4),as.raw(c(80,75,3,4)))) {
     members <- utils::unzip(stage,list=TRUE)$Name
@@ -97,9 +94,7 @@ EOBS_VARS <- c(TMAX = "tx", TMIN = "tn", TMEAN = "tg", RAIN = "rr",
     if (!file.rename(candidate, dest)) stop("Cannot publish E-OBS cache")
     return(dest)
   }
-  message(sprintf("  E-OBS CDS download failed (%s): %s",
-                  token, if (is.null(err)) "no data file returned" else err))
-  NA_character_
+  stop(sprintf("E-OBS CDS download failed (%s): no data file returned", token))
 }
 
 
@@ -164,13 +159,16 @@ process_weather_eobs <- function(shapefile, start_year, end_year, output_dir,
     per_var[[v]] <- .eobs_extract_points(p, v, ids, pts_vect, start_year, end_year)
   }
 
+  expected_end <- .last_local_day(per_var, end_year, intersect(c("TMAX", "TMIN", "RAIN", "SRAD"), names(per_var)))
   written <- 0
   for (k in seq_along(ids)) {
     pid <- ids[k]; lat <- lats[k]; lon <- lons[k]
     tryCatch({
       tmax <- per_var[["TMAX"]][[pid]]; tmin <- per_var[["TMIN"]][[pid]]
-      if (is.null(tmax) || length(tmax) == 0)
+      if (is.null(tmax) || length(tmax) == 0) {
+        record_provider_outcome(output_dir, pid, "no_data", "No E-OBS values at this point")
         stop("No E-OBS data extracted for this point (outside grid / land mask).")
+      }
       dates <- names(tmax)
       grab <- function(v) { s <- per_var[[v]][[pid]]; if (is.null(s)) rep(NA_real_, length(dates)) else as.numeric(s[dates]) }
       df <- data.frame(
@@ -184,7 +182,7 @@ process_weather_eobs <- function(shapefile, start_year, end_year, output_dir,
       tmean <- grab("TMEAN")
       df$TDEW <- if (all(is.na(tmean)) || all(is.na(df$RH2M))) -99 else .eobs_tdew_from_rh(tmean, df$RH2M)
       df <- df[!is.na(df$TMAX) & !is.na(df$TMIN), ]
-      weather_validate_daily_forcing(df, sprintf("%d-01-01", start_year), min(as.Date(sprintf("%d-12-31", end_year)), Sys.Date()), allow_temperature_inversion = TRUE)
+      weather_validate_daily_forcing(df, sprintf("%d-01-01", start_year), expected_end, allow_temperature_inversion = TRUE)
       .eobs_write_wth(df, pid, lat, lon, output_dir, allow_temperature_inversion = TRUE)
       written <- written + 1
     }, error = function(e) {

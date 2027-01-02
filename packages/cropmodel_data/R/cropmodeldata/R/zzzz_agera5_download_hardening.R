@@ -48,7 +48,7 @@
     }
   }
 
-  data_files <- .agera5_data_files(job$nc_dest, job$zip_dest, job$unzip_dir)
+  data_files <- .agera5_cached_files(job)
   if (length(data_files)) {
     return(list(ok = TRUE, cached = TRUE, job = job, data_files = data_files,
                 message = sprintf("  AgERA5 cache hit (%s)", job$tag)))
@@ -56,9 +56,11 @@
 
   .agera5_ensure_ecmwfr_key(quiet = TRUE)
 
-  # Ask ecmwfr for the canonical ZIP path.  Its own downloader already stages
-  # to a temporary file before moving the completed transfer into place.
-  if (file.exists(job$zip_dest)) unlink(job$zip_dest)
+  # Downloaded aside: an outdated file stays until a valid one takes its place.
+  stage_dir <- tempfile(".agera5-request-", tmpdir = job$cache_dir)
+  dir.create(stage_dir)
+  on.exit(unlink(stage_dir, recursive = TRUE), add = TRUE)
+  staged <- file.path(stage_dir, basename(job$zip_dest))
   req <- list(
     dataset_short_name = "sis-agrometeorological-indicators",
     variable = job$spec$var,
@@ -73,37 +75,21 @@
 
   err <- NULL
   returned <- tryCatch(
-    ecmwfr::wf_request(request = req, path = job$cache_dir),
+    .provider_retry(function() ecmwfr::wf_request(request = req, path = stage_dir)),
     error = function(e) {
+      if (inherits(e, "dssat_connectivity_error")) stop(e)
       err <<- conditionMessage(e)
       NULL
     }
   )
 
-  # wf_request() returns the actual downloaded filename.  Prefer that path and
-  # normalize it into our canonical cache name if ecmwfr changed it anyway.
-  if (is.character(returned) && length(returned)) {
-    for (candidate in returned[nzchar(returned)]) {
-      candidate_path <- if (file.exists(candidate)) {
-        candidate
-      } else {
-        file.path(job$cache_dir, basename(candidate))
-      }
-      if (promote(candidate_path, job$zip_dest)) break
-    }
-  }
-
-  # Defensive compatibility with old/new ecmwfr extension normalization.
-  if (!valid_zip(job$zip_dest)) {
-    for (candidate in c(paste0(job$zip_dest, ".zip"),
-                        paste0(job$zip_dest, ".partial.zip"),
-                        paste0(job$zip_dest, ".partial"))) {
-      if (promote(candidate, job$zip_dest)) break
-    }
-  }
-
-  data_files <- .agera5_data_files(job$nc_dest, job$zip_dest, job$unzip_dir)
-  if (length(data_files)) {
+  # wf_request() returns the downloaded file name, whose extension ecmwfr may have changed.
+  candidates <- c(staged, paste0(staged, c(".zip", ".partial.zip", ".partial")))
+  if (is.character(returned)) candidates <- c(file.path(stage_dir, basename(returned[nzchar(returned)])), candidates)
+  for (candidate in candidates) {
+    if (!promote(candidate, job$zip_dest)) next
+    unlink(job$unzip_dir, recursive = TRUE)                 # unpacked from the replaced file
+    data_files <- .agera5_data_files(job$nc_dest, job$zip_dest, job$unzip_dir)
     return(list(ok = TRUE, cached = FALSE, job = job, data_files = data_files,
                 message = sprintf("  AgERA5 downloaded (%s)", job$tag)))
   }

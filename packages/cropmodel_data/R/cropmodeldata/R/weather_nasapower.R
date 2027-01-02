@@ -12,6 +12,13 @@
   WIND = "WS2M"               # Wind speed at 2 m height (m/s)
 )
 
+# Index of the grid cell holding each value; NA within 0.0005 degrees of a cell edge.
+.cell_index <- function(value, width, edge) {
+  position <- (value - edge) / width
+  cell <- floor(position)
+  ifelse(pmin(position - cell, cell + 1 - position) * width < 5e-4, NA, cell)
+}
+
 # Key shared by points that receive identical NASA POWER data.
 #
 # POWER serves the value of the grid cell holding the point: 0.5 x 0.625 degrees for
@@ -19,12 +26,7 @@
 # 0.0005 degrees of a cell edge keeps its own key, so the server alone decides which side
 # it belongs to.
 .power_cell <- function(lat, lon) {
-  index <- function(value, width, edge) {
-    position <- (value - edge) / width
-    cell <- floor(position)
-    ifelse(pmin(position - cell, cell + 1 - position) * width < 5e-4, NA, cell)
-  }
-  cells <- cbind(index(lat, .5, .25), index(lon, .625, .3125), index(lat, 1, 0), index(lon, 1, 0))
+  cells <- cbind(.cell_index(lat, .5, .25), .cell_index(lon, .625, .3125), .cell_index(lat, 1, 0), .cell_index(lon, 1, 0))
   ifelse(rowSums(is.na(cells)) > 0, sprintf("%.10f %.10f", lat, lon),
          paste(cells[, 1], cells[, 2], cells[, 3], cells[, 4], sep = "_"))
 }

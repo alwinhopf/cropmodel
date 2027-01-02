@@ -18,23 +18,31 @@ provider_prepare_output <- function(output_dir, provider) {
                  class = c("dssat_file_missing", "error", "condition")))
 }
 
+# GET whose transport failures read as such: curl words them in many ways. Only
+# certificate problems are permanent (see .provider_transient).
+.http_get <- function(url, ...) {
+  tryCatch(httr::GET(url, ...), error = function(e)
+    stop("connection failed: ", conditionMessage(e), call. = FALSE))
+}
+
 # One GET with retries. Transport errors, 408, 429 and 5xx are transient and end in a
 # dssat_connectivity_error; 404 and 410 in a dssat_file_missing. `read(response)` runs
 # inside the retry, so a damaged answer is requested again. `...` goes to httr::GET.
 .provider_get <- function(url, ..., read = identity, attempts = 4L, delay_seconds = 5,
                           stall_seconds = 120, total_seconds = 0, sleep = Sys.sleep) {
   .provider_retry(function() {
-    response <- tryCatch(
-      httr::GET(url, ..., httr::config(connecttimeout = 30, low_speed_limit = 1,
-                                       low_speed_time = stall_seconds, timeout_ms = total_seconds * 1000,
-                                       accept_encoding = "identity")),
-      # curl words transport failures in many ways; only certificates are permanent.
-      error = function(e) stop("connection failed: ", conditionMessage(e), call. = FALSE))
+    response <- .http_get(url, ..., httr::config(
+      connecttimeout = 30, low_speed_limit = 1, low_speed_time = stall_seconds,
+      timeout_ms = total_seconds * 1000, accept_encoding = "identity"))
     status <- httr::status_code(response)
     if (status %in% c(404L, 410L)) .stop_file_missing("HTTP ", status, ": no such file: ", url)
     if (status %in% c(408L, 429L) || status >= 500L)
       stop("HTTP ", status, ": temporarily unavailable: ", url, call. = FALSE)
-    if (status >= 400L) stop("HTTP ", status, ": ", url, call. = FALSE)
+    if (status >= 400L) {
+      error <- simpleError(paste0("HTTP ", status, ": ", url))
+      error$http_status <- status
+      stop(error)
+    }
     read(response)
   }, attempts = attempts, delay_seconds = delay_seconds, sleep = sleep)
 }
@@ -43,8 +51,9 @@ provider_prepare_output <- function(output_dir, provider) {
 #
 # `valid(path)` checks the finished download before it is published. With `cached_ok`
 # (`dest` is readable but may be outdated) the transfer is skipped when the server's copy
-# has the same size and is not newer. Returns whether a new file was published.
-.download_file <- function(url, dest, valid = NULL, cached_ok = FALSE, ...) {
+# has the same size and is not newer. `...` goes to httr::GET. Returns whether a new file
+# was published.
+.download_file <- function(url, dest, ..., valid = NULL, cached_ok = FALSE) {
   name <- basename(dest)
   dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
   old <- Sys.glob(paste0(dest, ".*.part"))                # left by an interrupted run

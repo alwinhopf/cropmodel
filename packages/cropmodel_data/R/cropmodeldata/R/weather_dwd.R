@@ -40,12 +40,8 @@ DWD_STATION_DESC <- "KL_Tageswerte_Beschreibung_Stationen.txt"
 
 # --- Station metadata + per-station daily data (cached on disk) ---------------
 .dwd_stations <- function(cache_dir) {
-  dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
-  local <- file.path(cache_dir, DWD_STATION_DESC)
-  if (!file.exists(local) || file.size(local) == 0) {
-    utils::download.file(paste0(DWD_KL_URL, "historical/", DWD_STATION_DESC),
-                         local, mode = "wb", quiet = TRUE)
-  }
+  local <- .refreshed_file(paste0(DWD_KL_URL, "historical/", DWD_STATION_DESC), file.path(cache_dir, DWD_STATION_DESC),
+                           function(path) isTRUE(startsWith(readLines(path, n = 1L, warn = FALSE), "Stations_id")))
   lines <- readLines(local, encoding = "latin1", warn = FALSE)
   rows <- list()
   for (ln in lines[-(1:2)]) {                       # skip header + dashed rule
@@ -69,14 +65,13 @@ DWD_STATION_DESC <- "KL_Tageswerte_Beschreibung_Stationen.txt"
 }
 
 .dwd_historical_index <- function(cache_dir) {
-  local <- file.path(cache_dir, "_hist_index.txt")
-  if (file.exists(local) && file.size(local) > 0) {
-    names <- readLines(local, warn = FALSE)
-  } else {
-    html <- paste(readLines(paste0(DWD_KL_URL, "historical/"), warn = FALSE), collapse = "\n")
-    names <- regmatches(html, gregexpr("tageswerte_KL_[^\"]+_hist\\.zip", html))[[1]]
-    writeLines(names, local)
+  zip_names <- function(path) {
+    html <- paste(readLines(path, warn = FALSE), collapse = "\n")
+    regmatches(html, gregexpr("(?<=href=\")tageswerte_KL_[^\"]+_hist\\.zip", html, perl = TRUE))[[1]]
   }
+  # The names contain the last day, so they change when DWD extends the files.
+  names <- zip_names(.refreshed_file(paste0(DWD_KL_URL, "historical/"), file.path(cache_dir, "_hist_index.html"),
+                                     function(path) length(zip_names(path)) > 0))
   idx <- list()
   for (n in names) {
     p <- strsplit(n, "_")[[1]]
@@ -85,44 +80,52 @@ DWD_STATION_DESC <- "KL_Tageswerte_Beschreibung_Stationen.txt"
   idx
 }
 
+# Daily frame of a DWD product zip; empty when it holds no product. An unreadable zip raises.
 .dwd_parse_product <- function(zip_path) {
   files <- utils::unzip(zip_path, list = TRUE)$Name
   prod <- files[grepl("^produkt", files)]
   if (length(prod) == 0) return(data.frame())
   con <- unz(zip_path, prod[1])
-  df <- tryCatch(utils::read.csv2(con, sep = ";", stringsAsFactors = FALSE,
-                                  strip.white = TRUE, na.strings = c("-999", "-999.0")),
-                 error = function(e) data.frame())
+  df <- utils::read.csv2(con, sep = ";", dec = ".", stringsAsFactors = FALSE,
+                         strip.white = TRUE, na.strings = c("-999", "-999.0"))
   names(df) <- trimws(names(df))
   if (!"MESS_DATUM" %in% names(df)) return(data.frame())
   df$DATE <- as.Date(as.character(df$MESS_DATUM), format = "%Y%m%d")
   df[!is.na(df$DATE), ]
 }
 
-.dwd_fetch_station <- function(station_id, hist_name, cache_dir) {
-  frames <- list()
+# Newest day in a DWD product zip, or NA when it cannot be read.
+.dwd_zip_last_day <- function(path) {
+  daily <- tryCatch(.dwd_parse_product(path), error = function(e) NULL, warning = function(w) NULL)
+  if (is.null(daily) || !nrow(daily)) as.Date(NA) else max(daily$DATE)
+}
+
+# One station's series up to `last_day` from the historical and the recent file.
+# An outage raises, so that a point never moves on to a farther station because of it.
+.dwd_fetch_station <- function(station_id, hist_name, cache_dir, last_day) {
+  columns <- c("DATE", "TXK", "TNK", "RSK", "SDK", "FM", "UPM", "VPM")
+  read <- function(path) {
+    daily <- .dwd_parse_product(path)
+    for (name in setdiff(columns, names(daily))) daily[[name]] <- rep(NA_real_, nrow(daily))
+    daily[columns]
+  }
+  out <- NULL
   if (!is.null(hist_name)) {
     local <- file.path(cache_dir, hist_name)
-    if (!file.exists(local) || file.size(local) == 0) {
-      try(utils::download.file(paste0(DWD_KL_URL, "historical/", hist_name),
-                               local, mode = "wb", quiet = TRUE), silent = TRUE)
-    }
-    if (file.exists(local) && file.size(local) > 0)
-      frames[[length(frames) + 1]] <- .dwd_parse_product(local)
+    if (!file.exists(local) || is.na(.dwd_zip_last_day(local)))
+      .download_file(paste0(DWD_KL_URL, "historical/", hist_name), local,
+                     valid = function(path) !is.na(.dwd_zip_last_day(path)))
+    out <- read(local)
   }
-  akt <- sprintf("tageswerte_KL_%s_akt.zip", station_id)
-  local_akt <- file.path(cache_dir, akt)
-  if (!file.exists(local_akt) || file.size(local_akt) == 0) {
-    try(utils::download.file(paste0(DWD_KL_URL, "recent/", akt),
-                             local_akt, mode = "wb", quiet = TRUE), silent = TRUE)
+  # Recent (last ~1.5 yr): predictable name, may not exist for closed stations.
+  if (is.null(out) || max(out$DATE) < last_day) {
+    name <- sprintf("tageswerte_KL_%s_akt.zip", station_id)
+    local <- tryCatch(.period_file(paste0(DWD_KL_URL, "recent/", name), file.path(cache_dir, name),
+                                   .dwd_zip_last_day, last_day, last_day),
+                      dssat_file_missing = function(e) NULL)
+    if (!is.null(local)) out <- rbind(out, read(local))
   }
-  if (file.exists(local_akt) && file.size(local_akt) > 0)
-    frames[[length(frames) + 1]] <- .dwd_parse_product(local_akt)
-
-  frames <- Filter(function(f) is.data.frame(f) && nrow(f) > 0, frames)
-  if (length(frames) == 0) return(data.frame())
-  out <- do.call(rbind, lapply(frames, function(f) f[, intersect(
-    c("DATE", "TXK", "TNK", "RSK", "SDK", "FM", "UPM", "VPM"), names(f)), drop = FALSE]))
+  if (is.null(out)) return(data.frame())
   out <- out[!duplicated(out$DATE), ]
   out[order(out$DATE), ]
 }
@@ -168,64 +171,65 @@ DWD_STATION_DESC <- "KL_Tageswerte_Beschreibung_Stationen.txt"
 
 
 # --- Public entry point -------------------------------------------------------
+# For each point the nearest station with a complete record (within max_station_km) is
+# used. Station downloads are cached and shared. The run stops when DWD cannot be reached.
 process_weather_dwd <- function(shapefile, start_year, end_year, output_dir,
                                 id_col, lat_col, lon_col, n_cores, log_file,
                                 dwd_cache_dir, max_station_km = 70) {
   provider_prepare_output(output_dir, "process_weather_dwd")
-  dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
-  dir.create(dwd_cache_dir, recursive = TRUE, showWarnings = FALSE)
-  end_year <- min(end_year, as.integer(format(Sys.Date(), "%Y")))
+  period <- .published_period(start_year, end_year, 1)
   message(sprintf("--- Starting DWD Download (Years: %d-%d) ---", start_year, end_year))
 
   stations <- .dwd_stations(dwd_cache_dir)
   hist_idx <- .dwd_historical_index(dwd_cache_dir)
-  stations <- stations[stations$von %/% 10000 <= end_year & stations$bis %/% 10000 >= start_year, ]
+  # Keep only stations whose record spans the requested window.
+  settled <- min(period[2], Sys.Date() - .weather_latency_days)
+  stations <- stations[stations$von <= as.integer(format(period[1], "%Y%m%d")) &
+                         stations$bis >= as.integer(format(settled, "%Y%m%d")), ]
   if (nrow(stations) == 0) { message("DWD: no stations cover the requested period."); return(invisible()) }
   message(sprintf("DWD: %d candidate stations cover %d-%d.", nrow(stations), start_year, end_year))
+  points <- .pending_points(shapefile, id_col, lat_col, lon_col, output_dir, period[1], period[2])
 
-  pts <- sf::st_transform(shapefile, 4326)
-  xy <- sf::st_coordinates(pts)
-  ids <- as.character(sf::st_drop_geometry(pts)[[id_col]])
-  lats <- xy[, 2]; lons <- xy[, 1]
-
+  # Kept by each worker across its points; only the requested period stays in memory.
   station_cache <- new.env(parent = emptyenv())
   get_daily <- function(sid) {
-    if (is.null(station_cache[[sid]]))
-      station_cache[[sid]] <- .dwd_fetch_station(sid, hist_idx[[sid]], dwd_cache_dir)
+    if (is.null(station_cache[[sid]])) {
+      daily <- .dwd_fetch_station(sid, hist_idx[[sid]], dwd_cache_dir, period[2])
+      station_cache[[sid]] <- if (nrow(daily)) daily[daily$DATE >= period[1], ] else daily
+    }
     station_cache[[sid]]
   }
 
-  written <- 0
-  for (k in seq_along(ids)) {
-    pid <- ids[k]; lat <- lats[k]; lon <- lons[k]
-    out_path <- file.path(output_dir, sprintf("%s.WTH", pid))
-    if (file.exists(out_path)) { written <- written + 1; next }
+  write_point <- function(point) {
     tryCatch({
-      dlat <- (stations$lat - lat) * pi / 180
-      dlon <- (stations$lon - lon) * pi / 180
-      a <- sin(dlat / 2)^2 + cos(lat * pi / 180) * cos(stations$lat * pi / 180) * sin(dlon / 2)^2
-      dist <- 6371 * 2 * asin(pmin(1, sqrt(a)))
-      ord <- order(dist)
-      frame <- NULL; used <- NULL
-      for (j in head(ord, 8)) {
-        if (dist[j] > max_station_km) break
-        sid <- stations$station_id[j]
-        daily <- get_daily(sid)
-        if (!is.data.frame(daily) || nrow(daily) == 0) next
-        f <- .dwd_build_frame(daily, stations$lat[j], start_year, end_year)
-        valid <- tryCatch({weather_validate_daily_forcing(f, sprintf("%d-01-01", start_year), min(as.Date(sprintf("%d-12-31", end_year)), Sys.Date()), allow_temperature_inversion = TRUE); TRUE}, error = function(e) FALSE)
-        if (valid) {
-          frame <- f; used <- stations[j, ]; break
-        }
+      km <- .ghcn_haversine(point$lat, point$lon, stations$lat, stations$lon)
+      for (j in order(km)[seq_len(sum(km <= max_station_km))]) {
+        daily <- get_daily(stations$station_id[j])
+        if (!nrow(daily)) next
+        frame <- .dwd_build_frame(daily, stations$lat[j], start_year, end_year)
+        # Many stations measure no sunshine or no rain at all.
+        if (!nrow(frame) || all(is.na(frame$SRAD)) || all(is.na(frame$RAIN))) next
+        trimmed <- .weather_trim_latency(frame, period[2])
+        complete <- tryCatch({
+          weather_validate_daily_forcing(trimmed$data, period[1], trimmed$end, allow_temperature_inversion = TRUE)
+          TRUE
+        }, error = function(e) FALSE)
+        if (!complete) next
+        # Written at the coordinates of the station, where the observations are.
+        .dwd_write_wth(trimmed$data, point$id, stations$lat[j], stations$lon[j], stations$elev[j], output_dir,
+                       allow_temperature_inversion = TRUE)
+        return(TRUE)
       }
-      if (is.null(frame))
-        stop(sprintf("no DWD station within %.0f km with data for %d-%d", max_station_km, start_year, end_year))
-      .dwd_write_wth(frame, pid, used$lat, used$lon, used$elev, output_dir, allow_temperature_inversion = TRUE)
-      written <- written + 1
+      reason <- sprintf("no DWD station within %.0f km with data for %d-%d", max_station_km, start_year, end_year)
+      record_provider_outcome(output_dir, point$id, "no_data", reason)
+      stop(reason)
     }, error = function(e) {
-      msg <- sprintf("\n--- ERROR ---\nDWD point %s (%.3f,%.3f): %s\n", pid, lat, lon, conditionMessage(e))
-      cat(msg); write(msg, file = log_file, append = TRUE)
+      if (inherits(e, "dssat_connectivity_error")) stop(e)
+      .log_point_failure(log_file, point$id, point$lat, point$lon, e)
+      FALSE
     })
   }
-  message(sprintf("\nDWD processing complete: %d/%d points written to '%s'.\n", written, length(ids), output_dir))
+  jobs <- lapply(seq_len(nrow(points)), function(k) as.list(points[k, ]))
+  written <- sum(unlist(.provider_map(jobs, write_point, min(as.integer(n_cores), 4L))))
+  message(sprintf("\nDWD processing complete: %d/%d points written to '%s'.\n", written, nrow(points), output_dir))
 }

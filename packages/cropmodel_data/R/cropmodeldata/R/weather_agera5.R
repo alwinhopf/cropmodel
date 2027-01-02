@@ -58,11 +58,10 @@ AGERA5_GRID_DEG <- 0.1
       any(grepl("\\.nc$", listing$Name, ignore.case = TRUE) & listing$Length > 0)
     if (!valid) return(character())
     dir.create(unzip_dir, recursive = TRUE, showWarnings = FALSE)
-    nc_files <- list.files(unzip_dir, pattern = "\\.nc$", full.names = TRUE)
-    if (!length(nc_files)) {
-      utils::unzip(zip_path, exdir = unzip_dir)
-      nc_files <- list.files(unzip_dir, pattern = "\\.nc$", full.names = TRUE)
-    }
+    # Unpacked again when an interrupted run left only a part.
+    listing <- listing[grepl("\\.nc$", listing$Name, ignore.case = TRUE), ]
+    nc_files <- file.path(unzip_dir, listing$Name)
+    if (!identical(as.numeric(file.size(nc_files)), as.numeric(listing$Length))) utils::unzip(zip_path, exdir = unzip_dir)
     return(sort(nc_files))
   }
 
@@ -106,6 +105,31 @@ AGERA5_CDS_REQUEST_CAP <- 4L
     unzip_dir = file.path(agera5_cache_dir, sprintf("agera5_%s_nc", tag)),
     cache_dir = agera5_cache_dir
   )
+}
+
+# Files of an earlier download that serves `job`: its own, or one of the same variable and
+# year whose area contains it. A resumed run has fewer points and so a smaller area; it must
+# not download again. A file that ends before the year does is renewed once a day.
+.agera5_cached_files <- function(job) {
+  prefix <- sub("[^_]+_[^_]+_[^_]+_[^_]+$", "", paste0("agera5_", job$tag))
+  tags <- sub("\\.zip$", "", list.files(job$cache_dir, pattern = "\\.zip$"))
+  tags <- tags[startsWith(tags, prefix)]
+  covers <- vapply(strsplit(substring(tags, nchar(prefix) + 1L), "_"), function(parts) {
+    box <- suppressWarnings(as.numeric(gsub("p", ".", gsub("m", "-", parts))))
+    length(box) == 4L && !anyNA(box) &&
+      all((box - job$area) * c(1, -1, -1, 1) >= -1e-4)            # N, W, S, E
+  }, logical(1))
+  expected_end <- .agera5_date_bounds_for_year(job$yr)[2]
+  for (tag in unique(c(paste0("agera5_", job$tag), tags[covers]))) {
+    path <- file.path(job$cache_dir, tag)
+    zip_path <- paste0(path, ".zip")
+    files <- .agera5_data_files(paste0(path, ".nc"), zip_path, paste0(path, "_nc"))
+    if (!length(files)) next
+    days <- regmatches(files, regexpr("(?<=_)(19|20)\\d{6}(?=_)", files, perl = TRUE))
+    if (!length(days) || is.null(expected_end) || .checked_today(zip_path) ||
+        max(as.Date(days, "%Y%m%d")) >= as.Date(expected_end)) return(files)
+  }
+  character()
 }
 
 .agera5_download_job <- function(job) {
@@ -448,7 +472,7 @@ AGERA5_CDS_REQUEST_CAP <- 4L
                             .format_wth_value(RAIN), .format_wth_value(TDEW), .format_wth_value(RH2M), .format_wth_value(.weather_wind_run(WIND))))
   lines <- gsub("-99.0", "  -99", lines, fixed = TRUE)
   out <- file.path(output_dir, filename)
-  writeLines(c(hdr, lines), con = out)
+  weather_atomic_write(c(hdr, lines), out)
   out
 }
 
@@ -528,9 +552,13 @@ AGERA5_CDS_REQUEST_CAP <- 4L
     point_series <- setNames(lapply(ids[chunk$idx], function(id)
       setNames(vector("list", length(.agera5_timeseries_vars)), names(.agera5_timeseries_vars))), ids[chunk$idx])
 
+    failed_years <- integer()
     for (k in seq_along(jobs)) {
       path <- paths[[k]]
-      if (is.null(path) || !file.exists(path)) next
+      if (is.null(path) || !file.exists(path)) {
+        failed_years <- c(failed_years, jobs[[k]]$year)
+        next
+      }
       tryCatch({
         df <- .agera5_read_timeseries_csv(path)
         grids <- unique(df[c("latitude", "longitude")])
@@ -548,6 +576,7 @@ AGERA5_CDS_REQUEST_CAP <- 4L
           }
         }
       }, error = function(e) {
+        failed_years <<- c(failed_years, jobs[[k]]$year)
         msg <- sprintf("  AgERA5 time-series parse failed (%s): %s", path, conditionMessage(e))
         message(msg)
         if (!is.null(log_file)) write(msg, file = log_file, append = TRUE)
@@ -564,6 +593,11 @@ AGERA5_CDS_REQUEST_CAP <- 4L
       pid <- ids[i]
       tryCatch({
         ps <- point_series[[pid]]
+        if (length(failed_years)) {
+          reason <- paste("AgERA5 download failed for", paste(sort(failed_years), collapse = ", "))
+          record_provider_outcome(output_dir, pid, "retryable", reason)
+          stop(reason)
+        }
         if (is.null(ps) || !length(ps$TMAX)) {
           record_provider_outcome(output_dir, pid, "no_data", "No AgERA5 time-series data extracted for point.")
           stop("No AgERA5 time-series data extracted for point.")
@@ -655,7 +689,8 @@ process_weather_agera5 <- function(shapefile, start_year, end_year, output_dir,
   ids <- coords_list$ids
   lats <- coords_list$lats
   lons <- coords_list$lons
-  end_year <- min(end_year, lubridate::year(Sys.Date()))
+  period <- .published_period(start_year, end_year, 10)
+  end_year <- lubridate::year(period[2])
 
   message(sprintf("--- Starting AgERA5 Download (Years: %d-%d) ---", start_year, end_year))
   message("  NOTE: AgERA5 requires a Copernicus CDS API key and queues requests; first run can be slow.")
@@ -680,7 +715,7 @@ process_weather_agera5 <- function(shapefile, start_year, end_year, output_dir,
   if (is.na(requested_cores) || requested_cores < 1L) requested_cores <- 1L
   workers <- min(requested_cores, AGERA5_CDS_REQUEST_CAP, length(jobs))
   missing_jobs <- vapply(jobs, function(job) {
-    !length(.agera5_data_files(job$nc_dest, job$zip_dest, job$unzip_dir))
+    !length(.agera5_cached_files(job))
   }, logical(1))
   if (!any(missing_jobs)) workers <- 1L
   message(sprintf(
@@ -688,23 +723,7 @@ process_weather_agera5 <- function(shapefile, start_year, end_year, output_dir,
     length(jobs), sum(missing_jobs), workers, AGERA5_CDS_REQUEST_CAP
   ))
 
-  if (workers > 1L) {
-    cl <- parallel::makeCluster(workers)
-    on.exit(parallel::stopCluster(cl), add = TRUE)
-    parallel::clusterExport(
-      cl,
-      c(".agera5_data_files", ".agera5_download_job", ".agera5_cds_rc_candidates",
-        ".agera5_read_cdsapirc", ".agera5_ensure_ecmwfr_key",
-        ".cropmodeldata_cds_default_url", ".cropmodeldata_cds_rc_candidates",
-        ".cropmodeldata_read_cdsapirc", ".cropmodeldata_prompt_secret",
-        "setup_cds_credentials", ".cropmodeldata_ensure_cds_credentials"),
-      envir = parent.env(environment())
-    )
-    parallel::clusterEvalQ(cl, { library(ecmwfr); NULL })
-    download_results <- parallel::parLapply(cl, jobs, .agera5_download_job)
-  } else {
-    download_results <- lapply(jobs, .agera5_download_job)
-  }
+  download_results <- .provider_map(jobs, function(job) .agera5_download_job(job), workers)
 
   for (res in download_results) {
     if (!isTRUE(res$cached) || !isTRUE(res$ok)) message(res$message)
@@ -713,9 +732,13 @@ process_weather_agera5 <- function(shapefile, start_year, end_year, output_dir,
     }
   }
 
+  failed <- character()
   for (res in download_results) {
-    if (!isTRUE(res$ok) || !length(res$data_files)) next
     vname <- res$job$vname
+    if (!isTRUE(res$ok) || !length(res$data_files)) {
+      failed <- c(failed, paste(vname, res$job$yr))
+      next
+    }
     tag <- res$job$tag
       tryCatch({
         r <- suppressWarnings(terra::rast(res$data_files))
@@ -729,24 +752,37 @@ process_weather_agera5 <- function(shapefile, start_year, end_year, output_dir,
           names(v) <- date_codes
           point_series[[ids[j]]][[vname]] <- c(point_series[[ids[j]]][[vname]], v)
         }
-      }, error = function(e)
-        message(sprintf("  AgERA5 extract failed (%s): %s", tag, conditionMessage(e))))
+      }, error = function(e) {
+        failed <<- c(failed, paste(vname, res$job$yr))
+        message(sprintf("  AgERA5 extract failed (%s): %s", tag, conditionMessage(e)))
+      })
   }
 
+  expected_codes <- format(seq(period[1], period[2], by = "day"), "%Y%j")
   written <- 0
   for (i in seq_along(ids)) {
     pid <- ids[i]
     tryCatch({
       ps <- point_series[[pid]]
-      if (is.null(ps$TMAX) || length(ps$TMAX) == 0) {
+      if (length(failed)) {
+        reason <- paste0("AgERA5 download failed for ", paste(utils::head(sort(failed), 5), collapse = ", "),
+                         if (length(failed) > 5) sprintf(" and %d more", length(failed) - 5L))
+        record_provider_outcome(output_dir, pid, "retryable", reason)
+        stop(reason)
+      }
+      if (!any(is.finite(ps$TMAX))) {
         record_provider_outcome(output_dir, pid, "no_data", "No AgERA5 data for point.")
         stop("No AgERA5 data for point.")
       }
-      dates <- names(ps$TMAX)
+      dates <- sort(unique(names(ps$TMAX)[is.finite(ps$TMAX)]))
+      if (!identical(dates, expected_codes))
+        stop(sprintf("AgERA5 has %d of the %d requested days", length(dates), length(expected_codes)))
       get <- function(var) as.numeric(ps[[var]][dates])
       wd <- data.frame(DATE = dates, SRAD = get("SRAD"), TMAX = get("TMAX"),
                        TMIN = get("TMIN"), RAIN = get("RAIN"), TDEW = get("TDEW"),
                        RH2M = get("RH2M"), WIND = get("WIND"))
+      forcing <- as.matrix(wd[, names(.agera5_vars)])
+      if (any(!is.finite(forcing) | forcing == -99)) stop("Incomplete required AgERA5 forcing")
       wd$YEAR <- as.integer(substr(wd$DATE, 1, 4))
       wd$MM <- lubridate::month(as.Date(wd$DATE, format = "%Y%j"))
       .agera5_write_wth(wd, pid, lats[i], lons[i], output_dir)

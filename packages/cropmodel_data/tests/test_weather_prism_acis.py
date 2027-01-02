@@ -181,7 +181,7 @@ def test_r_python_share_cache_and_wth_behavior(tmp_path, monkeypatch):
     # Read Python's cache in R, regenerate WTH, then read R's serialization in Python.
     script = tmp_path / "parity.R"
     script.write_text('''a <- commandArgs(TRUE)
-for (name in c("provider_cache.R", "weather_prism.R", "weather_gridded_common.R", "weather_format.R", "weather_solar.R", "weather_validation.R", "utils.R")) source(file.path(a[1], name))
+for (name in c("provider_cache.R", "provider_retry.R", "weather_prism.R", "weather_gridded_common.R", "weather_format.R", "weather_solar.R", "weather_validation.R", "utils.R")) source(file.path(a[1], name))
 assignInNamespace("POST", function(...) stop("Network must not be used"), ns="httr")
 f <- .prism_acis_cache_file(file.path(a[2],"cache","acis"),30.5,-84.5,"2020-01-01","2020-12-31")
 mat <- .prism_fetch_acis_point(30.5,-84.5,"2020-01-01","2020-12-31",f)

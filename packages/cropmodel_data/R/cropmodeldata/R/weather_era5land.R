@@ -4,8 +4,8 @@
 .log_worker_message <- function(log_file, level = "INFO", point_id = NULL, msg = "") {
   if (is.null(log_file) || !nzchar(log_file)) return(invisible(NULL))
   dir.create(dirname(log_file), recursive = TRUE, showWarnings = FALSE)
-  id_part <- if (!is.null(point_id) && !is.na(point_id) && nzchar(as.character(point_id))) {
-    sprintf(" [ID=%s]", as.character(point_id))
+  id_part <- if (!is.null(point_id) && !anyNA(point_id) && all(nzchar(as.character(point_id)))) {
+    sprintf(" [ID=%s]", paste(point_id, collapse = ","))
   } else {
     ""
   }
@@ -374,101 +374,65 @@ process_weather_era5_land <- function(shapefile,
   dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
   dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
 
-  coords_list <- .extract_coords(shapefile, id_col, lat_col, lon_col)
-  ids <- coords_list$ids
-  lats <- coords_list$lats
-  lons <- coords_list$lons
+  points <- .pending_points(shapefile, id_col, lat_col, lon_col, output_dir, start_date_str, end_date_str,
+                            current = function(path, start, end) is_wth_valid(
+                              path, start_date = start, end_date = end,
+                              required_columns = c("SRAD", "TMAX", "TMIN", "RAIN")))
+  # CDS returns the nearest 0.1 degree grid point, so points in a cell share one download.
+  cells <- cbind(.cell_index(points$lat, .1, .05), .cell_index(points$lon, .1, .05))
+  key <- ifelse(rowSums(is.na(cells)) > 0, sprintf("%.10f %.10f", points$lat, points$lon), paste(cells[, 1], cells[, 2], sep = "_"))
+  shifted <- !is.null(utc_offset_hours) && utc_offset_hours != 0
 
-  .process_one <- function(i) {
-    latitude <- lats[i]
-    longitude <- lons[i]
-    point_id <- ids[i]
-    output_file <- file.path(output_dir, sprintf("%s.WTH", point_id))
-    raw_csv <- file.path(cache_dir, sprintf("%s_era5land_hourly.csv", point_id))
-
-    if (is_wth_valid(output_file, start_date=start_date_str, end_date=end_date_str, required_columns=c("SRAD", "TMAX", "TMIN", "RAIN"))) return(NULL)
-
-    tryCatch({
-      .download_era5_land_point_csv(
-        latitude = latitude,
-        longitude = longitude,
-        start_date = if (!is.null(utc_offset_hours) && utc_offset_hours != 0) as.character(as.Date(start_date_str)-1) else start_date_str,
-        end_date = if (!is.null(utc_offset_hours) && utc_offset_hours != 0) as.character(as.Date(end_date_str)+1) else end_date_str,
+  process_cell <- function(points) {
+    fail <- function(point_id) function(e) {
+      if (inherits(e, "dssat_connectivity_error")) stop(e)
+      .log_worker_message(log_file, "ERROR", point_id, conditionMessage(e))
+      NULL
+    }
+    raw_csv <- file.path(cache_dir, sprintf("%s_era5land_hourly.csv", points$id[1]))
+    daily <- tryCatch({
+      .provider_retry(function() .download_era5_land_point_csv(
+        latitude = points$lat[1],
+        longitude = points$lon[1],
+        start_date = as.character(as.Date(start_date_str) - shifted),
+        end_date = as.character(as.Date(end_date_str) + shifted),
         target_file = raw_csv,
         cds_user = cds_user,
         verbose = FALSE
-      )
-
-      hourly <- .read_era5_land_hourly_csv(raw_csv)
-      daily <- .aggregate_era5_land_to_daily(
-        hourly_df = hourly,
+      ))
+      .aggregate_era5_land_to_daily(
+        hourly_df = .read_era5_land_hourly_csv(raw_csv),
         start_date = start_date_str,
         end_date = end_date_str,
         utc_offset_hours = utc_offset_hours
       )
+    }, error = fail(points$id))
+    if (is.null(daily)) return(NULL)
+    if (!keep_raw_downloads) unlink(raw_csv)
 
-      missing_before <- attr(daily, "missing_before")
-      missing_after <- attr(daily, "missing_after")
+    missing_before <- attr(daily, "missing_before")
+    missing_after <- attr(daily, "missing_after")
+    for (k in seq_len(nrow(points))) tryCatch({
       if (any(missing_before > 0)) {
         repair_msg <- paste(sprintf("%s %d->%d", names(missing_before), missing_before, missing_after), collapse = "; ")
-        .log_worker_message(log_file, "WARN", point_id,
+        .log_worker_message(log_file, "WARN", points$id[k],
                             sprintf("Missing ERA5-Land daily values detected and repaired where possible: %s", repair_msg))
       }
-
+      output_file <- file.path(output_dir, sprintf("%s.WTH", points$id[k]))
       .write_dssat_weather_file(
         weather_data = daily,
-        latitude = latitude,
-        longitude = longitude,
+        latitude = points$lat[k],
+        longitude = points$lon[k],
         output_file = output_file,
-        point_id = point_id
+        point_id = points$id[k]
       )
-
-      if (!keep_raw_downloads && file.exists(raw_csv)) unlink(raw_csv)
-      .log_worker_message(log_file, "INFO", point_id,
+      .log_worker_message(log_file, "INFO", points$id[k],
                           sprintf("Successfully created ERA5-Land weather file: %s", basename(output_file)))
-      NULL
-    }, error = function(e) {
-      .log_worker_message(log_file, "ERROR", point_id, conditionMessage(e))
-      NULL
-    })
+    }, error = fail(points$id[k]))
+    NULL
   }
-
-  requested_cores <- suppressWarnings(as.integer(n_cores))
-  if (is.na(requested_cores) || requested_cores < 1L) requested_cores <- 1L
-  if (requested_cores == 1L || length(ids) <= 1L) {
-    # Keep one-core operation in the current process. Besides avoiding PSOCK
-    # startup overhead, this makes debugging and mocked/offline tests reliable.
-    lapply(seq_along(ids), .process_one)
-  } else {
-    cl <- parallel::makeCluster(min(requested_cores, length(ids)))
-    doParallel::registerDoParallel(cl)
-    on.exit(parallel::stopCluster(cl), add = TRUE)
-
-    # Export required internal functions and package names to parallel workers.
-    parallel::clusterExport(
-      cl,
-      varlist = c(
-        ".download_era5_land_point_csv", ".build_era5_land_request",
-        ".read_era5_land_hourly_csv", ".parse_hourly_datetime",
-        ".find_first_matching_column", ".ensure_numeric",
-        ".aggregate_era5_land_to_daily", ".fill_na_with_neighbor_mean",
-        ".calc_rh_from_temp_dew", ".write_dssat_weather_file",
-        ".format_wth_value", ".weather_wind_run", ".format_wth_station",
-        ".wth_station_token", ".WTH_STATION_HEADER",
-        ".log_worker_message", ".cropmodeldata_cds_default_url",
-        ".cropmodeldata_cds_rc_candidates", ".cropmodeldata_read_cdsapirc",
-        ".cropmodeldata_prompt_secret", "setup_cds_credentials",
-        ".cropmodeldata_ensure_cds_credentials", "cds_user"
-      ),
-      envir = environment()
-    )
-
-    foreach::foreach(
-      i = seq_along(ids),
-      .packages = c("ecmwfr", "readr", "dplyr", "lubridate"),
-      .export = ".process_one"
-    ) %dopar% .process_one(i)
-  }
+  # CDS queues requests per user; more than a few at once only wait longer.
+  .provider_map(split(points, factor(key, unique(key))), process_cell, min(as.integer(n_cores), 4L))
 
   invisible(TRUE)
 }

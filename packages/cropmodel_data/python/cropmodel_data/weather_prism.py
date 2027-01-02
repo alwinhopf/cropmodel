@@ -190,7 +190,9 @@ def _fetch_acis_point(
     edate: str,
     cache_file: str | None = None,
     max_retries: int = 3,
+    outage: dict | None = None,
 ) -> list | None:
+    """Daily ACIS records, or None. *outage* counts the points in a row that got no answer."""
     request = _acis_request(lat, lon, sdate, edate)
     if cache_file and os.path.exists(cache_file):
         try:
@@ -214,12 +216,15 @@ def _fetch_acis_point(
         ],
     }
 
-    last_problem = "no response"
+    last_problem, answered = "no response", False
     for attempt in range(1, max_retries + 1):
         try:
             resp = requests.post(_ACIS_GRIDDATA_URL, json=payload, timeout=60)
             if resp.status_code != 200:
                 last_problem = f"HTTP {resp.status_code}"
+            answered = not (resp.status_code == 429 or resp.status_code >= 500)
+            if answered and outage is not None:
+                outage["points"] = 0
             if resp.status_code == 200:
                 txt = resp.text.strip()
                 if txt:
@@ -245,8 +250,11 @@ def _fetch_acis_point(
                     last_problem = "empty response body"
         except (requests.RequestException, ValueError) as exc:
             last_problem = f"{type(exc).__name__}: {exc}"
+            answered = isinstance(exc, ValueError)        # an answer that is not JSON
         if attempt < max_retries:
             time.sleep(1.0 * attempt)
+    if outage is not None and not answered:
+        outage["points"] = outage.get("points", 0) + 1
     _LOG.warning("PRISM/ACIS request failed after %d attempts at (%.4f, %.4f): %s",
                  max_retries, lat, lon, last_problem)
     return None
@@ -418,9 +426,12 @@ def process_weather_prism(
         if cache_dir:
             os.makedirs(cache_dir, exist_ok=True)
 
+        outage = {"points": 0}
+
         def _worker(pid, lat, lon):
             cfile = _acis_cache_file(cache_dir, lat, lon, sdate, edate) if cache_dir else None
-            raw = _fetch_acis_point(lat, lon, sdate, edate, cfile)
+            # Without this, an outage would be waited for at every remaining point.
+            raw = _fetch_acis_point(lat, lon, sdate, edate, cfile, 3, outage) if outage["points"] < 3 else None
             if not _complete_acis_records(raw, sdate, edate):
                 from .spatial_fallback import record_provider_outcome
                 no_data = _all_missing_acis_records(raw, sdate, edate)

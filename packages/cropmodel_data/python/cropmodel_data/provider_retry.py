@@ -10,6 +10,10 @@ class ProviderConnectivityError(RuntimeError):
     """Stop a provider stream without classifying points as no coverage."""
 
 def provider_transient(error):
+    # An HTTP status decides where there is one: the digits of a URL would mislead.
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    if isinstance(status, int):
+        return status in (408, 429, 502, 503, 504)
     if re.search(r"certificate|peer verification|unknown ca", str(error), re.I):
         return False
     return bool(re.search(r"resolve host|resolv.*host|name resolution|nodename nor servname|connection|connect to|ssl connect error|ssl handshake|tls handshake|unexpected eof|timed? ?out|timeout|429|50[234]|temporarily unavailable", str(error), re.I))

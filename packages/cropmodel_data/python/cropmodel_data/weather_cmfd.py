@@ -198,6 +198,8 @@ def process_weather_cmfd(
         try:
             tdf = daily.get("temp", {}).get(pid, pd.DataFrame())
             if tdf.empty:
+                from .spatial_fallback import record_provider_outcome
+                record_provider_outcome(output_dir, pid, "no_data", "No CMFD values at this point")
                 raise ValueError("No CMFD temperature data extracted (point outside the China grid).")
             frame = tdf.copy()
             for tok, col in (("prec", "RAIN"), ("srad", "SRAD"), ("wind", "WIND")):

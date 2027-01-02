@@ -45,17 +45,18 @@ CMFD_TOKENS <- c("temp", "prec", "srad", "shum", "pres", "wind")
     if (all(is.na(tt))) next
     if (!terra::is.lonlat(r) || !terra::is.lonlat(pts_vect)) stop("CMFD requires geographic coordinates")
     xy <- terra::crds(pts_vect); e <- terra::ext(r); res <- terra::res(r)
-    if (any(!is.finite(xy))) stop("CMFD point outside grid domain")
-    if (all(is.finite(c(e$xmin, e$xmax, e$ymin, e$ymax))) && all(is.finite(res))) {
-      if (any(xy[, 1] < e$xmin + res[1]/2 | xy[, 1] > e$xmax - res[1]/2 |
-              xy[, 2] < e$ymin + res[2]/2 | xy[, 2] > e$ymax - res[2]/2))
-        stop("CMFD point outside grid domain")
-    }
-    ex <- terra::extract(r, pts_vect, ID = FALSE)        # points x timesteps
-    for (j in seq_along(ids)) {
+    inside <- rowSums(!is.finite(xy)) == 0
+    if (all(is.finite(c(e$xmin, e$xmax, e$ymin, e$ymax))) && all(is.finite(res)))
+      inside <- inside & xy[, 1] >= e$xmin + res[1]/2 & xy[, 1] <= e$xmax - res[1]/2 &
+        xy[, 2] >= e$ymin + res[2]/2 & xy[, 2] <= e$ymax - res[2]/2
+    if (!any(inside)) stop("CMFD point outside grid domain")
+    # Points outside the grid get no values; the writer logs and skips them.
+    ex <- terra::extract(r, pts_vect[which(inside)], ID = FALSE)        # points x timesteps
+    for (j in seq_len(nrow(ex))) {
       df <- data.frame(t = as.POSIXct(tt, tz = "UTC"), v = as.numeric(ex[j, ]))
       df$v[!is.finite(df$v) | df$v %in% c(-99, -999, -9999)] <- NA_real_
-      acc[[ids[j]]] <- rbind(acc[[ids[j]]], df)
+      pid <- ids[which(inside)[j]]
+      acc[[pid]] <- rbind(acc[[pid]], df)
     }
   }
   out <- setNames(vector("list", length(ids)), ids)
@@ -131,7 +132,10 @@ process_weather_cmfd <- function(shapefile, start_year, end_year, output_dir,
     pid <- ids[k]; lat <- lats[k]; lon <- lons[k]
     tryCatch({
       tdf <- daily[["temp"]][[pid]]
-      if (is.null(tdf) || nrow(tdf) == 0) stop("No CMFD temperature data extracted (point outside China grid).")
+      if (is.null(tdf) || nrow(tdf) == 0) {
+        record_provider_outcome(output_dir, pid, "no_data", "No CMFD values at this point")
+        stop("No CMFD temperature data extracted (point outside China grid).")
+      }
       frame <- tdf
       jn <- function(tok) { d <- daily[[tok]][[pid]]; if (!is.null(d) && nrow(d)) merge(frame, d, by = "date", all.x = TRUE) else frame }
       for (tok in c("prec", "srad", "wind")) frame <- jn(tok)
