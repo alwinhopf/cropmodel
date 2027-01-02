@@ -22,10 +22,12 @@ OLM_LAYERS <- data.frame(bottom = c(30, 60, 100), center = c(15, 45, 80))
 }
 
 .olm_resolve_assets <- function(collection) {
-  col <- jsonlite::fromJSON(paste0(OLM_STAC_BASE, collection, "/collection.json"), simplifyVector = FALSE)
+  get_json <- function(url) .provider_get(url, attempts = 5L, total_seconds = 60, read = function(response)
+    jsonlite::fromJSON(httr::content(response, "text", encoding = "UTF-8"), simplifyVector = FALSE))
+  col <- get_json(paste0(OLM_STAC_BASE, collection, "/collection.json"))
   item_link <- Filter(function(l) identical(l$rel, "item"), col$links)[[1]]$href
   item_url <- paste0(OLM_STAC_BASE, collection, "/", sub("^\\./", "", item_link))
-  assets <- jsonlite::fromJSON(item_url, simplifyVector = FALSE)$assets
+  assets <- get_json(item_url)$assets
   best <- list()
   for (k in names(assets)) {
     href <- assets[[k]]$href
@@ -44,15 +46,7 @@ OLM_LAYERS <- data.frame(bottom = c(30, 60, 100), center = c(15, 45, 80))
 
 .olm_nearest <- function(assets, target) assets$href[which.min(abs(assets$mid - target))]
 
-.olm_sample <- function(url, pts_vect) {
-  r <- terra::rast(paste0("/vsicurl/", url))
-  if (!nzchar(terra::crs(r))) stop("Soil raster has no CRS: ", url)
-  pts_vect <- terra::project(pts_vect, terra::crs(r))
-  v <- terra::extract(r, pts_vect, ID = FALSE)[, 1]
-  nd <- terra::NAflag(r)
-  if (!is.na(nd)) v[v == nd] <- NA_real_
-  as.numeric(v)
-}
+.olm_sample <- function(url, pts_vect) soil_sample_remote(url, pts_vect)[, 1]
 
 process_soils_openlandmap <- function(grid_points, output_csv_path, output_sol_dir,
                                       id_col = "ID", lat_col = "LAT", long_col = "LONG") {
@@ -81,9 +75,7 @@ process_soils_openlandmap <- function(grid_points, output_csv_path, output_sol_d
                             sand = sand, clay = clay, silt = silt,
                             bdod = bd, soc_pct = soc_pct, cfvo = 0)
   }
-  df <- soil_complete_profiles(do.call(rbind, rows), OLM_LAYERS$bottom,
-    c("sand", "clay", "bdod", "soc_pct"), "OpenLandMap")
-  df <- soil_add_physics(df)
-  soil_write_profiles(df, output_sol_dir, "OpenLandMap (OpenGeoHub)", "STAC COG sampling")
-  soil_write_mapping(unique(df$ID), output_csv_path)
+  soil_publish_profiles(do.call(rbind, rows), soil_add_physics, output_sol_dir, output_csv_path,
+                        "OpenLandMap", "OpenLandMap (OpenGeoHub)", "STAC COG sampling",
+                        OLM_LAYERS$bottom, c("sand", "clay", "bdod", "soc_pct"))
 }

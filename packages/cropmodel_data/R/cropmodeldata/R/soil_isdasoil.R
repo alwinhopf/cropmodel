@@ -29,7 +29,7 @@ ISDA_ROOTING_MAX_CM <- 150
 
 
 .isda_back_transform <- function(prop, raw) {
-  v <- as.numeric(raw)
+  v <- raw
   v[raw == ISDA_NODATA] <- NA_real_
   if (prop == "carbon_organic") return(exp(v / 10) - 1)   # g/kg
   if (prop == "bulk_density")   return(v / 100)            # g/cm^3
@@ -37,23 +37,11 @@ ISDA_ROOTING_MAX_CM <- 150
   v                                                        # clay/sand: %
 }
 
-# Sample the two mean bands (0-20, 20-50 cm) of one property at points (EPSG:3857
-# SpatVector). Returns an (n x 2) matrix of real-unit values, or NULL on error.
-.isda_sample_property <- function(prop, pts_vect) {
-  url <- sprintf("/vsicurl/%s/%s/%s.tif", ISDA_BASE, prop, prop)
-  r <- tryCatch(terra::rast(url), error = function(e) e)
-  if (inherits(r, "error")) {
-    warning(sprintf("iSDAsoil: could not read %s COG: %s", prop, conditionMessage(r)))
-    return(NULL)
-  }
-  ex <- tryCatch(terra::extract(r[[1:2]], pts_vect, ID = FALSE),
-                 error = function(e) e)
-  if (inherits(ex, "error")) {
-    warning(sprintf("iSDAsoil: extract failed for %s: %s", prop, conditionMessage(ex)))
-    return(NULL)
-  }
-  cbind(.isda_back_transform(prop, ex[[1]]), .isda_back_transform(prop, ex[[2]]))
-}
+# Real-unit values of the mean bands (0-20, 20-50 cm): an (n x 2) matrix, NA without data.
+# Stops when the file cannot be read, so that an outage never turns into default soil
+# values or a point "outside coverage".
+.isda_sample_property <- function(prop, pts_vect)
+  .isda_back_transform(prop, soil_sample_remote(sprintf("%s/%s/%s.tif", ISDA_BASE, prop, prop), pts_vect, bands = 2L))
 
 
 # --- DSSAT .SOL writer (iSDAsoil-labelled; same column layout as SSURGO) -------
@@ -111,6 +99,29 @@ format_dssat_soil_isdasoil <- function(profile_data, output_dir) {
 }
 
 
+# DSSAT layers of one point from its two depth values per property.
+.isda_profile <- function(ID, lat, lon, values) {
+  layer_spec <- list(c(0, 20, 1), c(20, 50, 2), c(50, ISDA_ROOTING_MAX_CM, 2))  # top, bottom, band-col
+  rows <- lapply(layer_spec, function(sp) {
+    b <- sp[3]
+    clay <- soil_predictor(values$clay_content[b], 20, "clay_pct")
+    sand <- soil_predictor(values$sand_content[b], 40, "sand_pct")
+    om <- soil_predictor(values$carbon_organic[b] / 10 * 1.724, 1, "om_pct")     # g/kg -> OC% -> OM%
+    bd <- soil_predictor(values$bulk_density[b], 1.4, "bulk_density")
+    silt <- max(0, 100 - clay - sand)
+    sr <- .isda_saxton_rawls(sand, clay, om, bd = bd)
+    data.frame(ID = ID, latitude = lat, longitude = lon,
+               depth_top = sp[1], depth_bottom = sp[2],
+               clay_pct = clay, sand_pct = sand, silt_pct = silt,
+               om_pct = om, bulk_density = bd,
+               SLLL = sr[["SLLL"]], SDUL = sr[["SDUL"]], SSAT = sr[["SSAT"]],
+               SSKS = sr[["SSKS"]],
+               stringsAsFactors = FALSE)
+  })
+  soil_usda_hydraulics(do.call(rbind, rows))
+}
+
+
 # --- Public entry point — signature mirrors process_soils_ssurgo --------------
 process_soils_isdasoil <- function(grid_points, output_dir_csv, output_dir_individual, n_cores,
                                    id_col, lat_col, long_col, format_sql_func = NULL) {
@@ -135,19 +146,12 @@ process_soils_isdasoil <- function(grid_points, output_dir_csv, output_dir_indiv
 
   ids  <- as.character(todo[[id_col]])
   lats <- as.numeric(todo[[lat_col]]); lons <- as.numeric(todo[[long_col]])
-  pts3857 <- terra::project(terra::vect(cbind(lons, lats), type = "points", crs = "EPSG:4326"),
-                            "EPSG:3857")
+  sample_property <- function(prop) .isda_sample_property(prop,
+    terra::vect(cbind(lons, lats), type = "points", crs = "EPSG:4326"))
+  props <- c("clay_content", "sand_content", "carbon_organic", "bulk_density")
+  # Each file is sampled by its own process; for a few points starting them takes longer.
+  props <- stats::setNames(.provider_map(props, sample_property, if (length(ids) < 50L) 1L else n_cores), props)
 
-  props <- list()
-  for (prop in c("clay_content", "sand_content", "carbon_organic", "bulk_density")) {
-    props[[prop]] <- .isda_sample_property(prop, pts3857)
-  }
-  if (is.null(props$clay_content) || is.null(props$sand_content)) {
-    message("iSDAsoil: clay/sand COGs unreadable; aborting (check network / S3 access).")
-    return(FALSE)
-  }
-
-  layer_spec <- list(c(0, 20, 1), c(20, 50, 2), c(50, ISDA_ROOTING_MAX_CM, 2))  # top, bottom, band-col
   results <- list(); fails <- list()
 
   for (i in seq_along(ids)) {
@@ -158,28 +162,16 @@ process_soils_isdasoil <- function(grid_points, output_dir_csv, output_dir_indiv
         reason = "no-coverage: no iSDAsoil value at this location (outside Africa / water / nodata)")
       next
     }
-    rows <- lapply(layer_spec, function(sp) {
-      top <- sp[1]; bottom <- sp[2]; b <- sp[3]
-      clay <- props$clay_content[i, b]; sand <- props$sand_content[i, b]
-      oc <- if (!is.null(props$carbon_organic)) props$carbon_organic[i, b] else NA
-      bd <- if (!is.null(props$bulk_density)) props$bulk_density[i, b] else NA
-      clay <- soil_predictor(clay, 20, "clay_pct")
-      sand <- soil_predictor(sand, 40, "sand_pct")
-      om <- soil_predictor(oc / 10 * 1.724, 1, "om_pct")     # g/kg -> OC% -> OM%
-      bd <- soil_predictor(bd, 1.4, "bulk_density")
-      silt <- max(0, 100 - clay - sand)
-      sr <- .isda_saxton_rawls(sand, clay, om, bd = bd)
-      data.frame(ID = ID, latitude = lats[i], longitude = lons[i],
-                 depth_top = top, depth_bottom = bottom,
-                 clay_pct = clay, sand_pct = sand, silt_pct = silt,
-                 om_pct = om, bulk_density = bd,
-                 SLLL = sr[["SLLL"]], SDUL = sr[["SDUL"]], SSAT = sr[["SSAT"]],
-                 SSKS = sr[["SSKS"]],
-                 stringsAsFactors = FALSE)
-    })
-    profile_df <- do.call(rbind, rows)
-    profile_df <- soil_usda_hydraulics(profile_df)
-    format_dssat_soil_isdasoil(profile_df, output_dir_individual)
+    profile_df <- tryCatch({
+      df <- .isda_profile(ID, lats[i], lons[i], lapply(props, function(values) values[i, ]))
+      format_dssat_soil_isdasoil(df, output_dir_individual)
+      df
+    }, error = .soil_unusable)
+    if (is.character(profile_df)) {    # unusable cell values; the other points go on
+      fails[[length(fails) + 1]] <- list(.fail = TRUE, ID = ID, latitude = lats[i], longitude = lons[i],
+        reason = paste("invalid_data:", profile_df))
+      next
+    }
     results[[length(results) + 1]] <- profile_df
   }
 
@@ -193,10 +185,11 @@ process_soils_isdasoil <- function(grid_points, output_dir_csv, output_dir_indiv
       latitude = vapply(fails, function(f) f$latitude, numeric(1)),
       longitude = vapply(fails, function(f) f$longitude, numeric(1)),
       reason = vapply(fails, function(f) f$reason, character(1)), stringsAsFactors = FALSE)
+    .soil_record_failures(output_dir_individual, fail_df)
     failure_log <- file.path(dirname(output_dir_csv),
         paste0(tools::file_path_sans_ext(basename(output_dir_csv)), "_download_failures.csv"))
     readr::write_csv(fail_df, failure_log)
-    message(sprintf("[iSDAsoil] %d of %d point(s) produced NO soil profile (no-coverage). Details -> %s",
+    message(sprintf("[iSDAsoil] %d of %d point(s) produced NO soil profile (mostly outside Africa or water). Details -> %s",
                     nrow(fail_df), length(ids), failure_log))
   }
   message("iSDAsoil Processing Complete.")

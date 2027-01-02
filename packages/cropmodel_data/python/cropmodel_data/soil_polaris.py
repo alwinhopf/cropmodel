@@ -20,13 +20,14 @@ import math
 import os
 import time
 import warnings
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Dict, List, Optional
 
 import numpy as np
 import pandas as pd
 import requests
+
+from .provider_retry import ProviderConnectivityError, bounded_map
 
 # --------------------------------------------------------------------------- #
 # 0. Product layout & units
@@ -302,11 +303,19 @@ def _read_layer(src_path, points):
             raise
 
 
+def _tile_missing(exc):
+    """POLARIS has no file for a tile that it does not cover."""
+    return (getattr(getattr(exc, "response", None), "status_code", None) == 404
+            or "HTTP response code: 404" in str(exc))
+
+
 def _read_tile(tile, points, stat, cache_dir):
     """Yield (variable, depth index, cells or None) for every layer of a tile.
 
-    A tile has 66 layers; a few are read at the same time. None means that a layer
-    stayed unreadable after the retries.
+    A tile has 66 layers; a few are read at the same time. None means that POLARIS has
+    no such file. A layer that stays unreadable raises ``ProviderConnectivityError``:
+    its values must not be left out, because the profile would then get default or
+    estimated ones instead.
     """
     def read(layer):
         var, d = layer
@@ -315,15 +324,16 @@ def _read_tile(tile, points, stat, cache_dir):
             try:
                 return var, d, _read_layer(_tile_source(var, stat, _DEPTH_LABELS[d], tile, cache_dir), points)
             except Exception as exc:
+                if _tile_missing(exc):
+                    return var, d, None
                 if attempt == retries - 1:
-                    warnings.warn(f"POLARIS read failed after {retries} attempts {var}/{stat}/{_DEPTH_LABELS[d]}/{tile}: {exc}")
-                else:
-                    time.sleep(min(2**attempt, 4))
-        return var, d, None
+                    raise ProviderConnectivityError(
+                        f"POLARIS transport/raster read failed after {retries} attempts: connection to "
+                        f"{var}/{stat}/{_DEPTH_LABELS[d]}/{tile}: {exc}") from exc
+                time.sleep(min(2**attempt, 4))
 
     layers = [(var, d) for var in _VARS for d in range(len(_DEPTH_LABELS))]
-    with ThreadPoolExecutor(max_workers=_polaris_positive_option('POLARIS_CONNECTIONS', 4)) as pool:
-        yield from pool.map(read, layers)
+    yield from bounded_map(read, layers, _polaris_positive_option('POLARIS_CONNECTIONS', 4))
 
 
 def _layer_records(ids, var, d, cells):
@@ -332,8 +342,8 @@ def _layer_records(ids, var, d, cells):
         "ID": pid, "prop": var,
         "depth_bottom": _DEPTH_BOTTOMS[d],
         "depth_center": _DEPTH_CENTERS[d],
-        "value": float("nan") if cell is None or np.ma.is_masked(cell[0]) else _backtransform(var, float(cell[0])),
-    } for pid, cell in zip(ids, cells)]
+        "value": float("nan") if np.ma.is_masked(cell[0]) else _backtransform(var, float(cell[0])),
+    } for pid, cell in zip(ids, cells or [[np.ma.masked]] * len(ids))]
 
 
 def _fetch_polaris(gridfile, id_col: str, stat: str,
@@ -359,16 +369,21 @@ def _fetch_polaris(gridfile, id_col: str, stat: str,
     for i, (la, lo) in enumerate(zip(lats, lons)):
         tiles.setdefault(_polaris_tile(la, lo), []).append(i)
 
-    records = []
     retryable_ids = set()
-    for tile, idxs in tiles.items():
-        pts = [(float(lons[i]), float(lats[i])) for i in idxs]
-        for var, d, cells in _read_tile(tile, pts, stat, cache_dir):
-            if cells is None:
-                retryable_ids.update(str(ids[k]) for k in idxs)
-            else:
-                records.extend(_layer_records([ids[k] for k in idxs], var, d, cells))
-    result = pd.DataFrame(records)
+
+    def read_tiles(tiles, point):
+        records = []
+        for tile, idxs in tiles.items():
+            tile_ids = [ids[i] for i in idxs]
+            try:
+                records += [record for var, d, cells in _read_tile(tile, [point(i) for i in idxs], stat, cache_dir)
+                            for record in _layer_records(tile_ids, var, d, cells)]
+            except ProviderConnectivityError as exc:
+                warnings.warn(str(exc))
+                retryable_ids.update(map(str, tile_ids))
+        return records
+
+    result = pd.DataFrame(read_tiles(tiles, lambda i: (float(lons[i]), float(lats[i]))))
     # Fallback (+1e-4 deg) for points within 1e-3 deg of an integer tile seam
     # that returned all-masked values from the primary tile.
     if not result.empty:
@@ -390,13 +405,7 @@ def _fetch_polaris(gridfile, id_col: str, stat: str,
             fy = float(lats[i]) + (1e-4 if abs(lats[i] - round(lats[i])) <= 1e-3 else 0.0)
             fb_coords[i] = (fx, fy)
             fb_tiles.setdefault(_polaris_tile(fy, fx), []).append(i)
-        fb_records = []
-        for tile, idxs in fb_tiles.items():
-            for var, d, cells in _read_tile(tile, [fb_coords[i] for i in idxs], stat, cache_dir):
-                if cells is None:
-                    retryable_ids.update(str(ids[k]) for k in idxs)
-                else:
-                    fb_records.extend(_layer_records([ids[k] for k in idxs], var, d, cells))
+        fb_records = read_tiles(fb_tiles, fb_coords.get)
         if fb_records:
             fb_df = pd.DataFrame(fb_records)
             filled_ids = set(fb_df.loc[fb_df["value"].notna(), "ID"])
@@ -412,6 +421,10 @@ def _fetch_polaris(gridfile, id_col: str, stat: str,
 # --------------------------------------------------------------------------- #
 # 4. Public entry point
 # --------------------------------------------------------------------------- #
+_UNAVAILABLE = ("POLARIS connection failed: layers stayed unreadable. "
+                "Run again to fetch the missing points.")
+
+
 def process_soils_polaris(
     gridfile,                 # GeoDataFrame with .geometry and an id column
     soilfile_csv_path: str,
@@ -442,6 +455,7 @@ def process_soils_polaris(
         If given, POLARIS tiles are downloaded here once and reused.
     """
     from .provider_cache import prepare_provider_output
+    from .spatial_fallback import record_provider_outcome, classify_provider_error
     prepare_provider_output(output_sol_dir, "process_soils_polaris")
     if stat not in ("p50", "mean", "mode", "p5", "p95"):
         raise ValueError(f"Unknown POLARIS statistic: {stat!r}")
@@ -464,14 +478,16 @@ def process_soils_polaris(
                 mapping_frames.append(pd.read_csv(soilfile_csv_path, dtype=str))
             except pd.errors.EmptyDataError:
                 pass
-        for tile in dict.fromkeys(tile_keys):
+        tiles, outages = list(dict.fromkeys(tile_keys)), 0
+        for number, tile in enumerate(tiles, start=1):
             subset = gridfile.iloc[[i for i, key in enumerate(tile_keys) if key == tile]].copy()
             fd, mapping = tempfile.mkstemp(prefix=".polaris-map-", dir=os.path.dirname(os.path.abspath(soilfile_csv_path)))
             os.close(fd); os.unlink(mapping)
             try:
                 process_soils_polaris(subset, mapping, output_sol_dir, id_col, stat, cache_dir)
+                outages = 0
             except Exception as exc:
-                from .spatial_fallback import record_provider_outcome, classify_provider_error
+                outages = outages + 1 if isinstance(exc, ProviderConnectivityError) else 0
                 for pid in subset[id_col].astype(str):
                     record_provider_outcome(output_sol_dir, pid, classify_provider_error(exc), exc)
                 warnings.warn(f"POLARIS tile {tile} failed; preserving completed tiles: {exc}")
@@ -486,19 +502,26 @@ def process_soils_polaris(
             if mapping_frames:
                 merged = pd.concat(mapping_frames, ignore_index=True).drop_duplicates(id_col, keep="last")
                 _publish_mapping(merged, soilfile_csv_path, output_sol_dir)
+            if outages == min(3, len(tiles)):    # the server is down; do not wait for every tile
+                for pid, key in zip(gridfile[id_col], tile_keys):
+                    if key in tiles[number:]:
+                        record_provider_outcome(output_sol_dir, pid, "retryable", "POLARIS server unavailable")
+                raise ProviderConnectivityError(_UNAVAILABLE)
         return
 
     long_df = _fetch_polaris(gridfile, id_col, stat, cache_dir)
-    from .spatial_fallback import record_provider_outcome
-    for pid in long_df.attrs.get("retryable_ids", set()):
+    retryable_ids = long_df.attrs.get("retryable_ids", set())
+    for pid in retryable_ids:
         record_provider_outcome(output_sol_dir, pid, "retryable", "POLARIS transport/raster read failed")
     if long_df.empty:
+        if retryable_ids:
+            raise ProviderConnectivityError(_UNAVAILABLE)
         raise RuntimeError("No POLARIS data extracted (coords outside CONUS, or "
                            "the Duke server is unreachable).")
 
-    wide = long_df.pivot_table(index=["ID", "depth_bottom", "depth_center"],
-                               columns="prop", values="value",
-                               aggfunc="first").reset_index()
+    layer = ["ID", "depth_bottom", "depth_center"]
+    wide = long_df.drop_duplicates(layer + ["prop"]).pivot(
+        index=layer, columns="prop", values="value").reset_index()
     for v in _VARS:
         if v not in wide.columns:
             wide[v] = np.nan
@@ -509,13 +532,16 @@ def process_soils_polaris(
         lambda s: s.notna().any()).any(axis=1)
     wide = wide[usable].reset_index(drop=True)
     skipped = sorted(input_ids - set(wide["ID"].unique()))
+    for pid in skipped:
+        if str(pid) not in retryable_ids:
+            record_provider_outcome(output_sol_dir, pid, "no_data", "POLARIS has no texture at this location")
     if skipped:
         print(f"  [warn] {len(skipped)} point(s) had no POLARIS texture and were "
               f"skipped: {', '.join(map(str, skipped[:10]))}"
               + (" ..." if len(skipped) > 10 else ""))
     if wide.empty:
-        if long_df.attrs.get("retryable_ids"):
-            raise RuntimeError("POLARIS transport/raster read failed; retry required.")
+        if retryable_ids:
+            raise ProviderConnectivityError(_UNAVAILABLE)
         raise RuntimeError("No usable POLARIS data for any point.")
 
     # derived organic carbon (om already back-transformed to % by _backtransform)
@@ -550,6 +576,7 @@ def process_soils_polaris(
             print(f"SKIPPED: ID {uid} | {exc}")
             with open(log_path, "a", encoding="utf-8") as lf:
                 lf.write(f"ID: {uid} | Error: {exc}\n")
+            record_provider_outcome(output_sol_dir, uid, "no_data", exc)
             errors += 1
 
     _publish_mapping(pd.DataFrame({id_col: successful_ids, "SOIL_ID": successful_ids}), soilfile_csv_path, output_sol_dir)

@@ -84,7 +84,7 @@ def classify_provider_error(error):
     text = str(error)
     if provider_transient(error):
         return "retryable"
-    if re.search(r"outside .*?(spatial coverage|grid|extent)|outside (coverage|bounds)|no usable soil data for any point \(all coordinates returned null\)|no usable POLARIS data for any point|no soil|no layers|no.?data|fully masked|all.*?masked", text, re.I):
+    if re.search(r"outside .*?(spatial coverage|grid|extent)|outside (coverage|bounds)|no usable soil data for any point \(all coordinates returned null\)|no usable POLARIS data for any point|no soil|no layers|missing soil predictor|no.?data|fully masked|all.*?masked", text, re.I):
         return "no_data"
     return "retryable"
 

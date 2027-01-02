@@ -6,6 +6,17 @@
   NA_character_
 }
 
+# Organic carbon (%) of one cell; NA, which skips the point, unless defaults are enabled.
+.hihydro_organic_carbon <- function(om)
+  tryCatch(soil_predictor(om / 1.724, 1.0, "soc_pct"), error = function(e) NA_real_)
+
+.hihydro_water_limits <- function(df) {
+  df <- soil_supplied_frame(df, "HiHydroSoil v2.0")
+  df$bdod <- (1 - df$SSAT) * 2.65
+  if (any(df$SLLL < 0 | df$SSAT > 1)) stop("Invalid HiHydroSoil water fractions after scaling")
+  df
+}
+
 process_soils_hihydrosoil <- function(grid_points, hihydrosoil_raster_dir,
                                       output_csv_path, output_sol_dir,
                                       id_col = "ID", lat_col = "LAT",
@@ -40,18 +51,14 @@ process_soils_hihydrosoil <- function(grid_points, hihydrosoil_raster_dir,
         depth_bottom = d$bottom, depth_center = d$center,
         sand = sa, clay = cl, silt = si,
         bdod = ifelse(is.finite(ssat[i]), (1 - ssat[i]) * 2.65, NA_real_),
-        soc_pct = soil_predictor(om[i] / 1.724, 1.0, "soc_pct"),
+        soc_pct = .hihydro_organic_carbon(om[i]),
         dul_source = sdul_path,
         cfvo = 0, SLLL = slll[i], SDUL = sdul[i], SSAT = ssat[i],
         # ksat already scaled to cm/day; DSSAT SSKS is cm/h (/24).
         SSKS = ifelse(is.finite(ksat[i]), ksat[i] / 24.0, NA_real_))
     }
   }
-  df <- soil_complete_profiles(do.call(rbind, rows), SOIL_RASTER_DEPTHS$bottom,
-    c("sand", "clay", "bdod", "soc_pct", "SLLL", "SDUL", "SSAT"), "HiHydroSoil")
-  df <- soil_supplied_frame(df, "HiHydroSoil v2.0")
-  df$bdod <- (1 - df$SSAT) * 2.65
-  if (any(df$SLLL < 0 | df$SSAT > 1)) stop("Invalid HiHydroSoil water fractions after scaling")
-  soil_write_profiles(df, output_sol_dir, "HiHydroSoil v2.0", "local hydraulic rasters")
-  soil_write_mapping(unique(df$ID), output_csv_path)
+  soil_publish_profiles(do.call(rbind, rows), .hihydro_water_limits, output_sol_dir, output_csv_path,
+                        "HiHydroSoil", "HiHydroSoil v2.0", "local hydraulic rasters", SOIL_RASTER_DEPTHS$bottom,
+                        c("sand", "clay", "bdod", "soc_pct", "SLLL", "SDUL", "SSAT"))
 }

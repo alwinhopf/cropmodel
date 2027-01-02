@@ -131,11 +131,11 @@ polaris_retries <- function() {
   x <- suppressWarnings(as.integer(Sys.getenv("POLARIS_RETRIES", "3")))
   if (is.na(x) || x < 1L) 3L else x
 }
-polaris_progress_every <- function() {
-  x <- suppressWarnings(as.integer(Sys.getenv("POLARIS_PROGRESS_EVERY", "10")))
-  if (is.na(x) || x < 1L) 10L else x
+# A tile has 66 layers; a few are read at the same time.
+.polaris_connections <- function() {
+  x <- suppressWarnings(as.integer(Sys.getenv("POLARIS_CONNECTIONS", "4")))
+  if (is.na(x) || x < 1L) 4L else x
 }
-
 polaris_tile_source <- function(var, stat, depth_label, tile, cache_dir = NULL) {
   url <- sprintf("%s/%s/%s/%s/%s.tif", POLARIS_BASE, var, stat, depth_label, tile)
   if (is.null(cache_dir)) return(paste0("/vsicurl/", url))
@@ -149,18 +149,9 @@ polaris_tile_source <- function(var, stat, depth_label, tile, cache_dir = NULL) 
                        error = function(e) FALSE)
     if (!usable) unlink(local)
   }
-  if (!file.exists(local)) {
-    dir.create(dirname(local), recursive = TRUE, showWarnings = FALSE)
-    old_timeout <- getOption("timeout")
-    on.exit(options(timeout = old_timeout), add = TRUE)
-    options(timeout = polaris_timeout_sec())
-    tmp <- tempfile(".polaris-", tmpdir = dirname(local), fileext = ".tif")
-    on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
-    .provider_retry(function() utils::download.file(url, tmp, mode = "wb", quiet = TRUE))
-    r <- terra::rast(tmp)
-    terra::extract(r, 1)
-    if (!file.rename(tmp, local)) stop("Could not move downloaded POLARIS tile into cache: ", local)
-  }
+  if (!file.exists(local)) .download_file(url, local, attempts = polaris_retries(),
+    total_seconds = polaris_timeout_sec(),
+    valid = function(path) tryCatch({ terra::extract(terra::rast(path), 1); TRUE }, error = function(e) FALSE))
   local
 }
 
@@ -170,12 +161,6 @@ polaris_tile_source <- function(var, stat, depth_label, tile, cache_dir = NULL) 
 polaris_extract_values <- function(src, pts, n_expected, retries = polaris_retries()) {
   settings <- c(GDAL_HTTP_CONNECTTIMEOUT="10", GDAL_HTTP_TIMEOUT=as.character(polaris_timeout_sec()),
                 GDAL_HTTP_MAX_RETRY="0", GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR")
-  previous <- Sys.getenv(names(settings), unset=NA_character_)
-  on.exit({
-    Sys.unsetenv(names(previous)[is.na(previous)])
-    if (any(!is.na(previous))) do.call(Sys.setenv, as.list(previous[!is.na(previous)]))
-  }, add=TRUE)
-  do.call(Sys.setenv, as.list(settings))
   if (!startsWith(src,"/vsicurl/")) {
     guard <- filelock::lock(paste0(src,".lock"),timeout=240000)
     if(is.null(guard)) stop("Provider cache lock timed out")
@@ -183,22 +168,22 @@ polaris_extract_values <- function(src, pts, n_expected, retries = polaris_retri
   }
   last_error <- NULL
   for (attempt in seq_len(retries)) {
-    ans <- tryCatch({
-      r <- terra::rast(src)
+    ans <- tryCatch(.with_gdal_settings(settings, {
+      # A missing tile is told from an unreachable server by GDAL's warning.
+      r <- .stop_on_read_warning(terra::rast(src))
       sample_pts <- polaris_sample_points(r, pts)
       p <- terra::vect(data.frame(x = sample_pts[, 1], y = sample_pts[, 2]),
                        geom = c("x", "y"), crs = terra::crs(r))
-      z <- withCallingHandlers(terra::extract(r, p, ID = FALSE), warning = function(w) {
-        if (grepl("TIFF|IReadBlock|ReadEncodedStrip|read error", conditionMessage(w), ignore.case = TRUE))
-          stop(conditionMessage(w), call. = FALSE)
-      })
+      z <- .stop_on_read_warning(terra::extract(r, p, ID = FALSE))
       if (is.null(z) || ncol(z) < 1L) stop("terra::extract returned no value column")
       vals <- as.numeric(z[[1]])
       if (length(vals) != n_expected)
         stop(sprintf("terra::extract returned %d values for %d points", length(vals), n_expected))
       vals
-    }, error = function(e) { last_error <<- e; NULL })
+    }), error = function(e) { last_error <<- e; NULL })
     if (!is.null(ans)) return(ans)
+    if (startsWith(src, "/vsicurl/") && .polaris_tile_missing(last_error))
+      return(structure(rep(NA_real_, n_expected), no_tile = TRUE))
     if (!startsWith(src, "/vsicurl/") && file.exists(src)) {
       # Only a verified raster read failure invalidates a local tile.
       unlink(src)
@@ -211,6 +196,45 @@ polaris_extract_values <- function(src, pts, n_expected, retries = polaris_retri
   structure(rep(NA_real_, n_expected), retryable = TRUE)
 }
 
+# POLARIS has no file for a tile that it does not cover.
+.polaris_tile_missing <- function(error)
+  inherits(error, "dssat_file_missing") || grepl("HTTP response code: 404", conditionMessage(error), fixed = TRUE)
+
+# Values of every layer of a tile in long format. A tile that does not exist has missing
+# values. A layer that stays unreadable raises the connectivity error: its values must not
+# be left out, because the profile would then get default or estimated ones instead.
+.polaris_read_tile <- function(tile, ids, pts, stat, cache_dir) {
+  layers <- split(expand.grid(d = seq_along(.polaris_dlabel), var = .polaris_vars, stringsAsFactors = FALSE),
+                  seq_len(length(.polaris_dlabel) * length(.polaris_vars)))
+  read_layer <- function(layer) {
+    failure <- "unreadable"
+    values <- tryCatch({
+      for (attempt in 1:2) {    # a cached tile that turns out to be broken is fetched once more
+        src <- polaris_tile_source(layer$var, stat, .polaris_dlabel[layer$d], tile, cache_dir)
+        values <- withCallingHandlers(polaris_extract_values(src, pts, length(ids)), warning = function(w) {
+          failure <<- conditionMessage(w)
+          invokeRestart("muffleWarning")
+        })
+        if (startsWith(src, "/vsicurl/") || file.exists(src)) break
+      }
+      values
+    }, error = function(e) {
+      failure <<- conditionMessage(e)
+      structure(rep(NA_real_, length(ids)), retryable = !.polaris_tile_missing(e))
+    })
+    if (isTRUE(attr(values, "retryable"))) stop(structure(class = c("dssat_connectivity_error", "error", "condition"),
+      list(call = NULL, message = sprintf("POLARIS transport/raster read failed: connection to %s/%s/%s: %s",
+                                          layer$var, .polaris_dlabel[layer$d], tile, failure))))
+    data.frame(ID = ids, prop = layer$var,
+               depth_bottom = .polaris_dbot[layer$d], depth_center = .polaris_dctr[layer$d],
+               value = vapply(as.numeric(values), function(v) polaris_backtransform(layer$var, v), numeric(1)),
+               stringsAsFactors = FALSE)
+  }
+  cached <- !is.null(cache_dir) && all(file.exists(file.path(
+    cache_dir, rep(.polaris_vars, each = length(.polaris_dlabel)), stat, .polaris_dlabel, paste0(tile, ".tif"))))
+  do.call(rbind, .provider_map(layers, read_layer, if (cached) 1L else .polaris_connections()))
+}
+
 fetch_polaris <- function(gridfile, id_col, stat, cache_dir = NULL) {
   if (!requireNamespace("terra", quietly = TRUE)) stop("terra is required for POLARIS extraction.")
   gdf <- sf::st_transform(gridfile, 4326)
@@ -219,55 +243,25 @@ fetch_polaris <- function(gridfile, id_col, stat, cache_dir = NULL) {
   ids <- gridfile[[id_col]]
   tile_key <- mapply(polaris_tile, lats, lons)
   tiles <- unique(tile_key)
-  total <- length(tiles) * length(.polaris_vars) * length(.polaris_dlabel)
-  done <- 0L
-
-  old_gdal_timeout <- Sys.getenv("GDAL_HTTP_TIMEOUT", unset = NA_character_)
-  old_gdal_retry <- Sys.getenv("GDAL_HTTP_MAX_RETRY", unset = NA_character_)
-  on.exit({
-    if (is.na(old_gdal_timeout)) Sys.unsetenv("GDAL_HTTP_TIMEOUT") else Sys.setenv(GDAL_HTTP_TIMEOUT = old_gdal_timeout)
-    if (is.na(old_gdal_retry)) Sys.unsetenv("GDAL_HTTP_MAX_RETRY") else Sys.setenv(GDAL_HTTP_MAX_RETRY = old_gdal_retry)
-  }, add = TRUE)
-  Sys.setenv(GDAL_HTTP_TIMEOUT = as.character(polaris_timeout_sec()), GDAL_HTTP_MAX_RETRY = "1")
-
-  message(sprintf("POLARIS: %d point(s), %d tile(s), %d remote raster read(s); timeout=%ss, retries=%d",
-                  length(ids), length(tiles), total, polaris_timeout_sec(), polaris_retries()))
-  out <- vector("list", total)
-  out_i <- 0L
+  message(sprintf("POLARIS: %d point(s), %d tile(s), %d raster reads per tile; timeout=%ss, retries=%d",
+                  length(ids), length(tiles), length(.polaris_vars) * length(.polaris_dlabel),
+                  polaris_timeout_sec(), polaris_retries()))
+  out <- list()
   retryable_ids <- character()
+  read_tile <- function(tile, sel, lons, lats) tryCatch(
+    .polaris_read_tile(tile, ids[sel], cbind(lons, lats), stat, cache_dir),
+    dssat_connectivity_error = function(e) {
+      warning(conditionMessage(e), call. = FALSE)
+      retryable_ids <<- union(retryable_ids, as.character(ids[sel]))
+      NULL
+    })
   for (tile_i in seq_along(tiles)) {
-    tile <- tiles[[tile_i]]
-    sel <- which(tile_key == tile)
-    pts <- cbind(lons[sel], lats[sel])
-    message(sprintf("POLARIS tile %d/%d: %s (%d point%s)", tile_i, length(tiles), tile,
+    sel <- which(tile_key == tiles[[tile_i]])
+    message(sprintf("POLARIS tile %d/%d: %s (%d point%s)", tile_i, length(tiles), tiles[[tile_i]],
                     length(sel), if (length(sel) == 1L) "" else "s"))
-    for (var in .polaris_vars) {
-      for (d in seq_along(.polaris_dlabel)) {
-        vals <- tryCatch({
-          src <- polaris_tile_source(var, stat, .polaris_dlabel[d], tile, cache_dir)
-          ans <- polaris_extract_values(src, pts, length(sel))
-          if (!startsWith(src, "/vsicurl/") && !file.exists(src)) {
-            src <- polaris_tile_source(var, stat, .polaris_dlabel[d], tile, cache_dir)
-            ans <- polaris_extract_values(src, pts, length(sel))
-          }
-          ans
-        }, error = function(e) {
-          warning(sprintf("POLARIS transport/read failure %s/%s/%s: %s", var, .polaris_dlabel[d], tile, conditionMessage(e)), call. = FALSE)
-          structure(rep(NA_real_, length(sel)), retryable = TRUE)
-        })
-        if (isTRUE(attr(vals,"retryable"))) retryable_ids <- union(retryable_ids,as.character(ids[sel]))
-        vals <- vapply(vals, function(v) polaris_backtransform(var, v), numeric(1))
-        out_i <- out_i + 1L
-        out[[out_i]] <- data.frame(ID = ids[sel], prop = var,
-                                   depth_bottom = .polaris_dbot[d], depth_center = .polaris_dctr[d],
-                                   value = vals, stringsAsFactors = FALSE)
-        done <- done + 1L
-        if (done %% polaris_progress_every() == 0L || done == total)
-          message(sprintf("POLARIS progress: %d/%d raster reads (%.1f%%)", done, total, 100 * done / total))
-      }
-    }
+    out[[tile_i]] <- read_tile(tiles[[tile_i]], sel, lons[sel], lats[sel])
   }
-  result <- do.call(rbind, out[seq_len(out_i)])
+  result <- if (length(out)) do.call(rbind, out) else data.frame()
   # Fallback (+1e-4 deg) for points within 1e-3 deg of an integer tile seam
   # that returned all-NA values from the primary tile.
   if (!is.null(result) && nrow(result) > 0L) {
@@ -284,22 +278,7 @@ fetch_polaris <- function(gridfile, id_col, stat, cache_dir = NULL) {
         fb_out <- list()
         for (tile in unique(fb_tile_key)) {
           loc <- which(fb_tile_key == tile)
-          sel <- retry_idxs[loc]
-          pts <- cbind(fb_lons[loc], fb_lats[loc])
-          for (var in .polaris_vars) {
-            for (d in seq_along(.polaris_dlabel)) {
-              vals <- tryCatch({
-                src <- polaris_tile_source(var, stat, .polaris_dlabel[d], tile, cache_dir)
-                polaris_extract_values(src, pts, length(sel))
-              }, error = function(e) rep(NA_real_, length(sel)))
-              vals <- vapply(vals, function(v) polaris_backtransform(var, v), numeric(1))
-              fb_out[[length(fb_out) + 1L]] <- data.frame(
-                ID = ids[sel], prop = var,
-                depth_bottom = .polaris_dbot[d], depth_center = .polaris_dctr[d],
-                value = vals, stringsAsFactors = FALSE
-              )
-            }
-          }
+          fb_out[[tile]] <- read_tile(tile, retry_idxs[loc], fb_lons[loc], fb_lats[loc])
         }
         if (length(fb_out) > 0L) {
           fb_df <- do.call(rbind, fb_out)
@@ -316,6 +295,9 @@ fetch_polaris <- function(gridfile, id_col, stat, cache_dir = NULL) {
   result
 }
 
+.polaris_unavailable <- function() stop(structure(class = c("dssat_connectivity_error", "error", "condition"), list(
+  call = NULL, message = "POLARIS connection failed: layers stayed unreadable. Run again to fetch the missing points.")))
+
 process_soils_polaris <- function(gridfile, soilfile_csv_path, output_sol_dir,
                                   id_col, stat = "p50", cache_dir = NULL) {
   provider_prepare_output(output_sol_dir, "process_soils_polaris")
@@ -326,18 +308,28 @@ process_soils_polaris <- function(gridfile, soilfile_csv_path, output_sol_dir,
   tile_keys <- mapply(polaris_tile,cc[,2],cc[,1])
   if (length(unique(tile_keys)) > 1L) {
     mappings <- if(file.exists(soilfile_csv_path)) list(read.csv(soilfile_csv_path,colClasses="character")) else list()
-    for (tile in unique(tile_keys)) {
+    tiles <- unique(tile_keys); outages <- 0L
+    for (tile in tiles) {
       subset <- gridfile[tile_keys==tile,,drop=FALSE]
       mapping <- tempfile(".polaris-map-",tmpdir=dirname(soilfile_csv_path))
-      tryCatch(process_soils_polaris(subset,mapping,output_sol_dir,id_col,stat,cache_dir),error=function(e) {
+      outages <- outages + 1L
+      tryCatch({
+        process_soils_polaris(subset,mapping,output_sol_dir,id_col,stat,cache_dir)
+        outages <- 0L
+      },error=function(e) {
+        if (!inherits(e,"dssat_connectivity_error")) outages <<- 0L
         for(pid in as.character(subset[[id_col]])) record_provider_outcome(output_sol_dir,pid,classify_provider_error(e),conditionMessage(e))
         warning(sprintf("POLARIS tile %s failed; preserving completed tiles: %s",tile,conditionMessage(e)),call.=FALSE)
       })
       if(file.exists(mapping)) {mappings[[length(mappings)+1L]] <- read.csv(mapping,colClasses="character"); unlink(mapping)}
       if(length(mappings)) {
         merged <- dplyr::bind_rows(mappings); merged <- merged[!duplicated(merged$ID,fromLast=TRUE),,drop=FALSE]
-        stage <- tempfile(".mapping-",tmpdir=dirname(soilfile_csv_path))
         .polaris_publish_mapping(merged,soilfile_csv_path,output_sol_dir)
+      }
+      if (outages == min(3L, length(tiles))) {    # the server is down; do not wait for every tile
+        for (pid in as.character(gridfile[[id_col]][match(tile_keys,tiles) > match(tile,tiles)]))
+          record_provider_outcome(output_sol_dir,pid,"retryable","POLARIS server unavailable")
+        .polaris_unavailable()
       }
     }
     return(invisible(NULL))
@@ -345,16 +337,21 @@ process_soils_polaris <- function(gridfile, soilfile_csv_path, output_sol_dir,
   long_df <- fetch_polaris(gridfile, id_col, stat, cache_dir)
   for (pid in attr(long_df,"retryable_ids"))
     record_provider_outcome(output_sol_dir,pid,"retryable","POLARIS transport/raster read failed")
-  if (is.null(long_df) || nrow(long_df) == 0) stop("No POLARIS data extracted (coords outside CONUS, or server unreachable).")
+  if (is.null(long_df) || nrow(long_df) == 0) {
+    if (length(attr(long_df,"retryable_ids"))) .polaris_unavailable()
+    stop("No POLARIS data extracted (coords outside CONUS, or server unreachable).")
+  }
 
   wide <- as.data.frame(tidyr::pivot_wider(long_df,
     id_cols = c("ID", "depth_bottom", "depth_center"), names_from = "prop", values_from = "value",
     values_fn = function(x) x[1]))
   for (v in .polaris_vars) if (!v %in% names(wide)) wide[[v]] <- NA_real_
   usable_ids <- unique(wide$ID[!is.na(wide$sand) | !is.na(wide$clay)])
+  for (pid in setdiff(as.character(wide$ID), c(as.character(usable_ids), attr(long_df,"retryable_ids"))))
+    record_provider_outcome(output_sol_dir,pid,"no_data","POLARIS has no texture at this location")
   wide <- wide[wide$ID %in% usable_ids, , drop = FALSE]
   if (nrow(wide) == 0) {
-    if (length(attr(long_df,"retryable_ids"))) stop("POLARIS transport/raster read failed; retry required.")
+    if (length(attr(long_df,"retryable_ids"))) .polaris_unavailable()
     stop("No usable POLARIS data for any point.")
   }
 
@@ -382,7 +379,12 @@ process_soils_polaris <- function(gridfile, soilfile_csv_path, output_sol_dir,
       format_dssat_sol_file_polaris(subset_df, output_sol_dir, source_tag = stat)
       TRUE
     },
-                    error = function(e) { cat(sprintf("ID: %s | Error: %s\n", uid, conditionMessage(e)), file = log_path, append = TRUE); FALSE })
+                    error = function(e) {
+                      reason <- .soil_unusable(e)
+                      cat(sprintf("ID: %s | Error: %s\n", uid, reason), file = log_path, append = TRUE)
+                      record_provider_outcome(output_sol_dir, uid, "no_data", reason)
+                      FALSE
+                    })
     if (isTRUE(res)) { success <- success + 1; successful_ids <- c(successful_ids, as.character(uid)) } else errors <- errors + 1
   }
   .polaris_publish_mapping(data.frame(ID=successful_ids, SOIL_ID=successful_ids), soilfile_csv_path, output_sol_dir)

@@ -23,69 +23,78 @@
 # ==============================================================================
 
 
-# --- gNATSGO mukey at a WGS84 point via the SoilWeb WCS -----------------------
-# Returns list(ok, mukey, error). mukey = NA means "no map unit here" (water /
-# outside CONUS). Uses the same raw WCS request as Python; replaces the obsolete
-# mapfile used by some installed soilDB::mukey.wcs versions.
-.gnatsgo_wcs_raster <- function(x, y, buffer_m) {
-  url <- paste0("http://casoilresource.lawr.ucdavis.edu/cgi-bin/mapserv",
+# --- gNATSGO mukeys at WGS84 points via the SoilWeb WCS -----------------------
+# Uses the same raw WCS request as Python; replaces the obsolete mapfile used by
+# some installed soilDB::mukey.wcs versions. Points in the same 60 km tile of the
+# native 30 m grid share one request.
+.GNATSGO_ORIGIN <- c(x = -2356125, y = 3172575)            # upper-left corner, EPSG:5070
+.GNATSGO_SHAPE <- c(rows = 97053, cols = 153996)
+.GNATSGO_TILE_CELLS <- 2000
+
+.gnatsgo_wcs_raster <- function(xmin, xmax, ymin, ymax) {
+  url <- paste0("https://casoilresource.lawr.ucdavis.edu/cgi-bin/mapserv",
     "?map=/data1/website/wcs/mukey-grids.map&SERVICE=WCS&VERSION=2.0.1&REQUEST=GetCoverage",
     "&COVERAGEID=gnatsgo&FORMAT=image/tiff&SUBSETTINGCRS=EPSG:5070",
-    "&SUBSET=x(",x-buffer_m,",",x+buffer_m,")",
-    "&SUBSET=y(",y-buffer_m,",",y+buffer_m,")",
+    sprintf("&SUBSET=x(%.0f,%.0f)&SUBSET=y(%.0f,%.0f)", xmin, xmax, ymin, ymax),
     "&RESOLUTION=x(30)&RESOLUTION=y(30)&GEOTIFF:COMPRESSION=DEFLATE")
   path <- tempfile(fileext=".tif")
   on.exit(unlink(path))
-  response <- httr::GET(url,httr::timeout(120),httr::write_disk(path,overwrite=TRUE))
+  response <- .http_get(url,httr::timeout(120),httr::write_disk(path,overwrite=TRUE))
   httr::stop_for_status(response)
   magic <- readBin(path,"raw",n=2)
   if (!identical(magic,charToRaw("II")) && !identical(magic,charToRaw("MM")))
     stop("gNATSGO WCS returned a non-raster response")
   r <- terra::rast(path)
-  terra::setValues(r,terra::values(r))  # Retain the tiny raster after temp cleanup.
+  terra::setValues(r,terra::values(r))  # Retain the raster after temp cleanup.
 }
 
-gnatsgo_mukey_at_point <- function(lat, lon, buffer_m = 45, max_retries = 3,
-                                   retry_delay_seconds = 5) {
-  if (!requireNamespace("terra", quietly = TRUE))
-    return(list(ok = FALSE, mukey = NA_character_, error = "package 'terra' not installed"))
-
-  pt5070 <- tryCatch(
-    sf::st_transform(sf::st_sfc(sf::st_point(c(lon, lat)), crs = 4326), 5070),
-    error = function(e) e)
-  if (inherits(pt5070, "error"))
-    return(list(ok = FALSE, mukey = NA_character_, error = sprintf("reprojection failed: %s", conditionMessage(pt5070))))
-  xy <- sf::st_coordinates(pt5070)
-  last_err <- NA_character_
+# Map unit key of each native cell (data frame with row and col, 0-based, of one tile) as
+# list(ok, mukey, error); mukey NA means "no map unit here".
+.gnatsgo_tile_mukeys <- function(cells, max_retries = 3, retry_delay_seconds = 5) {
+  top <- min(cells$row); left <- min(cells$col)
+  # The server answers a request for fewer than two cells a side with an error.
+  height <- max(max(cells$row) - top + 1, 2); width <- max(max(cells$col) - left + 1, 2)
+  x <- .GNATSGO_ORIGIN[["x"]] + left * 30; y <- .GNATSGO_ORIGIN[["y"]] - top * 30
   for (attempt in seq_len(max_retries)) {
-    r <- tryCatch(.gnatsgo_wcs_raster(xy[1], xy[2], buffer_m),
-                  error = function(e) e)
-    if (!inherits(r, "error")) {
-      # The raw WCS raster holds actual map-unit keys. Extract at the point.
-      extracted <- tryCatch({
-        if (!inherits(r, "SpatRaster") || terra::ncell(r) == 0L)
-          stop("WCS returned no raster")
-        values <- terra::extract(r, terra::vect(pt5070))
-        if (nrow(values) != 1L || ncol(values) < 2L) stop("Invalid WCS extraction shape")
-        values[1, 2]
-      }, error = function(e) e)
-      if (inherits(extracted, "error")) {
-        last_err <- paste("WCS extraction failed:", conditionMessage(extracted))
-        if (attempt < max_retries) Sys.sleep(retry_delay_seconds)
-        next
-      }
-      val <- extracted
-      mukey_chr <- if (is.na(val)) NA_character_ else as.character(val)
-      mukey <- suppressWarnings(as.integer(mukey_chr))
-      if (is.na(mukey) || mukey <= 0)
-        return(list(ok = TRUE, mukey = NA_character_, error = NA_character_))
-      return(list(ok = TRUE, mukey = as.character(mukey), error = NA_character_))
-    }
-    last_err <- trimws(conditionMessage(r))
+    values <- tryCatch({
+      r <- .gnatsgo_wcs_raster(x, x + width * 30, y - height * 30, y)
+      if (!inherits(r, "SpatRaster") || terra::nrow(r) != height || terra::ncol(r) != width)
+        stop("WCS extraction failed: WCS returned no raster of ", height, " x ", width, " cells")
+      terra::values(r, mat = FALSE)[(cells$row - top) * width + cells$col - left + 1]
+    }, error = function(e) e)
+    if (!inherits(values, "error")) break
     if (attempt < max_retries) Sys.sleep(retry_delay_seconds)
   }
-  list(ok = FALSE, mukey = NA_character_, error = last_err)
+  if (inherits(values, "error"))
+    return(rep(list(list(ok = FALSE, mukey = NA_character_, error = trimws(conditionMessage(values)))), nrow(cells)))
+  values[!is.finite(values) | values <= 0 | values >= 2147483647] <- NA
+  lapply(values, function(value) list(
+    ok = TRUE, mukey = if (is.na(value)) NA_character_ else sprintf("%.0f", value), error = NA_character_))
 }
+
+# list(ok, mukey, error) for the gNATSGO map unit at each point, in the given order.
+.gnatsgo_mukeys <- function(lats, lons, cl = NULL, ...) {
+  if (!requireNamespace("terra", quietly = TRUE))
+    return(rep(list(list(ok = FALSE, mukey = NA_character_, error = "package 'terra' not installed")), length(lats)))
+  points <- sf::st_as_sf(data.frame(x = lons, y = lats), coords = c("x", "y"), crs = 4326)
+  xy <- sf::st_coordinates(sf::st_transform(points, 5070))
+  cells <- data.frame(i = seq_along(lats), row = floor((.GNATSGO_ORIGIN[["y"]] - xy[, 2]) / 30),
+                      col = floor((xy[, 1] - .GNATSGO_ORIGIN[["x"]]) / 30))
+  # The server refuses requests beyond its grid; such points have no map unit either.
+  results <- rep(list(list(ok = TRUE, mukey = NA_character_, error = NA_character_)), length(lats))
+  cells <- cells[is.finite(cells$row) & is.finite(cells$col) & cells$row >= 0 & cells$col >= 0 &
+                   cells$row < .GNATSGO_SHAPE[["rows"]] & cells$col < .GNATSGO_SHAPE[["cols"]], ]
+  if (!nrow(cells)) return(results)
+  tiles <- unname(split(cells, paste(cells$row %/% .GNATSGO_TILE_CELLS, cells$col %/% .GNATSGO_TILE_CELLS)))
+  each_tile <- if (length(tiles) > 1L) function(...) pbapply::pblapply(..., cl = cl) else lapply
+  found <- each_tile(tiles, .gnatsgo_tile_mukeys, ...)
+  for (k in seq_along(tiles))    # NULL after a crashed worker: look up again
+    results[tiles[[k]]$i] <- if (is.list(found[[k]])) found[[k]] else list(NULL)
+  results
+}
+
+gnatsgo_mukey_at_point <- function(lat, lon, max_retries = 3, retry_delay_seconds = 5)
+  .gnatsgo_mukeys(lat, lon, max_retries = max_retries, retry_delay_seconds = retry_delay_seconds)[[1]]
 
 
 # --- DSSAT .SOL writer (gNATSGO-labelled; identical column layout to SSURGO) ---
@@ -142,14 +151,12 @@ format_dssat_soil_gnatsgo <- function(profile_data, output_dir) {
 }
 
 
-.gnatsgo_lookup <- function(row, lat_col, long_col) gnatsgo_mukey_at_point(row[[lat_col]], row[[long_col]])
-
-# Look up every mukey (one WCS request each), then batch the SDA tables. A single
+# Look up every mukey, then batch the SDA tables. A single
 # point keeps the plain per-point queries.
 .gnatsgo_prefetch <- function(rows, lat_col, long_col, cl = NULL) {
   if (length(rows) < 2L) return(rows)
-  lookups <- pbapply::pblapply(rows, .gnatsgo_lookup, lat_col = lat_col, long_col = long_col, cl = cl)
-  lookups <- lapply(lookups, function(x) if (is.list(x)) x)  # a crashed worker: look up again
+  column <- function(name) vapply(rows, function(row) as.numeric(row[[name]]), numeric(1))
+  lookups <- .gnatsgo_mukeys(column(lat_col), column(long_col), cl)
   found <- lapply(lookups, function(x) if (isTRUE(x$ok) && !is.na(x$mukey)) x$mukey)
   tables <- .sda_mapunit_tables(unlist(found), robust_SDA_query, cl)
   Map(function(row, lookup, mukey) {
@@ -304,7 +311,7 @@ process_soils_gnatsgo <- function(grid_points, output_dir_csv, output_dir_indivi
       helper_names <- helper_names[vapply(helper_names, function(nm) is.function(get(nm, envir=helper_env)), logical(1))]
       parallel::clusterExport(cl, helper_names, envir=helper_env)
     }
-    parallel::clusterExport(cl, varlist = c("process_point_wrapper", "gnatsgo_mukey_at_point",
+    parallel::clusterExport(cl, varlist = c("process_point_wrapper", "gnatsgo_mukey_at_point", ".GNATSGO_ORIGIN",
                                             ".saxton_rawls_ssks",
                                             "robust_SDA_query", "calculate_soil_properties", "soil_attribute_mean", "soil_validate_usda_profile",
                                             "format_dssat_soil_gnatsgo", "output_dir_individual",

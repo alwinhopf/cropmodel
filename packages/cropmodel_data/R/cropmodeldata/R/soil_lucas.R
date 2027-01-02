@@ -113,6 +113,24 @@ format_dssat_soil_lucas <- function(profile_data, output_dir) {
   soil_write_hydraulic_provenance(profile_data,destination,"lucas")
 }
 
+# DSSAT layers of one point from its nearest topsoil sample.
+.lucas_profile <- function(ID, lat, lon, rec) {
+  clay <- rec$clay; sand <- rec$sand
+  silt <- if (is.finite(rec$silt)) rec$silt else max(0, 100 - clay - sand)
+  om <- soil_predictor(rec$oc / 10 * 1.724, 1, "om_pct")
+  sr_init <- .lucas_saxton_rawls(sand, clay, om)
+  bd <- max(0.9, min(1.8, (1 - sr_init[["SSAT"]]) * 2.65))
+  sr <- .lucas_saxton_rawls(sand, clay, om, bd = bd)
+  rows <- lapply(list(c(0, 20), c(20, LUCAS_ROOTING_MAX_CM)), function(d) {
+    data.frame(ID = ID, latitude = lat, longitude = lon, depth_top = d[1], depth_bottom = d[2],
+               clay_pct = clay, sand_pct = sand, silt_pct = silt, om_pct = om, bulk_density = bd,
+               SLLL = sr[["SLLL"]], SDUL = sr[["SDUL"]], SSAT = sr[["SSAT"]],
+               SSKS = sr[["SSKS"]],
+               stringsAsFactors = FALSE)
+  })
+  soil_usda_hydraulics(do.call(rbind, rows))
+}
+
 process_soils_lucas <- function(grid_points, output_dir_csv, output_dir_individual, n_cores,
                                 id_col, lat_col, long_col, format_sql_func = NULL,
                                 lucas_csv = "", max_dist_km = 50, col_map = list()) {
@@ -149,23 +167,16 @@ process_soils_lucas <- function(grid_points, output_dir_csv, output_dir_individu
         reason = sprintf("no-coverage: nearest LUCAS sample is %.0f km away (> %.0f km; outside EU survey)", dist[k], max_dist_km))
       next
     }
-    rec <- lucas[k, ]
-    clay <- rec$clay; sand <- rec$sand
-    silt <- if (is.finite(rec$silt)) rec$silt else max(0, 100 - clay - sand)
-    om <- soil_predictor(rec$oc / 10 * 1.724, 1, "om_pct")
-    sr_init <- .lucas_saxton_rawls(sand, clay, om)
-    bd <- max(0.9, min(1.8, (1 - sr_init[["SSAT"]]) * 2.65))
-    sr <- .lucas_saxton_rawls(sand, clay, om, bd = bd)
-    rows <- lapply(list(c(0, 20), c(20, LUCAS_ROOTING_MAX_CM)), function(d) {
-      data.frame(ID = ID, latitude = lat, longitude = lon, depth_top = d[1], depth_bottom = d[2],
-                 clay_pct = clay, sand_pct = sand, silt_pct = silt, om_pct = om, bulk_density = bd,
-                 SLLL = sr[["SLLL"]], SDUL = sr[["SDUL"]], SSAT = sr[["SSAT"]],
-                 SSKS = sr[["SSKS"]],
-                 stringsAsFactors = FALSE)
-    })
-    profile_df <- do.call(rbind, rows)
-    profile_df <- soil_usda_hydraulics(profile_df)
-    format_dssat_soil_lucas(profile_df, output_dir_individual)
+    profile_df <- tryCatch({
+      df <- .lucas_profile(ID, lat, lon, lucas[k, ])
+      format_dssat_soil_lucas(df, output_dir_individual)
+      df
+    }, error = .soil_unusable)
+    if (is.character(profile_df)) {    # unusable sample; the other points go on
+      fails[[length(fails) + 1]] <- list(ID = ID, latitude = lat, longitude = lon,
+        reason = paste("invalid_data:", profile_df))
+      next
+    }
     results[[length(results) + 1]] <- profile_df
   }
 
@@ -177,10 +188,11 @@ process_soils_lucas <- function(grid_points, output_dir_csv, output_dir_individu
       latitude = vapply(fails, function(f) f$latitude, numeric(1)),
       longitude = vapply(fails, function(f) f$longitude, numeric(1)),
       reason = vapply(fails, function(f) f$reason, character(1)), stringsAsFactors = FALSE)
+    .soil_record_failures(output_dir_individual, fail_df)
     failure_log <- file.path(dirname(output_dir_csv),
         paste0(tools::file_path_sans_ext(basename(output_dir_csv)), "_download_failures.csv"))
     readr::write_csv(fail_df, failure_log)
-    message(sprintf("[LUCAS] %d of %d point(s) had no LUCAS sample within %.0f km. Details -> %s",
+    message(sprintf("[LUCAS] %d of %d point(s) had no usable LUCAS sample within %.0f km. Details -> %s",
                     nrow(fail_df), nrow(todo), max_dist_km, failure_log))
   }
   message("LUCAS Topsoil Processing Complete.")

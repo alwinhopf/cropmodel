@@ -35,10 +35,7 @@ process_soils_slga <- function(grid_points, slga_raster_dir, output_csv_path,
                             sand = sand, clay = clay, silt = silt,
                             bdod = bd, soc_pct = soc_pct, cfvo = 0)
   }
-  df <- soil_complete_profiles(do.call(rbind, rows), depth_specs$bottom,
-    c("sand", "clay", "bdod", "soc_pct"), "SLGA")
-  ids <- unique(df$ID)
-  df <- soil_add_physics(df)
-  soil_write_profiles(df, output_sol_dir, source_name, source_tag)
-  soil_write_mapping(ids, output_csv_path)
+  soil_publish_profiles(do.call(rbind, rows), soil_add_physics, output_sol_dir, output_csv_path,
+                        source_name, source_name, source_tag, depth_specs$bottom,
+                        c("sand", "clay", "bdod", "soc_pct"))
 }

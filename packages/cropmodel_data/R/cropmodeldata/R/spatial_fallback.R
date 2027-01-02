@@ -44,7 +44,7 @@ record_provider_outcome <- function(output_dir, point_id, status, reason = "") {
 classify_provider_error <- function(error) {
   text <- if (inherits(error, "condition")) conditionMessage(error) else as.character(error)
   if (grepl("connection|connect to|timeout|timed out|resolve host|429|50[234]|unreachable", text, ignore.case = TRUE)) return("retryable")
-  if (grepl("outside .*?(spatial coverage|grid|extent)|outside (coverage|bounds)|no usable soil data for any point \\(all coordinates returned null\\)|no usable POLARIS data for any point|no soil|no layers|no.?data|fully masked|all.*?masked", text, ignore.case = TRUE)) return("no_data")
+  if (grepl("outside .*?(spatial coverage|grid|extent)|outside (coverage|bounds)|no usable soil data for any point \\(all coordinates returned null\\)|no usable POLARIS data for any point|no soil|no layers|missing soil predictor|no.?data|fully masked|all.*?masked", text, ignore.case = TRUE)) return("no_data")
   "retryable"
 }
 

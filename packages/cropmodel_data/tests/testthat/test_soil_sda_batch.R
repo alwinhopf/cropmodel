@@ -71,7 +71,8 @@ sda_run <- function(provider, points, folder, fail = function(sql) FALSE, cores 
     robust_SDA_spatialQuery = function(point_sf, what, ...) as_list(spatial(point_sf, what)),
     robust_SDA_query_alderman = function(query, ...) answer(query),
     robust_SDA_spatialQuery_alderman = spatial,
-    gnatsgo_mukey_at_point = function(lat, lon, ...) list(ok = TRUE, mukey = sda_unit_at(lon), error = NA_character_),
+    .gnatsgo_mukeys = function(lats, lons, ...) lapply(lons, function(lon)
+      list(ok = TRUE, mukey = sda_unit_at(lon), error = NA_character_)),
     .package = "cropmodeldata")
   dir.create(folder, recursive = TRUE, showWarnings = FALSE)
   provider_function <- wrap(get(paste0("process_soils_", provider), asNamespace("cropmodeldata")))

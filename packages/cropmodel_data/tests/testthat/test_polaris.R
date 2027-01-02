@@ -66,22 +66,20 @@ test_that("POLARIS failed raster reads terminate and return NA", {
 })
 
 test_that("POLARIS timeout and retry environment settings are validated", {
-  old <- Sys.getenv(c("POLARIS_TIMEOUT_SEC", "POLARIS_RETRIES", "POLARIS_PROGRESS_EVERY"), unset = NA)
+  old <- Sys.getenv(c("POLARIS_TIMEOUT_SEC", "POLARIS_RETRIES"), unset = NA)
   on.exit({
     for (nm in names(old)) {
       if (is.na(old[[nm]])) Sys.unsetenv(nm) else do.call(Sys.setenv, setNames(list(old[[nm]]), nm))
     }
   }, add = TRUE)
 
-  Sys.setenv(POLARIS_TIMEOUT_SEC = "17", POLARIS_RETRIES = "2", POLARIS_PROGRESS_EVERY = "7")
+  Sys.setenv(POLARIS_TIMEOUT_SEC = "17", POLARIS_RETRIES = "2")
   expect_equal(cropmodeldata:::polaris_timeout_sec(), 17)
   expect_equal(cropmodeldata:::polaris_retries(), 2L)
-  expect_equal(cropmodeldata:::polaris_progress_every(), 7L)
 
-  Sys.setenv(POLARIS_TIMEOUT_SEC = "bad", POLARIS_RETRIES = "0", POLARIS_PROGRESS_EVERY = "-1")
+  Sys.setenv(POLARIS_TIMEOUT_SEC = "bad", POLARIS_RETRIES = "0")
   expect_equal(cropmodeldata:::polaris_timeout_sec(), 45)
   expect_equal(cropmodeldata:::polaris_retries(), 3L)
-  expect_equal(cropmodeldata:::polaris_progress_every(), 10L)
 })
 
 test_that("POLARIS DSSAT writer produces ordered water columns", {

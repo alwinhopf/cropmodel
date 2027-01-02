@@ -30,19 +30,40 @@ soil_sample_raster <- function(path, pts_vect, scale = 1) {
   vals * scale
 }
 
-soil_complete_profiles <- function(df, expected_depths, required, source_name) {
-  for (column in union(required, "depth_bottom"))
-    df[[column]] <- suppressWarnings(as.numeric(as.character(df[[column]])))
-  accepted <- character()
-  for (pid in unique(df$ID)) {
-    profile <- df[df$ID == pid, , drop = FALSE]
-    if (identical(sort(profile$depth_bottom, na.last = TRUE), sort(as.numeric(expected_depths))) &&
-        all(is.finite(as.matrix(profile[, required, drop = FALSE])))) {
-      accepted <- c(accepted, pid)
-    } else warning(source_name, " point ", pid, ": incomplete profile; missing required layers/properties")
-  }
-  if (!length(accepted)) stop("No complete ", source_name, " profiles; missing required layers/properties")
-  df[df$ID %in% accepted, , drop = FALSE]
+# Evaluate expr with GDAL settings that are put back afterwards.
+.with_gdal_settings <- function(settings, expr) {
+  old <- Sys.getenv(names(settings), unset = NA_character_, names = TRUE)
+  on.exit({
+    Sys.unsetenv(names(old)[is.na(old)])
+    if (any(!is.na(old))) do.call(Sys.setenv, as.list(old[!is.na(old)]))
+  })
+  do.call(Sys.setenv, as.list(settings))
+  expr
+}
+
+# GDAL reports an unreadable part of a file as a warning and returns missing values.
+.stop_on_read_warning <- function(expr) withCallingHandlers(expr, warning = function(w) {
+  if (grepl("HTTP|SSL|curl|failed|I/O|IReadBlock|TIFF|ReadEncodedStrip|read error|range downloading|connection|timed? ?out",
+            conditionMessage(w), ignore.case = TRUE)) stop(conditionMessage(w), call. = FALSE)
+})
+
+# Values of a GeoTIFF on a web server at points: a matrix with a column per band. A file
+# that stays unreadable raises the connectivity error, so that an outage never looks like
+# a place without soil data.
+soil_sample_remote <- function(url, pts_vect, bands = 1L, attempts = 4L, delay_seconds = 5) {
+  source <- paste0("/vsicurl/", url)
+  settings <- c(GDAL_DISABLE_READDIR_ON_OPEN = "EMPTY_DIR", GDAL_HTTP_CONNECTTIMEOUT = "30", GDAL_HTTP_TIMEOUT = "120")
+  .provider_retry(function() {
+    values <- tryCatch(.with_gdal_settings(settings, .stop_on_read_warning({
+      r <- terra::rast(source)[[seq_len(bands)]]
+      if (!nzchar(terra::crs(r))) stop("Soil raster has no CRS")
+      as.matrix(terra::extract(r, terra::project(pts_vect, terra::crs(r)), ID = FALSE))
+    })), error = function(e) {
+      settings[["CPL_VSIL_CURL_NON_CACHED"]] <<- source    # read it anew, not from GDAL's cache
+      stop("connection failed or file unreadable: ", url, ": ", conditionMessage(e), call. = FALSE)
+    })
+    unname(values)
+  }, attempts = attempts, delay_seconds = delay_seconds)
 }
 
 soil_texture_to_pct <- function(cls) {
@@ -62,11 +83,61 @@ soil_write_mapping <- function(ids, output_csv_path) {
   if (!file.rename(stage, output_csv_path)) stop("Soil mapping publication failed")
 }
 
-soil_write_profiles <- function(df, output_sol_dir, source_name, source_tag) {
-  for (uid in unique(df$ID)) {
+# Why the values of a point are unusable. An error of the disk is no property of the point.
+.soil_unusable <- function(error) {
+  if (grepl("cannot open|cannot publish|publication failed", conditionMessage(error), ignore.case = TRUE)) stop(error)
+  conditionMessage(error)
+}
+
+# on_error(pid, error) handles a profile that cannot be written; by default it stops the run.
+soil_write_profiles <- function(df, output_sol_dir, source_name, source_tag,
+                                on_error = function(pid, error) stop(error)) {
+  for (uid in unique(df$ID)) tryCatch(
     format_dssat_sol_file(df[df$ID == uid, , drop = FALSE], output_sol_dir,
-                          source_name = source_name, source_tag = source_tag)
+                          source_name = source_name, source_tag = source_tag),
+    error = function(e) on_error(uid, e))
+}
+
+# Write a .SOL file for every usable profile, and the mapping of those points. convert adds
+# the DSSAT water limits. A point with a missing horizon or unusable values is skipped and
+# recorded as "no data": it neither becomes a thinner soil nor stops the other points.
+# Stops only when no point is usable. Returns the written IDs.
+soil_publish_profiles <- function(df, convert, output_sol_dir, output_csv_path, label,
+                                  source_name, source_tag, expected_depths = NULL,
+                                  required = character()) {
+  for (column in union(required, "depth_bottom"))
+    df[[column]] <- suppressWarnings(as.numeric(as.character(df[[column]])))
+  df$ID <- as.character(df$ID)
+  sites <- split(df, factor(df$ID, unique(df$ID)))
+  complete <- vapply(sites, function(site) is.null(expected_depths) ||
+    (identical(sort(site$depth_bottom, na.last = TRUE), sort(as.numeric(expected_depths))) &&
+       all(is.finite(as.matrix(site[, required, drop = FALSE])))), logical(1))
+  skipped <- rep(list("incomplete profile; missing required layers/properties"), sum(!complete))
+  names(skipped) <- names(sites)[!complete]
+  incomplete <- length(skipped)
+  skip <- function(pid, error) skipped[[pid]] <<- .soil_unusable(error)
+  sites <- sites[complete]
+  if (length(sites)) {
+    # Together, because a transfer-function model is slow to start.
+    converted <- tryCatch(convert(do.call(rbind, unname(sites))), error = function(e) {
+      .soil_unusable(e)
+      do.call(rbind, unname(lapply(names(sites), function(pid)
+        tryCatch(convert(sites[[pid]]), error = function(e) { skip(pid, e); NULL }))))
+    })
+    if (!is.null(converted)) soil_write_profiles(converted, output_sol_dir, source_name, source_tag, on_error = skip)
   }
+  written <- setdiff(names(sites), names(skipped))
+  for (pid in names(skipped)) {
+    warning(label, " point ", pid, ": ", skipped[[pid]], call. = FALSE)
+    if (length(written) || length(skipped) == incomplete)    # otherwise the settings may be at fault
+      record_provider_outcome(output_sol_dir, pid, "no_data", skipped[[pid]])
+  }
+  if (!length(written) && length(skipped) == incomplete)
+    stop("No complete ", label, " profiles: no data for the required layers/properties")
+  if (!length(written))
+    stop("No usable ", label, " profiles; the last point failed with: ", skipped[[length(skipped)]])
+  soil_write_mapping(written, output_csv_path)
+  invisible(written)
 }
 
 soil_add_physics <- function(df) {

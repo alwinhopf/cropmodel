@@ -141,6 +141,8 @@ format_dssat_sol_file <- function(site_data, output_dir,
 # ==============================================================================
 #  3. INTERNAL: REST API WORKER (WITH ROBUST RETRY LOGIC)
 # ==============================================================================
+# Tidy data frame of one point (prop, depth_label, depth_bottom, depth_center, value), or NULL
+# when the service has no soil there. Stops when it gives no answer.
 fetch_soilgrids_rest <- function(lat, lon) {
   
   url <- .cropmodeldata_config_get(
@@ -168,68 +170,44 @@ fetch_soilgrids_rest <- function(lat, lon) {
     "soil.soilgrids_online.rest_polite_delay_seconds", 1
   )
   
-  result <- NULL
-  
-  for(attempt in 1:max_retries) {
-    tryCatch({
-      
-      # Standard polite delay before request
-      if (polite_delay > 0) Sys.sleep(polite_delay)
-      
-      response <- httr::GET(url, query = query_params)
-      status <- httr::status_code(response)
-      
-      # SUCCESS CASE
-      if (status == 200) {
-        content_json <- jsonlite::fromJSON(httr::content(response, "text", encoding = "UTF-8"))
-        layers_data <- content_json$properties$layers
-        
-        if(!is.null(layers_data) && length(layers_data) > 0) {
-          
-          parsed_list <- list()
-          
-          for(i in 1:nrow(layers_data)) {
-            prop_name <- layers_data$name[i]
-            depths_df <- layers_data$depths[[i]]
-            
-            for(j in 1:nrow(depths_df)) {
-              depth_label <- depths_df$label[j]
-              val <- depths_df$values$mean[j]
-              ranges <- as.numeric(unlist(stringr::str_extract_all(depth_label, "\\d+")))
-              
-              parsed_list[[length(parsed_list)+1]] <- data.frame(
-                prop = prop_name,
-                depth_label = depth_label,
-                depth_bottom = ranges[2],
-                depth_center = (ranges[1] + ranges[2]) / 2,
-                value = val
-              )
-            }
-          }
-          result <- dplyr::bind_rows(parsed_list)
-          break # Exit retry loop on success
-        }
-        
-        # RATE LIMIT CASE (429) or SERVER ERROR (503/504)
-      } else if (status %in% c(429, 503, 504)) {
-        wait_time <- base_wait_time * (2 ^ (attempt - 1)) # Exponential: 2, 4, 8, 16s...
-        message(sprintf("Rate limit hit (Status %d). Retrying in %d seconds...", status, wait_time))
-        Sys.sleep(wait_time)
-        
-        # FATAL ERROR CASE (404, 400, etc)
-      } else {
-        warning(paste("REST API Fatal Error:", status))
-        break # Do not retry fatal errors
-      }
-      
-    }, error = function(e) {
-      warning(paste("REST Fetch Failed (Network/R Error):", e$message))
-      # You might choose to retry here or break depending on preference
-      Sys.sleep(2)
-    })
+  problem <- "no attempt made"
+  for (attempt in seq_len(max_retries)) {
+    if (attempt > 1L) {
+      wait_time <- min(base_wait_time * 2^(attempt - 2), 60)
+      message(sprintf("SoilGrids REST: %s. Retrying in %.0f seconds...", problem, wait_time))
+      Sys.sleep(wait_time)
+    }
+    if (polite_delay > 0) Sys.sleep(polite_delay)
+    response <- tryCatch(.http_get(url, query = query_params, httr::timeout(90)), error = function(e) e)
+    if (inherits(response, "error")) {
+      if (!.provider_transient(response)) stop(response)
+      problem <- conditionMessage(response)
+      next
+    }
+    status <- httr::status_code(response)
+    if (status %in% c(408L, 429L) || status >= 500L) {
+      problem <- paste("HTTP", status)
+      next
+    }
+    if (status != 200L) stop("SoilGrids REST refused the request: HTTP ", status, call. = FALSE)
+    layers <- tryCatch(jsonlite::fromJSON(httr::content(response, "text", encoding = "UTF-8"))$properties$layers,
+                       error = function(e) e)
+    if (inherits(layers, "error")) {
+      problem <- conditionMessage(layers)
+      next
+    }
+    if (is.null(layers) || !length(layers)) return(NULL)
+    return(dplyr::bind_rows(lapply(seq_len(nrow(layers)), function(i) {
+      depths <- layers$depths[[i]]
+      ranges <- lapply(stringr::str_extract_all(depths$label, "\\d+"), as.numeric)
+      value <- depths$values$mean
+      data.frame(prop = layers$name[i], depth_label = depths$label,
+                 depth_bottom = vapply(ranges, `[`, numeric(1), 2L),
+                 depth_center = vapply(ranges, function(r) (r[1] + r[2]) / 2, numeric(1)),
+                 value = if (is.null(value)) NA_real_ else value)
+    })))
   }
-  
-  return(result)
+  stop("SoilGrids REST service unavailable after ", max_retries, " attempts (connection): ", problem, call. = FALSE)
 }
 
 # ==============================================================================
@@ -383,7 +361,8 @@ process_soils_soilgrids_online <- function(gridfile, soilfile_csv_path, output_s
     if (isTRUE(use_rest_api)) stop("Local SoilGrids cache cannot be combined with REST mode")
     use_rest <- FALSE
   }
-  message(sprintf("--- Starting SoilGrids Extraction (Mode: %s) ---", if (nzchar(cache_dir)) "LOCAL" else ifelse(use_rest, "REST API", "VRT")))
+  mode <- if (nzchar(cache_dir)) "LOCAL" else if (use_rest) "REST API" else "VRT"
+  message(sprintf("--- Starting SoilGrids Extraction (Mode: %s) ---", mode))
   
   if (!inherits(gridfile, "sf")) stop("gridfile must be an sf object")
   
@@ -397,20 +376,32 @@ process_soils_soilgrids_online <- function(gridfile, soilfile_csv_path, output_s
   
   # --- BRANCH: REST API (Fetch Loop) ---
   if (use_rest) {
-    results_list <- list()
+    results_list <- list(); failed <- list()
     n_points <- nrow(grid_wgs84)
     
-    for(i in 1:n_points) {
+    for(i in seq_len(n_points)) {
       if(i %% 10 == 0) message(sprintf("Processed %d / %d points...", i, n_points))
       
-      pid <- grid_wgs84[[id_col]][i]
-      # Using the robust fetch function (ensure you updated Part 1/3 previously!)
-      res <- fetch_soilgrids_rest(grid_wgs84$lat_wgs84[i], grid_wgs84$lon_wgs84[i])
-      
-      if(!is.null(res)) {
-        res$ID <- pid
-        results_list[[i]] <- res
+      pid <- as.character(grid_wgs84[[id_col]][i])
+      if (length(failed) >= 3L && !length(results_list)) {
+        failed[[pid]] <- last_error    # the service is down; do not wait for every point
+        next
       }
+      res <- tryCatch(fetch_soilgrids_rest(grid_wgs84$lat_wgs84[i], grid_wgs84$lon_wgs84[i]), error = function(e) e)
+      if (inherits(res, "error")) {
+        failed[[pid]] <- last_error <- conditionMessage(res)
+        warning(sprintf("SoilGrids point %s failed: %s", pid, last_error), call. = FALSE)
+      } else if (is.null(res)) {
+        record_provider_outcome(output_sol_dir, pid, "no_data", "SoilGrids returned no soil layers")
+      } else {
+        res$ID <- grid_wgs84[[id_col]][i]
+        results_list[[pid]] <- res
+      }
+    }
+    for (pid in names(failed)) record_provider_outcome(output_sol_dir, pid, "retryable", failed[[pid]])
+    if (length(failed)) {
+      message(sprintf("%d of %d points got no answer; run again to fetch them.", length(failed), n_points))
+      if (!length(results_list)) stop(last_error, call. = FALSE)
     }
     full_df <- dplyr::bind_rows(results_list)
     
@@ -429,6 +420,8 @@ process_soils_soilgrids_online <- function(gridfile, soilfile_csv_path, output_s
   
   wide_df <- full_df %>%
     tidyr::pivot_wider(names_from = prop, values_from = value)
+  
+  for (prop in setdiff(c("clay", "sand", "silt", "soc", "bdod", "cfvo"), names(wide_df))) wide_df[[prop]] <- NA_real_
   
   # Conversion & Physics
   processed_df <- wide_df %>%
@@ -465,28 +458,38 @@ process_soils_soilgrids_online <- function(gridfile, soilfile_csv_path, output_s
   
   success_count <- 0
   written_ids <- character()
-  error_count <- 0
+  error_count <- incomplete_count <- 0
   
   for(uid in unique_ids) {
     site_sub <- final_df %>% dplyr::filter(ID == uid)
     
     # THE SAFE BLOCK
     tryCatch({
-      if (!identical(sort(as.numeric(site_sub$depth_bottom)), c(5,15,30,60,100,200)))
-        stop("Incomplete SoilGrids profile; no missing horizons are invented")
+      required <- c("sand", "clay", "bdod", "soc_pct")
+      gaps <- is.na(as.matrix(site_sub[, required]))
+      if (!identical(sort(as.numeric(site_sub$depth_bottom)), c(5,15,30,60,100,200)) || any(gaps)) {
+        incomplete_count <<- incomplete_count + 1
+        missing <- sprintf("%s at %g cm", required[col(gaps)[gaps]], site_sub$depth_bottom[row(gaps)[gaps]])
+        stop("Incomplete SoilGrids profile; no missing horizons are invented. Missing: ",
+             if (length(missing)) paste(missing, collapse = ", ") else "whole layers")
+      }
       site_sub <- soil_resolve_frame(site_sub)
-      format_dssat_sol_file(site_sub, output_sol_dir)
+      format_dssat_sol_file(site_sub, output_sol_dir, source_tag = mode)
       written_ids <- c(written_ids, as.character(uid))
       success_count <- success_count + 1
     }, error = function(e) {
       # Log the error, but DO NOT STOP the loop
-      error_msg <- sprintf("ID: %s | Error: %s", uid, e$message)
+      reason <- .soil_unusable(e)
+      record_provider_outcome(output_sol_dir, uid, "no_data", reason)
+      error_msg <- sprintf("ID: %s | Error: %s", uid, reason)
       cat(paste0(error_msg, "\n"), file = log_file_path, append = TRUE)
       message(paste("SKIPPED:", error_msg))
       error_count <<- error_count + 1
     })
   }
   
+  if (!length(written_ids) && error_count == incomplete_count)
+    stop("No complete SoilGrids profiles: no data in required layers; see soil_processing_errors.log")
   if (!length(written_ids)) stop("No complete SoilGrids profiles were published; see soil_processing_errors.log")
   mapping <- data.frame(ID = written_ids, SOIL_ID = written_ids)
   names(mapping)[1] <- id_col
