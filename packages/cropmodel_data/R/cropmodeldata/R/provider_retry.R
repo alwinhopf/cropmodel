@@ -26,3 +26,38 @@
     sleep(wait)
   }
 }
+
+# Run job(item) for each item on up to n_cores worker processes; results keep the order
+# of the items. After an outage no further item is started, and the connectivity error is
+# raised as such: foreach would try every item first and then raise a plain error.
+.provider_map <- function(items, job, n_cores = 1L) {
+  n_cores <- suppressWarnings(as.integer(n_cores))
+  if (length(n_cores) != 1L || is.na(n_cores) || n_cores < 1L) stop("n_cores must be a positive integer.")
+  n_cores <- min(n_cores, length(items))
+  # One core stays in this process: no worker startup, and local mocks stay visible.
+  if (n_cores <= 1L) return(lapply(items, job))
+  failed <- tempfile("provider-failed-")
+  cl <- parallel::makeCluster(n_cores)
+  on.exit({ try(parallel::stopCluster(cl), silent = TRUE); unlink(failed) })
+  parallel::clusterCall(cl, .provider_worker_setup, job, failed)
+  results <- parallel::clusterApplyLB(cl, items, .provider_worker_run)
+  errors <- Filter(function(result) inherits(result, "error"), results)
+  outage <- Filter(function(error) inherits(error, "dssat_connectivity_error"), errors)
+  if (length(errors)) stop(c(outage, errors)[[1]])
+  results
+}
+
+# The job travels to each worker once instead of with every item.
+.provider_worker <- new.env(parent = emptyenv())
+.provider_worker_setup <- function(job, failed) {
+  .provider_worker$job <- job
+  .provider_worker$failed <- failed
+  NULL
+}
+.provider_worker_run <- function(item) {
+  if (file.exists(.provider_worker$failed)) return(NULL)
+  tryCatch(.provider_worker$job(item), error = function(e) {
+    file.create(.provider_worker$failed)
+    e
+  })
+}

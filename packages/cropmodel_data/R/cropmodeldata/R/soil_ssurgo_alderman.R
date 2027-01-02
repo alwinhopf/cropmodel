@@ -283,7 +283,8 @@ get_point_component_table <- function(point_sf, point_id = NULL, log_file = NULL
   mukeys <- prefetched$mukeys
   batched <- !is.null(mukeys)
   if (!batched) {
-    spatial_hit <- robust_SDA_spatialQuery_alderman(point_sf, what = 'mukey')
+    # soilDB's spatial query knows the SSURGO map only.
+    spatial_hit <- if (STATSGO) NULL else robust_SDA_spatialQuery_alderman(point_sf, what = 'mukey')
     mukeys <- character(0)
     if (!is.null(spatial_hit) && 'mukey' %in% names(spatial_hit)) {
       mukeys <- unique(na.omit(as.character(spatial_hit$mukey)))
@@ -298,7 +299,7 @@ get_point_component_table <- function(point_sf, point_id = NULL, log_file = NULL
   }
 
   if (length(mukeys) == 0 && !batched) {
-    soil_helper_log(log_file, "WARN", "SSURGO_COMPONENTS",
+    if (!STATSGO) soil_helper_log(log_file, "WARN", "SSURGO_COMPONENTS",
                     "Spatial query returned no mukey; trying WKT intersection fallback",
                     point_id = point_id)
     wkt <- sf::st_as_text(sf::st_geometry(point_sf))
@@ -306,14 +307,14 @@ get_point_component_table <- function(point_sf, point_id = NULL, log_file = NULL
       "SELECT DISTINCT mu.mukey AS mukey ",
       "FROM mapunit mu ",
       "INNER JOIN legend lgd ON mu.lkey = lgd.lkey ",
-      "WHERE mu.mukey IN (SELECT * FROM SDA_Get_Mukey_from_intersection_with_WktWgs84('", wkt, "')) ",
+      "WHERE mu.mukey IN (", .sda_point_mukey_sql(wkt, ssurgo = !STATSGO, statsgo = STATSGO), ") ",
       "AND ", if (STATSGO) "lgd.areaname = 'United States'" else "lgd.areaname != 'United States'"
     )
     mukey_out <- robust_SDA_query_alderman(mukey_query)
     if (!is.null(mukey_out) && nrow(mukey_out) > 0 && 'mukey' %in% names(mukey_out)) {
       mukeys <- unique(na.omit(as.character(mukey_out$mukey)))
       soil_helper_log(log_file, "INFO", "SSURGO_COMPONENTS",
-                      sprintf("WKT fallback returned %d mukey(s): %s",
+                      sprintf("WKT intersection returned %d mukey(s): %s",
                               length(mukeys), paste(head(mukeys, 5), collapse = ", ")),
                       point_id = point_id)
     }
@@ -813,7 +814,9 @@ build_simple_fallback_profile <- function(point_sf, point_id, lat, lon, comp_tbl
   mukeys <- prefetched$mukeys
   batched <- !is.null(mukeys)  # the batched point lookup returns SSURGO units only
   if (!batched) {
-    spatial_hit <- robust_SDA_spatialQuery_alderman(point_sf, what = 'mukey')
+    spatial_hit <- if (STATSGO) {
+      robust_SDA_query_alderman(.sda_point_mukey_sql(sf::st_as_text(sf::st_geometry(point_sf)), ssurgo = FALSE, statsgo = TRUE))
+    } else robust_SDA_spatialQuery_alderman(point_sf, what = 'mukey')
     mukeys <- if (!is.null(spatial_hit) && 'mukey' %in% names(spatial_hit)) unique(na.omit(as.character(spatial_hit$mukey))) else character(0)
   }
   if (length(mukeys) > 0 && !batched) {
@@ -1421,8 +1424,7 @@ pull_profile_by_coords_alderman <- function(pt_geom = NULL, lat = NULL, long = N
     "FROM component co ",
     "INNER JOIN mapunit mu ON co.mukey = mu.mukey ",
     "INNER JOIN legend lgd ON mu.lkey = lgd.lkey ",
-    "WHERE mu.mukey IN (",
-    "  SELECT * FROM SDA_Get_Mukey_from_intersection_with_WktWgs84('", wkt, "')",
+    "WHERE mu.mukey IN (", .sda_point_mukey_sql(wkt, ssurgo = SSURGO, statsgo = STATSGO || !SSURGO),
     ")", source_condition,
     " AND cokey IN (SELECT cokey FROM chorizon)"
   )

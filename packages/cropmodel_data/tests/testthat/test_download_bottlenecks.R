@@ -49,12 +49,11 @@ test_that("hybrid cache validates coordinates and preserves wind run", {
 test_that("hybrid batches skip completed points", {
   output <- tempfile(); dir.create(output); writeLines("completed",file.path(output,"a.WTH"))
   batches <- list()
-  old <- .process_weather_nasapower_chirps_batch
   # Public function resolves its private helper in the package namespace.
-  testthat::local_mocked_bindings(.process_weather_nasapower_chirps_batch=function(shapefile, ...) {
-    batches[[length(batches)+1L]] <<- shapefile$id
-  }, .package="cropmodeldata")
-  cropmodeldata::process_weather_nasapower_chirps(data.frame(id=c("a","b","c")),2024,2024,output,"id","lat","lon",1,"log","nc",chunk_size=1L)
+  testthat::local_mocked_bindings(.write_chirps_batch=function(points, ...) {
+    batches[[length(batches)+1L]] <<- points$id
+  }, .chirps_year_file=function(...) "year.nc", .package="cropmodeldata")
+  cropmodeldata::process_weather_nasapower_chirps(data.frame(id=c("a","b","c"),lat=10,lon=20),2024,2024,output,"id","lat","lon",1,"log","nc",chunk_size=1L)
   expect_equal(batches,list("b","c"))
   unlink(output,recursive=TRUE)
 })
@@ -62,7 +61,7 @@ test_that("hybrid batches skip completed points", {
 
 test_that("hybrid writer merges cached rain without converting wind twice", {
   testthat::local_mocked_bindings(get_power=function(...) stop("Unexpected POWER network request"), .package="nasapower")
-  testthat::local_mocked_bindings(.download_valid_chirps=function(...) stop("Unexpected CHIRPS download"), .package="cropmodeldata")
+  testthat::local_mocked_bindings(.download_file=function(...) stop("Unexpected CHIRPS download"), .package="cropmodeldata")
   parent <- tempfile(); dir.create(parent)
   on.exit(unlink(parent,recursive=TRUE))
   output <- file.path(parent,"study_NASA_POWER_CHIRPS_grid1")

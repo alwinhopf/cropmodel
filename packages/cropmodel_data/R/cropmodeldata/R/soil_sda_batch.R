@@ -15,6 +15,17 @@
 .sda_max_connections <- 4L
 .sda_row_limit <- 100000L       # SDA returns at most this many rows per query
 
+# SELECT of the map unit keys at a point. SDA's intersection function searches the
+# SSURGO polygons only. The national STATSGO2 map is a table of its own, which also
+# holds the state-clipped copies.
+.sda_point_mukey_sql <- function(wkt, ssurgo = TRUE, statsgo = FALSE) {
+  paste(c(
+    if (ssurgo) sprintf("SELECT mukey FROM SDA_Get_Mukey_from_intersection_with_WktWgs84('%s')", wkt),
+    if (statsgo) sprintf(paste0("SELECT mukey FROM gsmmupolygon WHERE mupolygongeo.STIntersects(",
+      "geometry::STGeomFromText('%s', 4326)) = 1 AND clipareasymbol = 'US'"), wkt)
+  ), collapse = " UNION ")
+}
+
 .sda_bedrock_sql <- "SELECT mukey, brockdepmin FROM muaggatt WHERE mukey IN %s"
 .sda_horizon_sql <- paste(
   "SELECT component.mukey, component.cokey, component.comppct_r,",

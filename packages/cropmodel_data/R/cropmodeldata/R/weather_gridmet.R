@@ -1,13 +1,5 @@
-.gridmet_calc_amp <- function(wth) {
-  # DSSAT STEMP divides TAMP by two internally: write the full annual range.
-  .wth_tav_amp(as.integer(format(wth$DATE, "%Y")), as.integer(format(wth$DATE, "%m")),
-               (wth$TMAX + wth$TMIN) / 2)[["amp"]]
-}
-
-# File: weather_gridmet_serial.R
-# "CHUNKED SERIAL" VERSION
-# Optimized for >10,000 points. 
-# Processes points in batches to prevent RAM crashes. No Parallel Cluster.
+# gridMET daily weather for the contiguous United States. Points are extracted in chunks
+# to bound memory (>10,000 points). Mirrors weather_gridmet.py.
 
 # The former address www.northwestknowledge.net/metdata/data/ now answers 404.
 .gridmet_url <- function(variable, year) {
@@ -16,250 +8,180 @@
   gsub("{year}", year, gsub("{variable}", variable, template, fixed = TRUE), fixed = TRUE)
 }
 
-.gridmet_valid_netcdf <- function(path, min_layers = 1) {
-  if (!file.exists(path) || is.na(file.info(path)$size) || file.info(path)$size == 0) return(FALSE)
+# THREDDS cuts an area out of the same files. A subset is not compressed, so it is only
+# quicker than the full file (about 55 MB) up to roughly this many 1/24 degree cells.
+.gridmet_subset_url <- "https://thredds.northwestknowledge.net/thredds/ncss/grid/MET/%s/%s_%d.nc"
+.gridmet_max_subset_cells <- 20000
+.gridmet_extent <- c(south = 25.0459, north = 49.4209, west = -124.7876, east = -67.0374)
+.gridmet_nc_names <- c(
+  tmmn = "air_temperature", tmmx = "air_temperature", pr = "precipitation_amount",
+  vs = "wind_speed", rmin = "relative_humidity", rmax = "relative_humidity",
+  srad = "surface_downwelling_shortwave_flux_in_air")
+
+# Newest day in a gridMET NetCDF, or NA when it cannot be read. Reads the first and the
+# last day, so a truncated file never enters the cache.
+.gridmet_last_day <- function(path) {
+  if (!file.exists(path) || file.size(path) == 0) return(as.Date(NA))
   tryCatch({
     r <- suppressWarnings(terra::rast(path))
-    if (terra::nlyr(r) < min_layers) return(FALSE)
     e <- terra::ext(r)
-    xy <- matrix(c((e[1] + e[2]) / 2, (e[3] + e[4]) / 2), ncol = 2)
-    invisible(terra::extract(r[[1]], xy))
-    TRUE
+    invisible(terra::extract(r[[c(1, terra::nlyr(r))]], matrix(c((e[1] + e[2]) / 2, (e[3] + e[4]) / 2), ncol = 2)))
+    max(.gridmet_calendar(path, terra::nlyr(r)))
   }, error = function(e) {
-    message(sprintf("  Invalid/corrupt NetCDF cache file %s: %s",
-                    basename(path), conditionMessage(e)))
-    FALSE
+    message(sprintf("  Invalid/corrupt NetCDF cache file %s: %s", basename(path), conditionMessage(e)))
+    as.Date(NA)
   })
 }
 
-.download_valid_netcdf <- function(url, dest, min_layers = 1) {
-  if (file.exists(dest) && .gridmet_valid_netcdf(dest, min_layers)) return(TRUE)
-  if (file.exists(dest)) {
-    message(sprintf("  Removing corrupt cached NetCDF: %s", basename(dest)))
-    unlink(dest)
-  }
-  tmp <- paste0(dest, ".tmp-", Sys.getpid())
-  unlink(tmp)
-  ok <- tryCatch({
-    utils::download.file(url, tmp, mode = "wb", quiet = TRUE)
-    TRUE
-  }, error = function(e) {
-    message("Download error: ", conditionMessage(e))
-    FALSE
-  })
-  if (!ok || !.gridmet_valid_netcdf(tmp, min_layers)) {
-    unlink(tmp)
-    return(FALSE)
-  }
-  file.rename(tmp, dest)
+.gridmet_valid_netcdf <- function(path) !is.na(.gridmet_last_day(path))
+
+# Whole-degree N, S, W, E around the points, or NULL to use the full file.
+#
+# Whole degrees let later runs on the same area reuse the cached subset. NULL means that
+# the area is too large for a subset to be quicker, that no point is on the grid, or that
+# another server is configured.
+.gridmet_box <- function(lats, lons) {
+  custom <- .gridmet_url("{variable}", "{year}") !=
+    "https://thredds.northwestknowledge.net/thredds/fileServer/MET/{variable}/{variable}_{year}.nc"
+  inside <- lats >= .gridmet_extent[["south"]] & lats <= .gridmet_extent[["north"]] &
+    lons >= .gridmet_extent[["west"]] & lons <= .gridmet_extent[["east"]]
+  if (custom || !any(inside)) return(NULL)
+  pad <- 0.05                                        # more than half a 1/24 degree cell
+  box <- c(ceiling(max(lats[inside]) + pad), floor(min(lats[inside]) - pad),
+           floor(min(lons[inside]) - pad), ceiling(max(lons[inside]) + pad))
+  if ((box[1] - box[2]) * (box[4] - box[3]) * 24^2 > .gridmet_max_subset_cells) return(NULL)
+  box
 }
 
-process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir, 
-                                    id_col, lat_col, lon_col, n_cores, log_file, gridmet_cache_dir,
-                                    chunk_size = 3000) {
-  provider_prepare_output(output_dir, "process_weather_gridmet") # Added chunk_size argument
-  
-  message(sprintf("--- Starting GridMET Serial Download (Years: %d-%d) ---", start_year, end_year))
-  
-  # --- 1. Date Logic ---
-  start_date <- as.Date(paste0(start_year, "-01-01"))
-  latest_safe_date <- Sys.Date() - 2
-  requested_end_date <- as.Date(paste0(end_year, "-12-31"))
-  
-  if (requested_end_date > latest_safe_date) {
-    message(sprintf("NOTICE: Adjusting end date to %s (data availability limit).", latest_safe_date))
-    end_date <- latest_safe_date
-  } else {
-    end_date <- requested_end_date
+# Cache path for `box`: an existing subset that covers it, or its own name.
+.gridmet_cached_subset <- function(cache_dir, variable, year, box) {
+  for (path in sort(list.files(cache_dir, sprintf("^%s_%d_box_.*[.]nc$", variable, year), full.names = TRUE))) {
+    have <- .gridmet_path_box(path)
+    if (length(have) == 4L && !anyNA(have) && have[1] >= box[1] && have[2] <= box[2] &&
+        have[3] <= box[3] && have[4] >= box[4]) return(path)
   }
-  
-  full_date_seq <- seq(start_date, end_date, by = "day")
-  years_needed <- unique(format(full_date_seq, "%Y"))
-  
-  # --- 2. Setup & Download ---
-  gridmet_vars <- list(TMIN = "tmmn", TMAX = "tmmx", RAIN = "pr", SRAD = "srad", WIND = "vs", RHMIN = "rmin", RHMAX = "rmax")
-  
-  if (!dir.exists(gridmet_cache_dir)) dir.create(gridmet_cache_dir, recursive = TRUE)
-  options(timeout = 60000)
-  
-  downloaded_files <- list()
-  for (var_name in names(gridmet_vars)) {
-    var_abbrev <- gridmet_vars[[var_name]]
-    downloaded_files[[var_name]] <- list()
-    for (year in years_needed) {
-      file_name <- paste0(var_abbrev, "_", year, ".nc")
-      dest_file <- file.path(gridmet_cache_dir, file_name)
-      url <- .gridmet_url(var_abbrev, year)
-      
-      if (!file.exists(dest_file) || !.gridmet_valid_netcdf(dest_file)) {
-        message(sprintf("  Downloading/repairing GridMET cache file: %s", file_name))
-        .download_valid_netcdf(url, dest_file)
-      }
-      if (file.exists(dest_file) && .gridmet_valid_netcdf(dest_file)) downloaded_files[[var_name]][[year]] <- dest_file
-    }
-  }
-  
-  # --- 3. PRE-CALCULATE CELL INDICES ---
-  message("\n--- Calculating Grid Indices ---")
-  
-  ref_file <- downloaded_files[["TMIN"]][[years_needed[1]]]
-  if(is.null(ref_file)) stop("Fatal: Could not find base TMIN file for spatial reference: ",
-    .gridmet_url(gridmet_vars[["TMIN"]], years_needed[1]), " could not be downloaded. If the server moved, ",
-    "set weather.gridmet.url_template in config.yml.")
-  
-  r_ref <- terra::rast(ref_file)
-  
-  # Ensure points are in GridMET CRS (EPSG:4326)
-  if (inherits(shapefile, "sf")) {
-    pts_sf <- sf::st_transform(shapefile, 4326)
-  } else {
-    pts_sf <- sf::st_as_sf(shapefile, coords = c(lon_col, lat_col), crs = 4326)
-  }
-  coords_mat <- sf::st_coordinates(pts_sf)
-  
-  # Extract coordinates and IDs robustly
-  coords_list <- .extract_coords(shapefile, id_col, lat_col, lon_col)
-  ids <- coords_list$ids
-  lats <- coords_list$lats
-  lons <- coords_list$lons
-  
-  # Get the cell numbers for every point
-  all_cell_ids <- terra::cellFromXY(r_ref, coords_mat)
-  
-  # Check for points falling outside the US grid
-  valid_mask <- !is.na(all_cell_ids)
-  for (pid in as.character(ids[!valid_mask]))
-    record_provider_outcome(output_dir, pid, "outside_coverage", "Point outside GRIDMET grid")
-  if (sum(!valid_mask) > 0) {
-    message(sprintf("WARNING: %d points fall outside the GridMET coverage area. They will be skipped.", sum(!valid_mask)))
-  }
-  
-  rm(r_ref, pts_sf)
-  gc()
-  
-  # --- 4. CHUNKED PROCESSING LOOP ---
-  total_points <- nrow(shapefile)
-  num_chunks <- ceiling(total_points / chunk_size)
-  
-  message(sprintf("\n--- Processing %d points in %d chunks (Chunk Size: %d) ---", total_points, num_chunks, chunk_size))
-  
-  for (k in 1:num_chunks) {
-    
-    # Define Chunk Indices
-    start_idx <- (k - 1) * chunk_size + 1
-    end_idx <- min(k * chunk_size, total_points)
-    chunk_indices <- start_idx:end_idx
-    
-    message(sprintf("\nProcessing Chunk %d/%d (Points %d to %d)...", k, num_chunks, start_idx, end_idx))
-    
-    # Identify Cell IDs for this chunk
-    chunk_cell_ids <- all_cell_ids[chunk_indices]
-    
-    # Skip if all invalid
-    if (all(is.na(chunk_cell_ids))) {
-      message("Skipping chunk (all points invalid/ocean).")
-      next
-    }
-    
-    chunk_data <- list()
-    
-    # --- EXTRACT DATA FOR THIS CHUNK ---
-    for (var_name in names(gridmet_vars)) {
-      year_matrices <- list()
-      file_list <- downloaded_files[[var_name]]
-      sorted_years <- sort(names(file_list))
-      
-      for (yr in sorted_years) {
-        fpath <- file_list[[yr]]
-        r <- terra::rast(fpath)
-        
-        # KEY OPTIMIZATION: Extract only for current CHUNK of cells
-        vals <- .gridmet_extract_cells(r, chunk_cell_ids)
-        
-        actual_dates <- .gridmet_calendar(fpath, terra::nlyr(r))
-        target_dates_yr <- full_date_seq[format(full_date_seq, "%Y") == yr]
-        if (anyDuplicated(actual_dates) || anyNA(match(target_dates_yr, actual_dates))) stop("Incomplete GridMET yearly calendar")
-        vals <- vals[, match(target_dates_yr, actual_dates), drop = FALSE]
+  file.path(cache_dir, sprintf("%s_%d_box_%s.nc", variable, year, paste(box, collapse = "_")))
+}
 
-        year_matrices[[yr]] <- as.matrix(vals)
-        rm(r, vals); gc() 
-      }
-      
-      chunk_data[[var_name]] <- do.call(cbind, year_matrices)
-      rm(year_matrices); gc()
-    }
-    
-    if (any(vapply(chunk_data, ncol, integer(1)) != length(full_date_seq))) stop("Incomplete GridMET variable/year downloads")
-    chunk_date_seq <- full_date_seq
+.gridmet_path_box <- function(path) {
+  suppressWarnings(as.numeric(strsplit(sub("[.]nc$", "", sub(".*_box_", "", basename(path))), "_")[[1]]))
+}
 
-    # --- WRITE WTH FILES (SERIAL) ---
-    message("  -> Writing .WTH files...")
-    
-    # Standard Serial Loop
-    pb <- txtProgressBar(min = 0, max = length(chunk_indices), style = 3)
-    
-    for (i in 1:length(chunk_indices)) {
-      
-      global_idx <- chunk_indices[i]
-      point_id <- ids[global_idx]
-      lat <- lats[global_idx]
-      lon <- lons[global_idx]
-      
-      out_f <- file.path(output_dir, paste0(point_id, ".WTH"))
-      
-      # Skip if exists or invalid
-      if (file.exists(out_f) || is.na(chunk_cell_ids[i])) {
-        setTxtProgressBar(pb, i)
-        next
-      }
-      
-      tryCatch({
-        # Grab rows for this point from the chunk matrices
-        tmin_row <- chunk_data[["TMIN"]][i, ]
-        tmax_row <- chunk_data[["TMAX"]][i, ]
-        rain_row <- chunk_data[["RAIN"]][i, ]
-        srad_row <- chunk_data[["SRAD"]][i, ]
-        
-        if (any(is.na(tmin_row)) || any(is.na(tmax_row))) {
-          record_provider_outcome(output_dir, point_id, "no_data", "GridMET cell is masked")
-          setTxtProgressBar(pb, i)
-          next
-        }
-        
-        wth_data <- data.frame(
-          DATE = chunk_date_seq,
-          TMIN = tmin_row - 273.15, 
-          TMAX = tmax_row - 273.15,
-          RAIN = rain_row,
-          SRAD = srad_row * 0.0864  
-        )
-        
-        rhmin <- chunk_data$RHMIN[i, ]; rhmax <- chunk_data$RHMAX[i, ]
-        if (any(!is.finite(rhmin)) || any(!is.finite(rhmax)) || any(rhmin < 0 | rhmax > 100 | rhmin > rhmax)) stop("Invalid GridMET humidity")
-        ea <- (6.1094*exp(17.625*wth_data$TMIN/(243.04+wth_data$TMIN))*rhmax/100 + 6.1094*exp(17.625*wth_data$TMAX/(243.04+wth_data$TMAX))*rhmin/100)/2
-        ln <- log(ea/6.1094)
-        wth_data$TDEW <- 243.04*ln/(17.625-ln)
-        wth_data$RH2M <- (rhmin + rhmax)/2
-        wth_data$WIND <- chunk_data$WIND[i, ]
-        wth_data$YEAR <- as.integer(format(wth_data$DATE, "%Y")); wth_data$MM <- as.integer(format(wth_data$DATE, "%m"))
-        wth_data$DATE <- format(wth_data$DATE, "%Y%j")
-        weather_write_wth(wth_data, point_id, lat, lon, output_dir, "GridMET (RH: extrema mean; TDEW: derived)", "GMET", wndht = 10, allow_temperature_inversion = TRUE)
-
-      }, error = function(e) {
-        # Log error but continue
-        write(paste("Error on point", point_id, ":", e$message), file = log_file, append = TRUE)
-      })
-      
-      setTxtProgressBar(pb, i)
-    }
-    close(pb)
-    
-    # --- CLEANUP AFTER CHUNK ---
-    rm(chunk_data)
-    gc() # Force Garbage Collection
+# Local path of one variable and year up to `last_day`; NULL when not published yet. A
+# small area is fetched as a subset. An outage raises. `task` is a list, for .provider_map.
+.download_gridmet <- function(task) {
+  dest <- file.path(task$cache_dir, sprintf("%s_%d.nc", task$variable, task$year))
+  url <- .gridmet_url(task$variable, task$year)
+  if (!is.null(task$box) && !file.exists(dest)) {
+    dest <- .gridmet_cached_subset(task$cache_dir, task$variable, task$year, task$box)
+    box <- .gridmet_path_box(dest)
+    url <- httr::modify_url(sprintf(.gridmet_subset_url, task$variable, task$variable, task$year), query = list(
+      var = .gridmet_nc_names[[task$variable]], north = box[1], south = box[2], west = box[3], east = box[4],
+      temporal = "all", accept = "netcdf"))
   }
-  
+  if (!file.exists(dest)) message(sprintf("  Downloading %s...", basename(dest)))
+  .period_file(url, dest, .gridmet_last_day, sprintf("%d-01-01", task$year), task$last_day)
+}
+
+process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir,
+                                    id_col, lat_col, lon_col, n_cores, log_file,
+                                    gridmet_cache_dir, chunk_size = 3000) {
+  provider_prepare_output(output_dir, "process_weather_gridmet")
+  message(sprintf("--- Starting GridMET Download (Years: %d-%d) ---", start_year, end_year))
+
+  # --- 1. Period and points still to do ---
+  period <- .published_period(start_year, end_year, 2)
+  points <- .pending_points(shapefile, id_col, lat_col, lon_col, output_dir, period[1], period[2])
+  if (!nrow(points)) {
+    message("All GridMET weather files already exist.")
+    return(invisible(NULL))
+  }
+
+  # --- 2. Download ---
+  variables <- c(TMIN = "tmmn", TMAX = "tmmx", RAIN = "pr", SRAD = "srad", WIND = "vs", RHMIN = "rmin", RHMAX = "rmax")
+  dir.create(gridmet_cache_dir, recursive = TRUE, showWarnings = FALSE)
+  box <- .gridmet_box(points$lat, points$lon)
+  years <- seq.int(as.integer(format(period[1], "%Y")), as.integer(format(period[2], "%Y")))
+  tasks <- list()
+  for (variable in variables) for (year in years) {
+    tasks[[length(tasks) + 1L]] <- list(variable = variable, year = year, cache_dir = gridmet_cache_dir, box = box,
+                                        last_day = min(period[2], as.Date(sprintf("%d-12-31", year))))
+  }
+  message(sprintf("Fetching %d GridMET files%s...", length(tasks), if (is.null(box)) "" else " (only the area of the points)"))
+  paths <- .provider_map(tasks, .download_gridmet, min(as.integer(n_cores), 8L))
+  names(paths) <- vapply(tasks, function(task) paste(task$variable, task$year), character(1))
+  published <- period[2]
+  for (k in seq_along(tasks)) {
+    if (is.null(paths[[k]])) {                       # the new year is not published yet
+      published <- min(published, as.Date(sprintf("%d-12-31", tasks[[k]]$year - 1L)))
+    } else if (tasks[[k]]$year == max(years)) {
+      published <- min(published, .gridmet_last_day(paths[[k]]))
+    }
+  }
+  if (published < period[2]) {
+    if (Sys.Date() - published > .weather_latency_days)
+      stop(sprintf("GridMET ends on %s; %s was requested", published, period[2]))
+    if (published < period[1]) stop("GridMET has not published any day of ", start_year, " yet")
+    message(sprintf("NOTICE: GridMET is published up to %s; the files end there.", published))
+  }
+  days <- seq(period[1], published, by = "day")
+  years <- unique(as.integer(format(days, "%Y")))
+
+  # --- 3. Cell numbers. Files can cover different areas (full file or a cached subset). ---
+  xy <- as.matrix(points[c("lon", "lat")])
+  known_grids <- new.env(parent = emptyenv())
+  cells_of <- function(r) {
+    grid <- paste(c(as.vector(terra::ext(r)), dim(r)[1:2]), collapse = " ")
+    if (is.null(known_grids[[grid]])) known_grids[[grid]] <- terra::cellFromXY(r, xy)
+    known_grids[[grid]]
+  }
+  outside <- is.na(cells_of(terra::rast(paths[[paste("tmmn", years[1])]])))
+  for (id in points$id[outside])
+    record_provider_outcome(output_dir, id, "outside_coverage", "Point outside GRIDMET grid")
+  if (any(outside))
+    message(sprintf("WARNING: %d points fall outside the GridMET coverage area. They will be skipped.", sum(outside)))
+
+  # --- 4. Extract and write one chunk of points at a time, to bound memory ---
+  wanted <- which(!outside)
+  chunks <- split(wanted, (seq_along(wanted) - 1L) %/% chunk_size)
+  message(sprintf("\n--- Processing %d points in %d chunks (Chunk Size: %d) ---", length(wanted), length(chunks), chunk_size))
+  for (chunk in chunks) {
+    data <- lapply(variables, function(variable) {
+      do.call(cbind, lapply(years, function(year) {
+        path <- paths[[paste(variable, year)]]
+        r <- terra::rast(path)
+        selected <- match(days[format(days, "%Y") == year], .gridmet_calendar(path, terra::nlyr(r)))
+        if (anyNA(selected)) stop(sprintf("Incomplete GridMET %s calendar for %d", variable, year))
+        .gridmet_extract_cells(r, cells_of(r)[chunk])[, selected, drop = FALSE]
+      }))
+    })
+    for (k in seq_along(chunk)) {
+      point <- points[chunk[k], ]
+      tryCatch(.write_gridmet_point(lapply(data, function(values) values[k, ]), days, point, output_dir),
+               error = function(e) .log_point_failure(log_file, point$id, point$lat, point$lon, e))
+    }
+  }
   message(sprintf("GridMET processing complete. Output: %s", output_dir))
+  invisible(NULL)
+}
+
+.write_gridmet_point <- function(values, days, point, output_dir) {
+  if (anyNA(values$TMIN) || anyNA(values$TMAX)) {
+    record_provider_outcome(output_dir, point$id, "no_data", "GridMET cell is masked")
+    return(invisible(NULL))
+  }
+  rhmin <- values$RHMIN; rhmax <- values$RHMAX
+  if (any(!is.finite(c(rhmin, rhmax))) || any(rhmin < 0 | rhmax > 100 | rhmin > rhmax)) stop("Invalid GridMET humidity")
+  weather <- data.frame(
+    DATE = format(days, "%Y%j"), YEAR = as.integer(format(days, "%Y")), MM = as.integer(format(days, "%m")),
+    TMIN = values$TMIN - 273.15, TMAX = values$TMAX - 273.15, RAIN = values$RAIN, SRAD = values$SRAD * 0.0864,
+    RH2M = (rhmin + rhmax) / 2, WIND = values$WIND)
+  # FAO-56 pairing of daily temperature and RH extrema gives vapour pressure.
+  pressure <- function(temperature) 6.1094 * exp(17.625 * temperature / (243.04 + temperature))
+  ln <- log((pressure(weather$TMIN) * rhmax / 100 + pressure(weather$TMAX) * rhmin / 100) / 2 / 6.1094)
+  weather$TDEW <- 243.04 * ln / (17.625 - ln)
+  weather_write_wth(weather, point$id, point$lat, point$lon, output_dir, "GridMET (RH: extrema mean; TDEW: derived)",
+                    "GMET", wndht = 10, allow_temperature_inversion = TRUE)
 }
 
 # Preserve one row per requested point: terra's `r[cells]` drops NA cells.
@@ -293,4 +215,10 @@ process_weather_gridmet <- function(shapefile, start_year, end_year, output_dir,
   dates <- as.Date(values, origin = strsplit(sub("^days since ", "", units), " ")[[1]][1])
   if (anyNA(dates) || anyDuplicated(dates)) stop("Invalid GridMET time coordinate")
   dates
+}
+
+.gridmet_calc_amp <- function(wth) {
+  # DSSAT STEMP divides TAMP by two internally: write the full annual range.
+  .wth_tav_amp(as.integer(format(wth$DATE, "%Y")), as.integer(format(wth$DATE, "%m")),
+               (wth$TMAX + wth$TMIN) / 2)[["amp"]]
 }

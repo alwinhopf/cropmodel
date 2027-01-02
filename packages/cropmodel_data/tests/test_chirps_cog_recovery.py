@@ -31,8 +31,8 @@ def test_failed_reads_recover_but_success_and_nodata_are_preserved(tmp_path, mon
     def fetch(url, *args):
         if ".03.02." in url:
             raise OSError("HTTP 429 Too Many Requests")
-        return 1. if ".03.01." in url else np.nan
-    monkeypatch.setattr(chirps, "_fetch_single_cog_val", fetch)
+        return np.array([1. if ".03.01." in url else np.nan])
+    monkeypatch.setattr(chirps, "_fetch_cog_day", fetch)
     def download(*args):
         downloads.append(args)
         return path
@@ -44,7 +44,7 @@ def test_failed_reads_recover_but_success_and_nodata_are_preserved(tmp_path, mon
     cache = pd.read_csv(next(tmp_path.glob("cog_cache*.csv")))
     assert cache.DATE.tolist() == [2010060, 2010061, 2010062]
     assert np.isnan(cache.RAIN.iloc[2])
-    monkeypatch.setattr(chirps, "_extract_point_cog", lambda *a: pytest.fail("valid cache not reused"))
+    monkeypatch.setattr(chirps, "_extract_cog_days", lambda *a: pytest.fail("valid cache not reused"))
     assert chirps._extract_chirps_v3_rain_remote_cog(*args, months=[3])["P"].equals(result["P"])
     assert len(downloads) == 1
 
@@ -59,7 +59,7 @@ def test_failed_recovery_cannot_publish_cache_or_hybrid_weather(tmp_path, monkey
         path = monthly_file(tmp_path, values=[1., 2.], dates=["2010-03-02", "2010-03-02"])
     else:
         path = monthly_file(tmp_path, values=[1., -1. if kind == "negative" else np.inf, 3.])
-    monkeypatch.setattr(chirps, "_extract_point_cog", lambda *a: failed_series())
+    monkeypatch.setattr(chirps, "_extract_cog_days", lambda *a: {"P": failed_series()})
     monkeypatch.setattr(chirps, "_download_chirps_v3_file", lambda *a: path)
     monkeypatch.setattr(chirps, "_fetch_nasa_power", lambda *a: pytest.fail("must not silently use POWER"))
     with pytest.raises((RuntimeError, ValueError), match="CHIRPS"):

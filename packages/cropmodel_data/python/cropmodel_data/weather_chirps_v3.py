@@ -17,7 +17,7 @@ from __future__ import annotations
 from .weather_format import format_wth_station, format_wth_value, wind_run
 
 import os
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 import logging
 
 _LOG = logging.getLogger(__name__)
@@ -241,8 +241,8 @@ def _extract_chirps_v3_rain(nc_paths: list[str], ids: list[str],
     return {pid: pd.Series(values, dtype="float64") for pid, values in out.items()}
 
 
-def _fetch_single_cog_val(url: str, lon: float, lat: float) -> float:
-    """Read one COG cell, allowing callers to distinguish fetch errors from nodata."""
+def _fetch_cog_day(url: str, lons, lats) -> np.ndarray:
+    """Rain at each point from one daily COG; a fetch error raises, nodata is NaN."""
     import rasterio
 
     # Retry a failed open/read once as well as GDAL's bounded HTTP retry.
@@ -251,8 +251,8 @@ def _fetch_single_cog_val(url: str, lon: float, lat: float) -> float:
         try:
             with rasterio.Env(GDAL_HTTP_CONNECTTIMEOUT='10', GDAL_HTTP_TIMEOUT='45',
                     GDAL_HTTP_MAX_RETRY='1', GDAL_DISABLE_READDIR_ON_OPEN='EMPTY_DIR'), rasterio.open(url) as src:
-                val = next(src.sample([(lon, lat)]))[0]
-                return np.nan if val <= _CHIRPS_V3_NODATA else float(val)
+                values = np.array([cell[0] for cell in src.sample(zip(lons, lats))], dtype=float)
+                return np.where(values <= _CHIRPS_V3_NODATA, np.nan, values)
         except Exception:
             if attempt:
                 raise
@@ -260,29 +260,30 @@ def _fetch_single_cog_val(url: str, lon: float, lat: float) -> float:
             time.sleep(1)
 
 
-def _extract_point_cog(pid: str, lat: float, lon: float, dates: list[date], product: str, stream: str) -> pd.Series:
-    results: dict[str, float] = {}
-    failed_dates = []
-    urls = []
-    for d in dates:
-        url = f"{_CHIRPS_V3_BASE_URL}/{stream}/{product}/cogs/{d.year}/chirps-v3.0.{product}.{d.year}.{d.month:02d}.{d.day:02d}.cog"
-        urls.append((d, url))
+def _extract_cog_days(ids, lats, lons, dates: list[date], product: str, stream: str) -> dict[str, pd.Series]:
+    """Daily rain of each point; every day's COG is opened once for all points.
 
+    Days that could not be read are NaN and listed in ``attrs["failed_dates"]``.
+    """
+    def one_day(d):
+        url = (f"{_CHIRPS_V3_BASE_URL}/{stream}/{product}/cogs/{d.year}/"
+               f"chirps-v3.0.{product}.{d.year}.{d.month:02d}.{d.day:02d}.cog")
+        try:
+            return _fetch_cog_day(url, lons, lats)
+        except Exception:  # noqa: BLE001 - recovered from the monthly file
+            return None
+
+    codes = [f"{d:%Y%j}" for d in dates]
     with ThreadPoolExecutor(max_workers=8) as executor:
-        future_to_date = {executor.submit(_fetch_single_cog_val, url, lon, lat): d for d, url in urls}
-        for future in as_completed(future_to_date):
-            d = future_to_date[future]
-            date_code = f"{d.year}{d.timetuple().tm_yday:03d}"
-            try:
-                val = future.result()
-                results[date_code] = val
-            except Exception:
-                failed_dates.append(date_code)
-                results[date_code] = np.nan
-    series = pd.Series(results, dtype=float)
-    series.attrs["fetch_failures"] = len(failed_dates)
-    series.attrs["failed_dates"] = sorted(failed_dates)
-    return series
+        days = list(executor.map(one_day, dates))
+    failed = [code for code, day in zip(codes, days) if day is None]
+    missing = np.full(len(ids), np.nan)
+    values = np.array([missing if day is None else day for day in days]).reshape(len(dates), len(ids))
+    out = {}
+    for k, pid in enumerate(ids):
+        out[pid] = pd.Series(values[:, k], index=codes, dtype=float)
+        out[pid].attrs.update(fetch_failures=len(failed), failed_dates=list(failed))
+    return out
 
 
 def _recover_cog_failures(series, pid, lat, lon, year, product, stream, cache_dir):
@@ -350,6 +351,19 @@ def _cog_cache_tag(months: list[int] | None) -> str:
     return "m" + "-".join(f"{month:02d}" for month in sorted({int(m) for m in months}))
 
 
+def _read_cog_cache(path: str, codes: list[str]) -> pd.Series | None:
+    """A point's cached year, or None when it is absent or lacks some of the days."""
+    if not os.path.exists(path):
+        return None
+    try:
+        cached = pd.read_csv(path, dtype={"DATE": str})
+        if cached["DATE"].tolist() == codes:
+            return pd.Series(cached["RAIN"].values, index=cached["DATE"].values, dtype=float)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  Warning: failed to read {os.path.basename(path)}: {exc}")
+    return None
+
+
 def _extract_chirps_v3_rain_remote_cog(
     ids: list[str],
     lats: np.ndarray,
@@ -361,57 +375,32 @@ def _extract_chirps_v3_rain_remote_cog(
     chirps_cache_dir: str,
     months: list[int] | None = None,
 ) -> dict[str, pd.Series]:
-    out = {}
-    for pid, lat, lon in zip(ids, lats, lons):
-        all_series = []
-        for yr in range(start_year, end_year + 1):
-            dates_yr = _cog_dates_for_year(yr, months)
-            expected_codes = [f"{d.year}{d.timetuple().tm_yday:03d}" for d in dates_yr]
-            cache_fn = (
-                f"cog_cache_{lat:.5f}_{lon:.5f}_{product}_{stream}_{yr}_"
-                f"{_cog_cache_tag(months)}.csv"
-            )
-            cache_path = os.path.join(chirps_cache_dir, cache_fn)
-            if os.path.exists(cache_path):
-                try:
-                    df_cache = pd.read_csv(cache_path, dtype={"DATE": str})
-                    df_cache['DATE'] = df_cache['DATE'].astype(str)
-                    if (df_cache['DATE'].tolist() == expected_codes
-                            and not df_cache['DATE'].duplicated().any()):
-                        s_yr = pd.Series(
-                            df_cache['RAIN'].values,
-                            index=df_cache['DATE'].values,
-                            dtype=float,
-                        ).dropna()
-                        all_series.append(s_yr)
-                        continue
-                    print(
-                        f"  Warning: Incomplete CHIRPS COG cache for point {pid} "
-                        f"year {yr}; re-fetching."
-                    )
-                except Exception as e:
-                    print(f"  Warning: Failed to read cache for point {pid} year {yr}: {e}. Re-fetching.")
-
-            s_yr = _extract_point_cog(pid, lat, lon, dates_yr, product, stream)
-            s_yr = s_yr.reindex(expected_codes)
-            s_yr = _recover_cog_failures(
-                s_yr, pid, lat, lon, yr, product, stream, chirps_cache_dir
-            )
-            all_series.append(s_yr.dropna())
-
+    series = {pid: [] for pid in ids}
+    for yr in range(start_year, end_year + 1):
+        dates = _cog_dates_for_year(yr, months)
+        codes = [f"{d:%Y%j}" for d in dates]
+        pending = []
+        for pid, lat, lon in zip(ids, lats, lons):
+            path = os.path.join(chirps_cache_dir, f"cog_cache_{lat:.5f}_{lon:.5f}_{product}_{stream}_"
+                                                  f"{yr}_{_cog_cache_tag(months)}.csv")
+            cached = _read_cog_cache(path, codes)
+            if cached is None:
+                pending.append((pid, lat, lon, path))
+            else:
+                series[pid].append(cached.dropna())
+        if not pending or not dates:
+            continue
+        fetched = _extract_cog_days([p[0] for p in pending], [p[1] for p in pending],
+                                    [p[2] for p in pending], dates, product, stream)
+        for pid, lat, lon, path in pending:
+            s_yr = _recover_cog_failures(fetched[pid], pid, lat, lon, yr, product, stream, chirps_cache_dir)
+            series[pid].append(s_yr.dropna())
             # A year with unpublished days is fetched again next time.
             if not s_yr.attrs.get("unpublished"):
-                df_cache = pd.DataFrame({'DATE': s_yr.index, 'RAIN': s_yr.values})
-                stage = cache_path + ".part"
-                df_cache.to_csv(stage, index=False)
-                os.replace(stage, cache_path)
-
-        if all_series:
-            s_combined = pd.concat(all_series)
-            out[pid] = s_combined
-        else:
-            out[pid] = pd.Series(dtype=float)
-    return out
+                stage = path + ".part"
+                pd.DataFrame({"DATE": s_yr.index, "RAIN": s_yr.values}).to_csv(stage, index=False)
+                os.replace(stage, path)
+    return {pid: pd.concat(parts) if parts else pd.Series(dtype=float) for pid, parts in series.items()}
 
 
 def _init_gee(project: str | None = None) -> None:

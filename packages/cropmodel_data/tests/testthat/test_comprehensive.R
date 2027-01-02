@@ -183,8 +183,8 @@ test_that("process_weather_nasapower_chirps runs successfully with mocks", {
   )
   
   local_mocked_bindings(
-    download.file = function(...) 0,
-    .package = "utils"
+    .period_file = function(urls, dest, ...) dest,
+    .package = "cropmodeldata"
   )
   
   local_mocked_bindings(

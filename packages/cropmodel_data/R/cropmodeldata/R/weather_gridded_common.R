@@ -61,13 +61,14 @@ weather_convert_units <- function(vals, units, kind, wind_height_m = NULL) {
 
 weather_write_wth <- function(df, pid, lat, lon, output_dir, source_label,
                               insi, refht = 2.0, wndht = 2.0, allow_missing_srad = FALSE,
-                              allow_temperature_inversion = FALSE) {
+                              allow_temperature_inversion = FALSE,
+                              title = sprintf("%s (Point ID: %s)", source_label, pid)) {
   df <- weather_validate_daily_forcing(df, allow_missing_srad = allow_missing_srad,
                                        allow_temperature_inversion = allow_temperature_inversion)
   tav <- weather_calc_tav(df); amp <- weather_calc_amp(df)
   header <- sprintf(
-    "$WEATHER DATA: %s (Point ID: %s)\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
-    source_label, pid, .format_wth_station(insi, lat, lon, NULL, tav, amp, refht, wndht))
+    "$WEATHER DATA: %s\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
+    title, .format_wth_station(insi, lat, lon, NULL, tav, amp, refht, wndht))
   d <- df
   for (nm in c("SRAD", "TMAX", "TMIN", "RAIN", "TDEW", "RH2M", "WIND")) d[[nm]][is.na(d[[nm]])] <- -99
   tmax <- .format_wth_value(d$TMAX)
@@ -112,6 +113,8 @@ weather_find_nc_file <- function(nc_dir, tokens) {
   if (length(files)) files[1] else NA_character_
 }
 
+# Daily values of each point, named by DATE code. A point outside the grid gets none;
+# only when every point is outside does this stop.
 weather_extract_netcdf_series <- function(path, ids, pts_vect, start_year, end_year, kind, wind_height_m = NULL) {
   if (!requireNamespace("terra", quietly = TRUE)) stop("package 'terra' required for gridded NetCDF weather")
   r <- terra::rast(path)
@@ -142,8 +145,7 @@ weather_extract_netcdf_series <- function(path, ids, pts_vect, start_year, end_y
   e <- terra::ext(r)
   res <- terra::res(r)
   crds <- terra::crds(pts_vect)
-  lat_res <- 0
-  lon_res <- 0
+  outside <- rep(FALSE, length(ids))
   has_finite_ext <- all(is.finite(c(e$xmin, e$xmax, e$ymin, e$ymax))) && all(is.finite(res))
   if (has_finite_ext) {
     if (e$xmin >= 0) {
@@ -152,13 +154,12 @@ weather_extract_netcdf_series <- function(path, ids, pts_vect, start_year, end_y
       crds[, 1] <- ifelse(crds[, 1] > 180, crds[, 1] - 360, crds[, 1])
     }
     bounds <- c(e$xmin + res[1]/2, e$xmax - res[1]/2, e$ymin + res[2]/2, e$ymax - res[2]/2)
-    for (i in seq_along(ids)) {
-      lon_val <- crds[i, 1]; lat_val <- crds[i, 2]
-      if (lat_val < (bounds[3] - lat_res) || lat_val > (bounds[4] + lat_res) ||
-          lon_val < (bounds[1] - lon_res) || lon_val > (bounds[2] + lon_res)) {
-        stop(sprintf("Point %s (%.4f, %.4f) is outside grid domain: lat [%.4f, %.4f], lon [%.4f, %.4f]",
-                     ids[i], lat_val, lon_val, e$ymin, e$ymax, e$xmin, e$xmax))
-      }
+    outside <- crds[, 2] < bounds[3] | crds[, 2] > bounds[4] | crds[, 1] < bounds[1] | crds[, 1] > bounds[2]
+    for (i in which(outside)) {
+      text <- sprintf("Point %s (%.4f, %.4f) is outside grid domain: lat [%.4f, %.4f], lon [%.4f, %.4f]",
+                      ids[i], crds[i, 2], crds[i, 1], e$ymin, e$ymax, e$xmin, e$xmax)
+      if (all(outside)) stop(text)
+      message(text)
     }
   }
   pts_vect <- terra::vect(crds, crs = terra::crs(pts_vect))
@@ -167,7 +168,7 @@ weather_extract_netcdf_series <- function(path, ids, pts_vect, start_year, end_y
   out <- setNames(vector("list", length(ids)), ids)
   for (i in seq_along(ids)) {
     vals <- weather_convert_units(as.numeric(ex[i, ]), units, kind, wind_height_m)
-    good <- is.finite(vals)
+    good <- is.finite(vals) & !outside[i]
     v <- vals[good]; names(v) <- codes[good]
     out[[ids[i]]] <- v
   }
@@ -211,15 +212,17 @@ process_local_netcdf_weather <- function(shapefile, start_year, end_year, output
                  source_label, paste(missing_forcing, collapse = ", ")), call. = FALSE)
   }
   written <- 0
+  expected_end <- .last_local_day(per_var, end_year)
   for (k in seq_along(ids)) {
     pid <- ids[k]; lat <- lats[k]; lon <- lons[k]
     tryCatch({
       tmax <- per_var[["TMAX"]][[pid]]
       tmin <- per_var[["TMIN"]][[pid]]
-      if (is.null(tmax) || !length(tmax) || is.null(tmin)) stop("No required TMAX/TMIN series extracted.")
+      if (!length(tmax) || !length(tmin)) {
+        record_provider_outcome(output_dir, pid, "no_data", sprintf("No %s data at this point", source_label))
+        stop("No required TMAX/TMIN series extracted.")
+      }
       dates <- names(tmax)
-      expected_end <- as.Date(sprintf("%d-12-31", end_year))
-      if (end_year == as.integer(format(Sys.Date(), "%Y"))) expected_end <- Sys.Date()
       expected <- format(seq(as.Date(sprintf("%d-01-01", start_year)), expected_end, by = "day"), "%Y%j")
       for (required in c("TMAX", "TMIN", "RAIN", "SRAD")) {
         actual <- names(per_var[[required]][[pid]])
@@ -270,9 +273,33 @@ weather_validate_daily_forcing <- function(df, start = NULL, end = NULL, allow_m
   invisible(df)
 }
 
-# Drop trailing days a provider has not published yet: list(data, end). Gaps that
-# are older or not at the end stay, so validation still rejects them.
-# Mirrors weather_gridded_common.py:trim_latency_days.
+# First and last day to request, capped at the newest day a provider can have.
+.published_period <- function(start_year, end_year, latency_days) {
+  start <- as.Date(sprintf("%d-01-01", as.integer(start_year)))
+  requested <- as.Date(sprintf("%d-12-31", as.integer(end_year)))
+  end <- min(requested, Sys.Date() - latency_days)
+  if (end < start) stop("No daily weather is published yet for ", start_year)
+  if (end < requested) message(sprintf("NOTICE: requesting data up to %s; later days are not published yet.", end))
+  c(start, end)
+}
+
+# Last day required from local files: 31 December, or earlier if not published yet.
+# Trailing days may be missing from every point only within the latency window; anything
+# older is a gap in the local files and rejects the point.
+.last_local_day <- function(per_var, end_year, variables = c("TMAX", "TMIN", "RAIN", "SRAD")) {
+  end <- min(as.Date(sprintf("%d-12-31", as.integer(end_year))), Sys.Date())
+  newest <- lapply(per_var[variables], function(points) unlist(lapply(points, function(x) max(names(x), ""))))
+  newest <- vapply(newest, function(x) max(as.character(x), ""), character(1))
+  if (any(newest == "")) return(end)
+  last <- as.Date(min(newest), "%Y%j")
+  if (last < Sys.Date() - .weather_latency_days || last >= end) return(end)
+  message(sprintf("NOTICE: the local files end on %s; later days are not published yet.", last))
+  last
+}
+
+# Drop trailing days a provider has not published yet: list(data, end). They may be
+# missing core values or absent. Gaps that are older or not at the end stay, so
+# validation still rejects them. Mirrors weather_gridded_common.py:trim_latency_days.
 .weather_latency_days <- 60L
 .weather_trim_latency <- function(df, end) {
   end <- as.Date(end); recent <- Sys.Date() - .weather_latency_days
@@ -284,9 +311,9 @@ weather_validate_daily_forcing <- function(df, start = NULL, end = NULL, allow_m
   complete <- rowSums(matrix(core, nrow = nrow(df))) == 4L
   times <- as.Date(as.character(df$DATE), "%Y%j")
   last_kept <- max(0L, which(complete | times <= recent))
-  if (last_kept == nrow(df) || last_kept == 0L) return(list(data = df, end = end))
+  if (last_kept == 0L || times[last_kept] < recent || times[last_kept] >= end) return(list(data = df, end = end))
   message(sprintf("NOTICE: provider data end at %s; %d later day(s) are not published yet.",
-                  times[last_kept], nrow(df) - last_kept))
+                  times[last_kept], as.integer(end - times[last_kept])))
   list(data = df[seq_len(last_kept), , drop = FALSE], end = times[last_kept])
 }
 

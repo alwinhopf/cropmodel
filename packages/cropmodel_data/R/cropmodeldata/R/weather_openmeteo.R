@@ -55,170 +55,107 @@
   weather_data
 }
 
+# Daily archive of one point. Waits for hourly and minutely request limits; a daily or
+# monthly limit, or a service that stays unreachable, stops the run (finished files are
+# kept). `options` holds the settings read once by process_weather_openmeteo().
+.openmeteo_fetch <- function(lat, lon, start, end, options, sleep = Sys.sleep) {
+  failures <- waits <- 0L
+  give_up <- function(...) stop(structure(
+    list(message = paste0(...), call = NULL), class = c("dssat_connectivity_error", "error", "condition")))
+  repeat {
+    response <- tryCatch(
+      httr::GET(options$url, query = list(
+                  latitude = lat, longitude = lon, start_date = as.character(start), end_date = as.character(end),
+                  daily = options$variables, windspeed_unit = "ms",
+                  # ERA5-Seamless uses ERA5-Land for temperature/humidity and ERA5 for
+                  # forcing variables needed by a complete DSSAT WTH.
+                  models = options$model, timezone = options$timezone), httr::timeout(180)),
+      error = function(e) e)
+    if (inherits(response, "error")) {
+      status <- NA; reason <- paste("connection failed:", conditionMessage(response))
+    } else {
+      status <- httr::status_code(response)
+      body <- httr::content(response, as = "text", encoding = "UTF-8")
+      if (status == 200L) {
+        daily <- tryCatch(jsonlite::fromJSON(body)$daily, error = function(e) NULL)
+        if (!length(daily$time)) stop("No data returned from Open-Meteo.")
+        return(daily)
+      }
+      reason <- tryCatch(as.character(jsonlite::fromJSON(body)$reason), error = function(e) character())
+      if (!length(reason)) reason <- substr(body, 1, 250)
+      reason <- paste0("HTTP ", status, ": ", reason)
+    }
+    if (status %in% 429L) {
+      # A long period counts as many requests (36 years of daily data as several hundred),
+      # so the free service reaches its daily limit after a few points.
+      if (grepl("daily|monthly", reason, ignore.case = TRUE))
+        give_up("Open-Meteo: ", reason, " Finished files are kept; run again later to continue.")
+      waits <- waits + 1L
+      if (waits >= options$max_attempts) give_up("Open-Meteo request limit still exceeded")
+      seconds <- if (grepl("hour", reason, ignore.case = TRUE)) options$hourly_sleep else options$minutely_sleep
+      message(sprintf("Open-Meteo request limit reached; waiting %.0f s", seconds))
+    } else {
+      failures <- failures + 1L
+      if (failures >= options$retries) {
+        if (is.na(status) || .provider_transient(simpleError(reason))) give_up("Open-Meteo fetch failed: ", reason)
+        stop("Open-Meteo fetch failed: ", reason)
+      }
+      seconds <- options$backoff * failures
+    }
+    sleep(seconds)
+  }
+}
+
 process_weather_openmeteo <- function(shapefile, start_year, end_year, output_dir,
                                       id_col, lat_col, lon_col, n_cores, log_file) {
   provider_prepare_output(output_dir, "process_weather_openmeteo")
-
-  start_date_str <- paste0(start_year, "-01-01")
-  current_year <- lubridate::year(Sys.Date())
-  if (end_year >= current_year) {
-    end_date_str <- as.character(Sys.Date() - 6)  # ERA5 archive lags ~5 days
-    message(sprintf("End year is current/future. Fetching data up to: %s", end_date_str))
-  } else {
-    end_date_str <- paste0(end_year, "-12-31")
+  number <- function(key, default, minimum = 0) {
+    value <- .cropmodeldata_config_number(paste0("weather.openmeteo.", key), default)
+    if (is.na(value) || value < minimum) default else value
   }
-
-  daily_vars <- paste(c("temperature_2m_max", "temperature_2m_min",
-                        "precipitation_sum", "shortwave_radiation_sum",
-                        "wind_speed_10m_mean", "dew_point_2m_mean",
-                        "relative_humidity_2m_mean"), collapse = ",")
-  openmeteo_model <- as.character(.cropmodeldata_config_get(
-    "weather.openmeteo.model",
-    "era5_seamless"
-  ))
-  # Day boundaries: local time at the point, unless configured otherwise.
-  openmeteo_timezone <- as.character(.cropmodeldata_config_get("weather.openmeteo.timezone", "auto"))
+  text <- function(key, default) as.character(.cropmodeldata_config_get(paste0("weather.openmeteo.", key), default))
+  options <- list(
+    url = text("archive_url", "https://archive-api.open-meteo.com/v1/archive"),
+    model = text("model", "era5_seamless"),
+    # Day boundaries: local time at the point, unless configured otherwise.
+    timezone = text("timezone", "auto"),
+    variables = paste(c("temperature_2m_max", "temperature_2m_min", "precipitation_sum",
+                        "shortwave_radiation_sum", "wind_speed_10m_mean", "dew_point_2m_mean",
+                        "relative_humidity_2m_mean"), collapse = ","),
+    max_attempts = number("max_attempts", 12, 1), retries = number("fetch_retries", 4, 1),
+    backoff = number("fetch_backoff_seconds", 5),
+    minutely_sleep = number("minutely_limit_sleep_seconds", 75, 1),
+    hourly_sleep = number("hourly_limit_sleep_seconds", 3700, 1))
+  request_delay <- number("request_delay_seconds", 20)
+  period <- .published_period(start_year, end_year, number("archive_lag_days", 6))
   message(sprintf("--- Starting Open-Meteo (%s) Download (Years: %d-%d) ---",
-                  openmeteo_model, start_year, end_year))
+                  options$model, start_year, end_year))
+  if (n_cores > 1)
+    message(sprintf("Open-Meteo limits requests; using 1 download stream instead of %d.", n_cores))
 
-  if (n_cores > 1) {
-    message(sprintf(
-      "Open-Meteo is rate-limited; using 1 weather core instead of %d to avoid 429 failures.",
-      n_cores
-    ))
-    n_cores <- 1L
+  # Reuse a file only if it was written with the same day boundary.
+  current <- function(path, start, end) {
+    file.exists(path) &&
+      grepl(sprintf("days: %s)", options$timezone), readLines(path, n = 1L, warn = FALSE), fixed = TRUE) &&
+      is_wth_valid(path, start_date = start, end_date = end, required_columns = c("SRAD", "TMAX", "TMIN", "RAIN"))
   }
-  request_delay <- .cropmodeldata_config_number(
-    "weather.openmeteo.request_delay_seconds",
-    20
-  )
-  if (is.na(request_delay) || request_delay < 0) request_delay <- 20
-  minutely_sleep <- .cropmodeldata_config_number(
-    "weather.openmeteo.minutely_limit_sleep_seconds",
-    75
-  )
-  if (is.na(minutely_sleep) || minutely_sleep < 1) minutely_sleep <- 75
-  hourly_sleep <- .cropmodeldata_config_number(
-    "weather.openmeteo.hourly_limit_sleep_seconds",
-    3700
-  )
-  if (is.na(hourly_sleep) || hourly_sleep < 1) hourly_sleep <- 3700
-  max_attempts <- as.integer(.cropmodeldata_config_number(
-    "weather.openmeteo.max_attempts",
-    12
-  ))
-  if (is.na(max_attempts) || max_attempts < 1L) max_attempts <- 12L
-  archive_url <- .cropmodeldata_config_get(
-    "weather.openmeteo.archive_url",
-    "https://archive-api.open-meteo.com/v1/archive"
-  )
-
-  # Open-Meteo is deliberately rate-limited to one request stream above. Keep
-  # that stream in-process instead of creating a one-worker PSOCK cluster. In
-  # addition to avoiding needless process overhead, this makes injected HTTP
-  # clients and test mocks apply to the code that actually sends the request.
-  message("Running Open-Meteo sequentially in the current R process.")
-
-  # Extract coordinates and IDs robustly
-  coords_list <- .extract_coords(shapefile, id_col, lat_col, lon_col)
-  ids <- coords_list$ids
-  lats <- coords_list$lats
-  lons <- coords_list$lons
-
-  invisible(lapply(seq_len(nrow(shapefile)), function(i) {
-
-    latitude  <- lats[i]
-    longitude <- lons[i]
-    point_id  <- ids[i]
-    output_file <- file.path(output_dir, sprintf("%s.WTH", point_id))
-
-    # Reuse a file only if it was written with the same day boundary.
-    same_days <- file.exists(output_file) &&
-      grepl(sprintf("days: %s)", openmeteo_timezone), readLines(output_file, n = 1L, warn = FALSE), fixed = TRUE)
-    if (same_days && is_wth_valid(output_file, start_date=start_date_str, end_date=end_date_str, required_columns=c("SRAD", "TMAX", "TMIN", "RAIN"))) return(NULL)
-
+  points <- .pending_points(shapefile, id_col, lat_col, lon_col, output_dir, period[1], period[2], current)
+  for (i in seq_len(nrow(points))) {
+    started <- Sys.time()
     tryCatch({
-      if (request_delay > 0 && i > 1) Sys.sleep(request_delay)
-
-      # --- Fetch with back-off that respects Open-Meteo's rate-limit messages ---
-      resp <- NULL
-      last_status <- NA_integer_
-      last_reason <- NA_character_
-      for (attempt in seq_len(max_attempts)) {
-        r <- httr::GET(archive_url,
-                       query = list(latitude = latitude, longitude = longitude,
-                                    start_date = start_date_str, end_date = end_date_str,
-                                    daily = daily_vars, windspeed_unit = "ms",
-                                    # ERA5-Seamless uses ERA5-Land for
-                                    # temperature/humidity and ERA5 for forcing
-                                    # variables needed by a complete DSSAT WTH.
-                                    models = openmeteo_model,
-                                    timezone = openmeteo_timezone),
-                       httr::timeout(180))
-        last_status <- httr::status_code(r)
-        body_txt <- httr::content(r, as = "text", encoding = "UTF-8")
-        if (last_status == 200) {
-          resp <- r
-          break
-        }
-
-        last_reason <- tryCatch({
-          parsed <- jsonlite::fromJSON(body_txt)
-          if (!is.null(parsed$reason)) as.character(parsed$reason) else substr(body_txt, 1, 250)
-        }, error = function(e) substr(body_txt, 1, 250))
-
-        wait_seconds <- 10 * attempt
-        if (last_status == 429 && grepl("hour", last_reason, ignore.case = TRUE)) {
-          wait_seconds <- hourly_sleep
-        } else if (last_status == 429 && grepl("minute", last_reason, ignore.case = TRUE)) {
-          wait_seconds <- minutely_sleep
-        }
-        retry_message <- sprintf(
-          "Open-Meteo %s attempt %d/%d returned HTTP %s: %s; waiting %.0f sec",
-          point_id, attempt, max_attempts, last_status, last_reason, wait_seconds
-        )
-        cat(retry_message, "\n")
-        write(retry_message, file = log_file, append = TRUE)
-        Sys.sleep(wait_seconds)
-      }
-      if (is.null(resp)) {
-        stop(sprintf("Open-Meteo request failed after %d attempt(s). Last HTTP %s: %s",
-                     max_attempts, last_status, last_reason))
-      }
-
-      d     <- jsonlite::fromJSON(httr::content(resp, as = "text", encoding = "UTF-8"))
-      daily <- d$daily
-      if (is.null(daily) || length(daily$time) == 0) stop("No data returned from Open-Meteo.")
-
-      weather_data <- .openmeteo_daily_to_weather(daily)
-
-      weather_validate_daily_forcing(weather_data, start_date_str, end_date_str, allow_temperature_inversion = TRUE)
-      weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
-      ta <- .wth_tav_amp(weather_data$YEAR, weather_data$MM, weather_data$TAVG)
-      tav <- ta[["tav"]]; amp <- ta[["amp"]]
-
-      wth_header <- sprintf(
-        "$WEATHER DATA: OPEN-METEO ERA5-SEAMLESS (Point ID: %s; days: %s)\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
-        point_id, openmeteo_timezone, .format_wth_station("OMET", latitude, longitude, NULL, tav, amp, 2.0, 2.0))
-
-      # Shared formatting preserves the DSSAT separator and checks width.
-
-      weather_lines <- with(weather_data, sprintf(
-        "%7s%s%s%s%s%s%s%s",
-        DATE, .format_wth_value(SRAD), .format_wth_value(TMAX), .format_wth_value(TMIN),
-        .format_wth_value(RAIN), .format_wth_value(TDEW), .format_wth_value(RH2M), .format_wth_value(.weather_wind_run(WIND))))
-      weather_lines <- gsub("-99.0", "  -99", weather_lines, fixed = TRUE)
-
-      weather_atomic_write(c(wth_header, weather_lines), output_file)
-
+      weather <- .openmeteo_daily_to_weather(
+        .openmeteo_fetch(points$lat[i], points$lon[i], period[1], period[2], options))
+      weather_validate_daily_forcing(weather, period[1], period[2], allow_temperature_inversion = TRUE)
+      weather_write_wth(weather, points$id[i], points$lat[i], points$lon[i], output_dir, insi = "OMET",
+                        allow_temperature_inversion = TRUE,
+                        title = sprintf("OPEN-METEO ERA5-SEAMLESS (Point ID: %s; days: %s)",
+                                        points$id[i], options$timezone))
     }, error = function(e) {
-      error_message <- sprintf(
-        "\n--- ERROR on task %d ---\nFailed point ID: %s\nCoords: Lat %.3f, Lon %.3f\nError: %s\n",
-        i, point_id, latitude, longitude, conditionMessage(e))
-      cat(error_message)
-      write(error_message, file = log_file, append = TRUE)
+      if (inherits(e, "dssat_connectivity_error")) stop(e)
+      .log_point_failure(log_file, points$id[i], points$lat[i], points$lon[i], e)
     })
-  }))
-
+    if (i < nrow(points))
+      Sys.sleep(max(0, request_delay - as.numeric(difftime(Sys.time(), started, units = "secs"))))
+  }
   message(sprintf("\nOpen-Meteo processing complete. Check the '%s' directory.\n", output_dir))
 }

@@ -107,17 +107,11 @@ def test_chirps_v3_cog_month_filter_and_complete_cache(tmp_path, monkeypatch):
 
     calls = []
 
-    def fake_extract(pid, lat, lon, dates, product, stream):
+    def fake_extract(ids, lats, lons, dates, product, stream):
         calls.append(list(dates))
-        values = {
-            f"{d.year}{d.timetuple().tm_yday:03d}": float(d.day)
-            for d in dates
-        }
-        series = pd.Series(values, dtype=float)
-        series.attrs["fetch_failures"] = 0
-        return series
+        return {pid: pd.Series({f"{d:%Y%j}": float(d.day) for d in dates}) for pid in ids}
 
-    monkeypatch.setattr(chirps, "_extract_point_cog", fake_extract)
+    monkeypatch.setattr(chirps, "_extract_cog_days", fake_extract)
     result = chirps._extract_chirps_v3_rain_remote_cog(
         ["P1"], np.array([0.0]), np.array([30.0]), 2010, 2010,
         "rnl", "final", str(tmp_path), months=[3],
@@ -130,7 +124,7 @@ def test_chirps_v3_cog_month_filter_and_complete_cache(tmp_path, monkeypatch):
     def should_not_fetch(*args, **kwargs):
         raise AssertionError("a complete COG cache should be reused")
 
-    monkeypatch.setattr(chirps, "_extract_point_cog", should_not_fetch)
+    monkeypatch.setattr(chirps, "_extract_cog_days", should_not_fetch)
     cached = chirps._extract_chirps_v3_rain_remote_cog(
         ["P1"], np.array([0.0]), np.array([30.0]), 2010, 2010,
         "rnl", "final", str(tmp_path), months=[3],

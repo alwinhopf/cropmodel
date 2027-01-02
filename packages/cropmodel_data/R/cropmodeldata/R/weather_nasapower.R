@@ -1,158 +1,138 @@
 # File: weather_nasapower.R
+# NASA POWER daily weather, and the writer shared by the hybrids that replace its rain.
+# Mirrors weather_nasapower.py.
 
-# Define the function with the *exact same arguments* as the Daymet one
+.power_parameters <- c(
+  TMAX = "T2M_MAX",           # Max Temp (C)
+  TMIN = "T2M_MIN",           # Min Temp (C)
+  SRAD = "ALLSKY_SFC_SW_DWN", # Solar Radiation (MJ/m^2/day)
+  RAIN = "PRECTOTCORR",       # Precipitation (mm/day)
+  TDEW = "T2MDEW",            # Dewpoint Temp (C)
+  RH2M = "RH2M",              # Relative Humidity (%)
+  WIND = "WS2M"               # Wind speed at 2 m height (m/s)
+)
+
+# Key shared by points that receive identical NASA POWER data.
+#
+# POWER serves the value of the grid cell holding the point: 0.5 x 0.625 degrees for
+# meteorology (centred on multiples) and 1 x 1 degree for solar radiation. A point within
+# 0.0005 degrees of a cell edge keeps its own key, so the server alone decides which side
+# it belongs to.
+.power_cell <- function(lat, lon) {
+  index <- function(value, width, edge) {
+    position <- (value - edge) / width
+    cell <- floor(position)
+    ifelse(pmin(position - cell, cell + 1 - position) * width < 5e-4, NA, cell)
+  }
+  cells <- cbind(index(lat, .5, .25), index(lon, .625, .3125), index(lat, 1, 0), index(lon, 1, 0))
+  ifelse(rowSums(is.na(cells)) > 0, sprintf("%.10f %.10f", lat, lon),
+         paste(cells[, 1], cells[, 2], cells[, 3], cells[, 4], sep = "_"))
+}
+
+# Daily POWER weather at one place, with DSSAT column names and wind in m/s.
+.power_daily <- function(lat, lon, start, end) {
+  # nasapower gives up after 10 s by default; a long period takes the server longer.
+  old <- options(nasapower.timeout = getOption("nasapower.timeout", 180L),
+                 nasapower.timeout.connect = getOption("nasapower.timeout.connect", 30L))
+  on.exit(options(old))
+  data <- .provider_retry(function() nasapower::get_power(
+    community = "AG", lonlat = c(lon, lat), pars = unname(.power_parameters),
+    dates = as.character(as.Date(c(start, end))), temporal_api = "DAILY"))
+  if (!nrow(data)) stop("No data returned from NASA-POWER.")
+  weather <- data.frame(DATE = sprintf("%d%03d", as.integer(data$YEAR), as.integer(data$DOY)),
+                        YEAR = data$YEAR, MM = data$MM)
+  for (name in names(.power_parameters)) weather[[name]] <- data[[.power_parameters[[name]]]]
+  weather
+}
+
+# Write one .WTH file per point; points in one POWER grid cell share a request.
+#
+# `points` is a data frame with id, lat and lon. `rain` may hold daily rain by point id,
+# named by DATE code. `style` is a list with
+#   source, insi, tag       labels for the header, the station code and the repair log
+#   rain_label, rain_name   header wording for rain that replaces POWER's where available
+#   replace_all             rain must be complete; POWER's rain is never used
+# A failing point is logged and skipped; an outage stops the run.
+.power_write_points <- function(points, start, end, output_dir, n_cores, log_file, style, rain = NULL) {
+  if (!nrow(points)) return(invisible(NULL))
+  cells <- lapply(split(points, .power_cell(points$lat, points$lon)), function(members) {
+    list(points = members, rain = rain[members$id], start = start, end = end,
+         output_dir = output_dir, log_file = log_file, style = style)
+  })
+  .provider_map(unname(cells), .power_write_cell, n_cores)
+  invisible(NULL)
+}
+
+.power_write_cell <- function(cell) {
+  shared <- NULL
+  for (k in seq_len(nrow(cell$points))) {
+    id <- cell$points$id[k]; lat <- cell$points$lat[k]; lon <- cell$points$lon[k]
+    tryCatch({
+      weather <- .hybrid_cached_power(cell$output_dir, id, lat, lon, cell$start, cell$end)
+      if (is.null(weather)) {
+        if (is.null(shared)) shared <- .power_daily(lat, lon, cell$start, cell$end)
+        weather <- shared
+      } else {
+        weather$WIND <- weather$WIND / 86.4      # the cached file holds km/day
+      }
+      .power_write_point(weather, id, lat, lon, cell$rain[[id]], cell)
+    }, error = function(e) {
+      if (inherits(e, "dssat_connectivity_error")) stop(e)
+      .log_point_failure(cell$log_file, id, lat, lon, e)
+    })
+  }
+}
+
+.power_write_point <- function(weather, id, lat, lon, rain, options) {
+  style <- options$style
+  note <- ""
+  if (isTRUE(style$replace_all)) {
+    weather$RAIN <- as.numeric(rain[weather$DATE])
+  } else if (!is.null(style$rain_label)) {
+    merged <- merge_rainfall_into_weather(weather, rain)
+    weather <- merged$weather_data
+    note <- if (merged$n_replaced > 0) {
+      sprintf(" [%s where available, %d days; NASA-POWER otherwise]", style$rain_label, merged$n_replaced)
+    } else sprintf(" [NASA-POWER (%s unavailable here)]", style$rain_name)
+  }
+  # NASA POWER occasionally returns a true NA rather than its documented -999 sentinel.
+  # Keep the WTH numeric so it can be validated, repaired (when enabled), or rejected.
+  weather <- .normalize_weather_missing_values(
+    weather, point_id = id, output_file = file.path(options$output_dir, paste0(id, ".WTH")),
+    output_dir = options$output_dir, source_label = style$tag)
+  trimmed <- if (isTRUE(style$replace_all)) list(data = weather, end = options$end) else
+    .weather_trim_latency(weather, options$end)
+  weather_validate_daily_forcing(trimmed$data, options$start, trimmed$end, allow_temperature_inversion = TRUE)
+  weather_write_wth(trimmed$data, id, lat, lon, options$output_dir, insi = style$insi,
+                    allow_temperature_inversion = TRUE,
+                    title = sprintf("%s (Point ID: %s)%s", style$source, id, note))
+}
+
+.log_point_failure <- function(log_file, id, lat, lon, error) {
+  text <- sprintf("\n--- ERROR ---\nFailed to process point ID: %s\nCoords: Lat: %.3f, Lon: %.3f\nError: %s\n",
+                  id, lat, lon, conditionMessage(error))
+  cat(text)
+  tryCatch(write(text, file = log_file, append = TRUE), error = function(...) NULL)
+}
+
+# Points of a shapefile or data frame as a data frame with id, lat and lon, leaving out
+# those whose .WTH file already covers the period.
+.pending_points <- function(shapefile, id_col, lat_col, lon_col, output_dir, start, end,
+                            current = .weather_file_current) {
+  coords <- .extract_coords(shapefile, id_col, lat_col, lon_col)
+  points <- data.frame(id = coords$ids, lat = coords$lats, lon = coords$lons, stringsAsFactors = FALSE)
+  done <- vapply(file.path(output_dir, paste0(points$id, ".WTH")), current, logical(1),
+                 start = start, end = end)
+  points[!done, , drop = FALSE]
+}
+
 process_weather_nasapower <- function(shapefile, start_year, end_year, output_dir,
                                       id_col, lat_col, lon_col, n_cores, log_file) {
   provider_prepare_output(output_dir, "process_weather_nasapower")
-  
   message(sprintf("--- Starting NASA-POWER Download (Years: %d-%d) ---", start_year, end_year))
-  
-  # --- Handle Date Ranges ---
-  start_date_str <- paste0(start_year, "-01-01")
-  
-  # Check if end_year is the current year. If so, use today's date.
-  current_year <- lubridate::year(Sys.Date())
-  if (end_year == current_year) {
-    # NASA-POWER data is usually available up to a day or two ago.
-    end_date_str <- as.character(Sys.Date() - 2)
-    message(sprintf("End year is current year. Fetching data up to: %s", end_date_str))
-  } else {
-    end_date_str <- paste0(end_year, "-12-31")
-  }
-
-  n_cores <- as.integer(n_cores)
-  if (is.na(n_cores) || n_cores < 1) {
-    stop("n_cores must be a positive integer.")
-  }
-
-  if (n_cores == 1) {
-    # Keep single-core runs in the current R process so local mocks and test
-    # fixtures are visible. This also avoids unnecessary worker startup.
-    foreach::registerDoSEQ()
-    message("Registered sequential backend for NASA-POWER download.")
-  } else {
-    cl <- parallel::makeCluster(n_cores)
-    # Safety net: release the cluster even if the download errors out before the
-    # explicit stopCluster() below. try() keeps it harmless on the normal path.
-    on.exit(try(parallel::stopCluster(cl), silent = TRUE), add = TRUE)
-    doParallel::registerDoParallel(cl)
-    message(sprintf("Registered %d cores for parallel NASA-POWER download.", n_cores))
-  }
-  
-  # Extract coordinates and IDs robustly
-  coords_list <- .extract_coords(shapefile, id_col, lat_col, lon_col)
-  ids <- coords_list$ids
-  lats <- coords_list$lats
-  lons <- coords_list$lons
-  
-  # Define the DSSAT variables from NASA-POWER
-  nasa_params <- c(
-    "T2M_MAX",           # Max Temp (C)
-    "T2M_MIN",           # Min Temp (C)
-    "ALLSKY_SFC_SW_DWN", # Solar Radiation (MJ/m^2/day)
-    "PRECTOTCORR",       # Precipitation (mm/day)
-    "T2MDEW",            # Dewpoint Temp (C)
-    "RH2M",              # Relative Humidity (%)
-    "WS2M"               # Wind speed at 2 m height (m/s)
-  )
-  
-  foreach(i = 1:nrow(shapefile), .export = c(".format_wth_value", ".weather_wind_run", "weather_validate_daily_forcing", "weather_atomic_write", ".weather_trim_latency", ".weather_file_current", ".weather_latency_days", "is_wth_valid"), .packages = c("nasapower", "lubridate", "dplyr")) %dopar% {
-    
-    latitude  <- lats[i]
-    longitude <- lons[i]
-    point_id  <- ids[i]
-    output_file <- file.path(output_dir, sprintf("%s.WTH", point_id))
-    
-    if (.weather_file_current(output_file, start_date_str, end_date_str)) {
-      return(NULL)
-    }
-    
-    tryCatch({
-      
-      # Download NASA-POWER data
-      power_data <- cropmodeldata:::.provider_retry(function() nasapower::get_power(
-        community    = "AG",
-        lonlat       = c(longitude, latitude),
-        pars         = nasa_params,
-        dates        = c(start_date_str, end_date_str),
-        temporal_api = "DAILY"
-      ))
-      
-      # Check if data is empty
-      if (nrow(power_data) == 0) {
-        stop("No data returned from NASA-POWER.")
-      }
-      
-      # Rename and format
-      weather_data <- power_data %>%
-        dplyr::rename(
-          SRAD = ALLSKY_SFC_SW_DWN,
-          TMAX = T2M_MAX,
-          TMIN = T2M_MIN,
-          RAIN = PRECTOTCORR,
-          TDEW = T2MDEW,
-          RH2M = RH2M,
-          WIND = WS2M
-        ) %>%
-        dplyr::mutate(
-          DATE = sprintf("%d%03d", YEAR, DOY)
-        ) %>%
-        # NASA-POWER uses -999 for missing values
-        dplyr::mutate(dplyr::across(dplyr::where(is.numeric), ~ ifelse(. == -999, -99, .)))
-
-      weather_data <- .normalize_weather_missing_values(
-        weather_data,
-        point_id = point_id,
-        output_file = output_file,
-        output_dir = output_dir,
-        source_label = "NASA_POWER"
-      )
-      
-      trimmed <- .weather_trim_latency(weather_data, end_date_str)
-      weather_data <- trimmed$data
-
-      # Calculate TAV and AMP
-      weather_data$TAVG <- (weather_data$TMAX + weather_data$TMIN) / 2
-      weather_validate_daily_forcing(weather_data, start_date_str, trimmed$end, allow_temperature_inversion = TRUE)
-      ta <- .wth_tav_amp(weather_data$YEAR, weather_data$MM, weather_data$TAVG)
-      tav <- ta[["tav"]]; amp <- ta[["amp"]]
-      
-      # Format and write the .WTH file
-      wth_header <- sprintf(
-        "$WEATHER DATA: NASA-POWER (Point ID: %s)\n%s\n@  DATE  SRAD  TMAX  TMIN  RAIN  TDEW  RH2M  WIND",
-        point_id, .format_wth_station("NASA", latitude, longitude, NULL, tav, amp, 2.0, 2.0)
-      )
-
-      # Shared formatting preserves the DSSAT separator and checks width.
-      # DSSAT WIND is km/day; provider winds are m/s, converted at serialization.
-
-      weather_lines <- with(weather_data, {
-        sprintf(
-          "%7s%s%s%s%s%s%s%s",
-          DATE, .format_wth_value(SRAD), .format_wth_value(TMAX), .format_wth_value(TMIN),
-          .format_wth_value(RAIN), .format_wth_value(TDEW), .format_wth_value(RH2M), .format_wth_value(.weather_wind_run(WIND)))
-      })
-      
-      weather_lines <- gsub("-99.0", "  -99", weather_lines, fixed = TRUE)
-      wth_content   <- c(wth_header, weather_lines)
-      weather_atomic_write(wth_content, output_file)
-      
-    },
-    error = function(e) {
-      if (inherits(e, "dssat_connectivity_error")) stop(e)
-      error_message <- sprintf(
-        "\n--- ERROR on task %d ---\nFailed to process point ID: %s\nCoords: Lat: %.3f, Lon: %.3f\nOriginal error: %s\n",
-        i, point_id, latitude, longitude, conditionMessage(e)
-      )
-      cat(error_message)
-      write(error_message, file = log_file, append = TRUE)
-    })
-    
-  }  # End foreach loop
-  
-  if (exists("cl", inherits = FALSE)) {
-    parallel::stopCluster(cl)
-  }
+  period <- .published_period(start_year, end_year, 2)
+  points <- .pending_points(shapefile, id_col, lat_col, lon_col, output_dir, period[1], period[2])
+  .power_write_points(points, period[1], period[2], output_dir, n_cores, log_file,
+                      list(source = "NASA-POWER", insi = "NASA", tag = "NASA_POWER"))
   message(sprintf("\nNASA-POWER processing complete. Check the '%s' directory.\n", output_dir))
-  
 }

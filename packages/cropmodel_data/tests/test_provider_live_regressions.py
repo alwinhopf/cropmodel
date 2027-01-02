@@ -72,14 +72,22 @@ def test_usda_saturation_requires_complete_horizon_coverage():
     assert np.isnan(_calc_layer_props(frame,0,20)['wsatiated_r'])
 
 
-def test_chirps_unordered_completion_cache_is_chronological(tmp_path, monkeypatch):
+def test_chirps_cog_day_is_opened_once_for_all_points_in_date_order(tmp_path, monkeypatch):
     import cropmodel_data.weather_chirps_v3 as c
+    import time
     from datetime import date
+    opened=[]
+    def day(url,lons,lats):
+        opened.append(url)
+        first='.01.01.' in url
+        time.sleep(.05 if first else 0)      # the first day answers last
+        return np.array([1.,10.]) if first else np.array([2.,np.nan])
     monkeypatch.setattr(c,'_cog_dates_for_year',lambda *a:[date(2020,1,1),date(2020,1,2)])
-    monkeypatch.setattr(c,'_extract_point_cog',lambda *a:pd.Series([2.,1.],index=['2020002','2020001']))
-    result=c._extract_chirps_v3_rain_remote_cog(['P'],[31.],[-83.],2020,2020,'rnl','final',str(tmp_path))
-    assert result['P'].tolist()==[1.,2.]
-    monkeypatch.setattr(c,'_extract_point_cog',lambda *a:pytest.fail('Valid cache should be reused'))
+    monkeypatch.setattr(c,'_fetch_cog_day',day)
+    result=c._extract_chirps_v3_rain_remote_cog(['P','Q'],[31.,32.],[-83.,-84.],2020,2020,'rnl','final',str(tmp_path))
+    assert len(opened)==2
+    assert result['P'].to_dict()=={'2020001':1.,'2020002':2.} and result['Q'].to_dict()=={'2020001':10.}
+    monkeypatch.setattr(c,'_extract_cog_days',lambda *a:pytest.fail('Valid cache should be reused'))
     assert c._extract_chirps_v3_rain_remote_cog(['P'],[31.],[-83.],2020,2020,'rnl','final',str(tmp_path))['P'].tolist()==[1.,2.]
 
 
@@ -97,7 +105,7 @@ def test_ghcn_inventory_excludes_rain_only_and_old_stations():
 def test_chirps_retries_read_failure_but_not_successful_nodata(monkeypatch):
     import rasterio
     import time
-    from cropmodel_data.weather_chirps_v3 import _fetch_single_cog_val
+    from cropmodel_data.weather_chirps_v3 import _fetch_cog_day
     calls=[]
     class Raster:
         def __enter__(self): return self
@@ -109,5 +117,5 @@ def test_chirps_retries_read_failure_but_not_successful_nodata(monkeypatch):
         return Raster()
     monkeypatch.setattr(rasterio,'open',open_raster)
     monkeypatch.setattr(time,'sleep',lambda _:None)
-    assert np.isnan(_fetch_single_cog_val('https://example.test/day.cog',-83.,31.))
+    assert np.isnan(_fetch_cog_day('https://example.test/day.cog',[-83.],[31.])).all()
     assert len(calls)==2

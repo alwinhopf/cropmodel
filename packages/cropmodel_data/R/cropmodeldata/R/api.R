@@ -1,8 +1,13 @@
-data_request <- function(action, args, python=getOption("cropmodel.python",
+.python_path <- function(python=getOption("cropmodel.python",
     Sys.getenv("CROPMODEL_PYTHON", unset=find_python() %||% Sys.which(if (.Platform$OS.type == "windows") "python" else "python3")))) {
   resolved <- if (file.exists(python)) file.path(normalizePath(dirname(python), mustWork=TRUE), basename(python)) else Sys.which(python)
   python <- unname(resolved)
   if (!nzchar(python)) stop("Set options(cropmodel.python='/path/to/python')")
+  python
+}
+
+data_request <- function(action, args, python=NULL) {
+  python <- if (is.null(python)) .python_path() else .python_path(python)
   input <- tempfile(fileext=".json"); output <- tempfile(fileext=".json"); log <- tempfile()
   on.exit(unlink(c(input, output, log)), add=TRUE)
   jsonlite::write_json(list(action=action, args=args), input, auto_unbox=TRUE, null="null", digits=NA)
